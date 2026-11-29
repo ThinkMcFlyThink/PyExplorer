@@ -185,7 +185,7 @@ class Sidebar(QTreeWidget):
                 child.setToolTip(0, item["path"])
                 if item.get("kind") in DRIVE_KINDS:
                     child.setData(0, USAGE_ROLE, item["path"])
-                    dev = self._device(item["path"])
+                    dev = self.ctx.commands.device(item["path"])
                     if dev is not None and dev.can_unmount:
                         child.setData(0, EJECT_ROLE, item["path"])
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable |
@@ -250,16 +250,6 @@ class Sidebar(QTreeWidget):
                     return
         self.clearSelection()
 
-    def _find(self, key) -> Optional[QTreeWidgetItem]:
-        for i in range(self.topLevelItemCount()):
-            top = self.topLevelItem(i)
-            if top.data(0, KIND_ROLE) == key:
-                return top
-            for j in range(top.childCount()):
-                if top.child(j).data(0, KIND_ROLE) == key:
-                    return top.child(j)
-        return None
-
     # -- helpers -----------------------------------------------------------------
     @staticmethod
     def _key(item: Optional[QTreeWidgetItem]) -> Tuple[str, str]:
@@ -285,9 +275,6 @@ class Sidebar(QTreeWidget):
         if kind == "live":
             return ident.split("\n", 1)[0]
         return None
-
-    def _device(self, path: str):
-        return next((d for d in self.ctx.devices.devices if d.path == path), None) if self.ctx.devices else None
 
     # -- events ------------------------------------------------------------------
     def _on_clicked(self, item, column) -> None:
@@ -548,7 +535,7 @@ class Sidebar(QTreeWidget):
     # -- actions -----------------------------------------------------------------
     def _pin_live(self, path: str, cat_id: Optional[str]) -> None:
         """Copy a live entry into a category as a normal (permanent) shortcut."""
-        dev = self._device(path)
+        dev = self.ctx.commands.device(path)
         if dev is None or cat_id is None:
             return
         cat = self.ctx.categories.find_category(cat_id)

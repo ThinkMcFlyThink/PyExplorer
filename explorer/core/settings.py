@@ -96,7 +96,8 @@ DEFAULTS: Dict[str, Any] = {
         "refresh_minutes": 30,    # an older index still answers instantly, and is rebuilt in the background
         "index_network": False,   # include network / cloud drives in "whole computer"
         "skip_folders": [],       # never index these folders (full paths)
-        "max_index_entries": 8_000_000,   # memory cap (about 75 bytes per entry)
+        "max_index_entries": 8_000_000,   # memory cap (about 70 bytes per entry)
+        "load_at_start": True,    # read the saved index when PyExplorer starts (False: at the first search)
         "workers": 0,             # parallel readers for NETWORK folders (0 = automatic)
         "live": True,             # search as you type
         "max_results": 250_000,   # a search stops listing after this many results

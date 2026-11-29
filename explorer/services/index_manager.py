@@ -9,7 +9,8 @@ new ones, saving them to disk, and keeping them up to date.
 
 Freshness, without a background service:
   * indexes are saved to ~/.cache/pyexplorer/index (the whole-computer index
-    loads in about a second at the next start instead of being rebuilt);
+    loads in about a second instead of being rebuilt) - when PyExplorer starts,
+    or at the first search if "search.load_at_start" is off (saves memory);
   * folders the app itself changes, and folders open in a tab (the folder
     watcher), are patched into the index within a couple of seconds;
   * an index older than "search.refresh_minutes" still answers instantly, and
@@ -29,9 +30,10 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
+from ..core.paths import is_inside
 from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
 from ..core.tasks import CancelToken
-from .file_index import Cancelled, FileIndex, build_from_entries, build_local, is_inside
+from .file_index import DIR, HIDDEN, LINK, Cancelled, FileIndex, build_from_entries, build_local, seconds
 from .walker import auto_workers, parallel_walk
 
 log = logging.getLogger(__name__)
@@ -62,9 +64,10 @@ class IndexManager:
         self._patch_timer: Optional[threading.Timer] = None
         self._last_save: Dict[str, float] = {}
         self._closed = False
-        # Set once the indexes saved last time are loaded (or there are none to load).
-        # Searches wait for it, so a restored Search tab never rebuilds what is on disk.
-        self.loaded = threading.Event()
+        # The indexes saved last time are read once, before the first search needs them
+        # (so a restored Search tab never rebuilds what is on disk).
+        self._load_lock = threading.Lock()
+        self.loaded = False
 
     # -- what exists -------------------------------------------------------------
     def index_for(self, location: str) -> Optional[FileIndex]:
@@ -81,10 +84,6 @@ class IndexManager:
     def roots(self) -> List[str]:
         with self._lock:
             return list(self._indexes)
-
-    def total_entries(self) -> int:
-        with self._lock:
-            return sum(i.count for i in self._indexes.values())
 
     def is_stale(self, idx: FileIndex) -> bool:
         minutes = float(self._settings.get("search.refresh_minutes", 30) or 0)
@@ -161,8 +160,7 @@ class IndexManager:
         with self._lock:
             # A bigger index makes the ones inside it redundant.
             for root in [r for r in self._indexes if r != idx.root and is_inside(r, idx.root)]:
-                del self._indexes[root]
-                self._used.pop(root, None)
+                self.forget(root)
             self._indexes[idx.root] = idx
             self._used[idx.root] = time.time()
             limit = int(self._settings.get("search.max_index_entries", 8_000_000) or 0)
@@ -196,12 +194,11 @@ class IndexManager:
             self._post(self._on_updated, root)
 
     def forget(self, root: str) -> None:
+        """Drop the index of ``root``, and its saved copy."""
         with self._lock:
             self._indexes.pop(root, None)
-        try:
-            os.remove(self._file_for(root))
-        except OSError:
-            pass
+            self._used.pop(root, None)
+        _remove(self._file_for(root))
 
     # -- keeping it current ------------------------------------------------------------------
     def folder_changed(self, folder: str) -> None:
@@ -235,8 +232,9 @@ class IndexManager:
                 log.exception("Patching the search index failed")
                 continue
             with self._lock:
-                if self._indexes.get(root) is idx:      # not replaced meanwhile by a full rebuild
-                    self._indexes[root] = new
+                if self._indexes.get(root) is not idx:  # replaced meanwhile (a full rebuild, a bigger index)
+                    continue
+                self._indexes[root] = new
             self._save_soon(new)
             self._notify(root)
 
@@ -268,34 +266,52 @@ class IndexManager:
         except OSError:
             log.warning("Could not save the search index for %s", idx.root, exc_info=True)
 
-    def load_saved(self) -> int:
-        """Load the indexes saved last time (blocking; call from a worker thread)."""
+    def ensure_loaded(self, cancelled: Callable[[], bool] = lambda: False) -> bool:
+        """Read the indexes saved last time, once (blocking: call from a worker thread).
+        If another thread is reading them, wait for it. False if ``cancelled()`` first."""
+        while not self._load_lock.acquire(timeout=0.1):
+            if cancelled():
+                return False
         try:
-            return self._load_saved()
+            if not self.loaded:
+                self.load_saved()
+                self.loaded = True
         finally:
-            self.loaded.set()
+            self._load_lock.release()
+        return True
 
-    def _load_saved(self) -> int:
-        loaded = 0
+    def load_saved(self) -> int:
+        """Read the saved indexes; how many were read. Files that are no use any more are
+        deleted: an old format, a damaged file, a folder that is gone, or one inside a bigger
+        index (that one answers for it)."""
         try:
-            names = [n for n in os.listdir(self._cache_dir) if n.endswith(".idx")]
+            files = [os.path.join(self._cache_dir, n) for n in os.listdir(self._cache_dir) if n.endswith(".idx")]
         except OSError:
             return 0
-        for name in names:
-            path = os.path.join(self._cache_dir, name)
+        found: Dict[str, tuple] = {}                 # root -> (index, file)
+        for path in files:
             try:
                 with open(path, "rb") as fh:
                     idx = FileIndex.from_state(pickle.load(fh))
             except Exception:  # noqa: BLE001 - old format / damaged file: just rebuild later
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+                _remove(path)
+                continue
+            if not os.path.isdir(idx.root):
+                _remove(path)
+                continue
+            if idx.root in found and found[idx.root][0].built_at >= idx.built_at:
+                _remove(path)
+                continue
+            found[idx.root] = (idx, path)
+        loaded = 0
+        for root, (idx, path) in found.items():
+            if any(other != root and is_inside(root, other) for other in found):
+                _remove(path)
                 continue
             with self._lock:
-                current = self._indexes.get(idx.root)
+                current = self._indexes.get(root)
                 if current is None or current.built_at < idx.built_at:
-                    self._indexes[idx.root] = idx
+                    self._indexes[root] = idx
                     loaded += 1
         return loaded
 
@@ -306,25 +322,20 @@ class IndexManager:
                 self._patch_timer.cancel()
 
 
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _vfs_lister(fs) -> Callable[[str], list]:
     """FileIndex.patched wants [(name, flags, size, mtime)]; read it through a VFS."""
-    from .file_index import DIR, HIDDEN, LINK
-
     def lister(folder: str):
         out = []
         for e in fs.list_dir(folder):
             f = (DIR if e.is_dir else 0) | (LINK if e.is_link else 0) | (HIDDEN if e.hidden or e.name.startswith(".") else 0)
-            out.append((e.name, f, 0 if e.is_dir else int(e.size or 0), float(e.mtime or 0)))
+            out.append((e.name, f, 0 if e.is_dir else max(0, int(e.size or 0)), seconds(e.mtime or 0)))
         return out
     return lister
-
-
-def default_cache_dir() -> str:
-    if IS_WINDOWS:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        return os.path.join(base, "PyExplorer", "index")
-    if IS_MAC:
-        return os.path.expanduser("~/Library/Caches/PyExplorer/index")
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "pyexplorer", "index")
 

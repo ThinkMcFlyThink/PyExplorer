@@ -260,7 +260,7 @@ fresh = SearchService(vfs, runner, settings, cache_dir=cache)
 check(fresh.indexes.load_saved() >= 1 and fresh.indexes.index_for(root) is not None, "indexes are saved and loaded")
 old = manager.index_for(root)
 new = fresh.indexes.index_for(root)
-check(new.count == old.count and new.names == old.names and list(new.size) == list(old.size), "...unchanged")
+check(new.count == old.count and new.names() == old.names() and list(new.size) == list(old.size), "...unchanged")
 
 print("speed on a real disk")
 big_root = "/usr" if os.path.isdir("/usr/share") else os.path.expanduser("~")

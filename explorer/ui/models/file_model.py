@@ -111,10 +111,6 @@ class FileModel(QAbstractItemModel):
             flags = self._flag_cache[column0] = [self._compute_flags(e, column0) for e in self._top]
         return flags
 
-    def refresh_layout(self) -> None:
-        """Re-run ``prepare`` on loaded children (sorting/filter changed)."""
-        self.set_entries(self._top)
-
     def clear_children(self) -> None:
         """Forget loaded sub-folders (the tab navigated somewhere else)."""
         self._children.clear()

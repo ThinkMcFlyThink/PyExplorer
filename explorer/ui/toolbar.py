@@ -191,18 +191,6 @@ def catalogue(ctx) -> List[Tuple[str, str, QIcon]]:
     return out
 
 
-def label_of(ctx, item_id: str) -> str:
-    from ..actions import plain_label
-    if item_id in WIDGETS:
-        return WIDGETS[item_id][0]
-    if item_id == SEPARATOR:
-        return "Separator"
-    if item_id == SPACER:
-        return "Flexible space"
-    action = ctx.actions.get(item_id)
-    return plain_label(action.label) if action else item_id
-
-
 # ---------------------------------------------------------------------------
 # The toolbar
 # ---------------------------------------------------------------------------

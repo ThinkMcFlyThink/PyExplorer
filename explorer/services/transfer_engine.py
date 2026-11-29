@@ -37,15 +37,15 @@ import os
 import threading
 import time
 from collections import defaultdict
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List
 
 from ..core.tasks import Cancelled
 from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPYING, DONE, ERROR, FAILED, GOOD, MOVED, NO_SPACE,
                                    PAUSED, PENDING, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED, VERIFYING,
                                    FileItem, Transfer, TransferLog)
 from ..core.formatting import human_size
-from .fileops import Conflict, unique_name
-from .search import is_inside
+from ..core.paths import is_inside
+from .fileops import resolve_conflict, unique_name
 
 log = logging.getLogger(__name__)
 
@@ -54,9 +54,6 @@ SAMPLE_EVERY = 0.5                       # seconds between speed-plot points
 BLOCK = 4096                             # files use whole blocks on disk: count them that way
 RESERVE = 32 * 1024 * 1024               # never fill a drive to the last byte
 DISK_FULL_WINERRORS = {39, 112}          # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
-
-ALGORITHMS = {"blake2b": "BLAKE2b", "xxh3": "xxHash3 (needs the xxhash package)", "md5": "MD5",
-              "sha1": "SHA-1", "sha256": "SHA-256"}
 
 
 def new_hasher(name: str):
@@ -223,7 +220,7 @@ class TransferEngine:
             if same_folder:                                      # copy into its own folder = duplicate
                 target = dst_fs.join(t.dest, unique_name(dst_fs, t.dest, name, entry.is_dir))
             else:
-                target = self._resolve_conflict(dst_fs, t.dest, entry, dst_fs.join(t.dest, name), policy)
+                target = resolve_conflict(dst_fs, t.dest, entry, dst_fs.join(t.dest, name), policy, self._ask_conflict)
                 if target is None:
                     t.files.append(FileItem(src, dst_fs.join(t.dest, name), name, entry.size, entry.is_dir,
                                             top=top, state=SKIPPED, error="Skipped: the name already exists"))
@@ -264,33 +261,13 @@ class TransferEngine:
             self._checkpoint(t)
             child_target = dst_fs.join(target, child.name)
             if merging and not child.is_dir:
-                resolved = self._resolve_conflict(dst_fs, target, child, child_target, policy)
+                resolved = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict)
                 if resolved is None:
                     t.files.append(FileItem(child.path, child_target, f"{rel}/{child.name}", child.size, False,
                                             top=top, state=SKIPPED, error="Skipped: the name already exists"))
                     continue
                 child_target = resolved
             self._expand(t, src_fs, dst_fs, child, child_target, f"{rel}/{dst_fs.basename(child_target)}", top, policy)
-
-    def _resolve_conflict(self, dst_fs, dest_dir: str, entry, target: str, policy: dict) -> Optional[str]:
-        try:
-            existing = dst_fs.stat(target)
-        except OSError:
-            return target
-        if existing.is_dir and entry.is_dir:
-            return target                                    # folders merge
-        choice = policy["choice"]
-        if choice is None:
-            choice, apply_all = self._ask_conflict(entry, existing)
-            if apply_all:
-                policy["choice"] = choice
-        if choice == Conflict.CANCEL:
-            raise Cancelled()
-        if choice == Conflict.SKIP:
-            return None
-        if choice == Conflict.RENAME:
-            return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir))
-        return target
 
     @staticmethod
     def _disk_usage(fs, path: str):

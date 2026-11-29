@@ -9,25 +9,30 @@ Looping over a million files in Python and testing each name takes about a
 second - far too slow to search as you type. So the index does NOT keep one
 Python object per file. Instead it keeps:
 
-    names    ONE big string with every name, one per line:  "a.txt\\nb.jpg\\n..."
-    lower    the same in lower case (for case-insensitive search)
-    starts   where each name starts in that string           (array of ints)
-    parent   which folder each entry is in (index into ``dirs``)
-    flags    folder? hidden? symlink?                          (one byte each)
-    size     bytes                                              (array of ints)
-    mtime    modification time                                  (array of floats)
-    dirs     the full path of every folder (a normal list)
+    narrow   ONE big string with every name, one per line:  "a.txt\\nb.jpg\\n..."
+             plus where each name starts, and a lower-case copy (for
+             case-insensitive search)
+    wide     the same for the few names with a character beyond "ÿ" (’, ł, 日...);
+             their line in ``narrow`` is left empty. Python stores a whole string
+             at the width of its widest character, so one "’" among three million
+             names would make ``narrow`` twice as big (four times for an emoji).
+    parent   which folder each entry is in (index into ``dirs``)     4 bytes each
+    flags    folder? hidden? symlink?                                 1 byte
+    size     bytes                                                    8 bytes
+    mtime    modification time, whole seconds (1970..2106)            4 bytes
+    dirs     the full path of every folder (a normal list), and
+    dir_entry  folder id -> the entry that is that folder
 
 Searching for "holiday" is then ONE ``str.find`` over the big string - that
 runs in C at gigabytes per second. Only the handful of lines that contain a
 match are looked at in Python. Wildcards and ``ext:`` become a regular
 expression, also run in C over the whole string. Size/date/type filters run
-over the compact arrays. A million files take ~70 MB and a name search takes
-milliseconds.
+over the compact arrays. A million files take about 60 MB and a name search
+takes milliseconds.
 
-Building: ``build_local`` reads the disk with several threads at once
-(``os.scandir`` + one stat per entry for size/date). Remote folders (SFTP,
-SMB...) are read through the app's file systems with ``build_from_entries``.
+Building: ``build_local`` reads the disk (``os.scandir`` + one stat per entry
+for size/date). Remote folders (SFTP, SMB...) are read through the app's file
+systems with ``build_from_entries``. Both fill a ``Columns``.
 
 Keeping it current: ``FileIndex.patched`` re-reads just the folders that
 changed and returns a new index (the old one keeps serving searches until
@@ -40,60 +45,168 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 from array import array
-from bisect import bisect_right
-from collections import deque
+from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
+from itertools import accumulate
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..core.fileinfo import FileEntry
 
 DIR, HIDDEN, LINK = 1, 2, 4            # bits in ``flags``
-FORMAT_VERSION = 4                     # bump when the on-disk layout changes
+FORMAT_VERSION = 5                     # bump when the on-disk layout changes
 IS_WINDOWS = os.name == "nt"
 _WIN_HIDDEN = 0x2                      # FILE_ATTRIBUTE_HIDDEN
+_WIDE = re.compile("[^\x00-\xff]")     # a character that makes a string 2-4 bytes per character
+_MAX_TIME = 0xFFFFFFFF
 
 
 class Cancelled(Exception):
     pass
 
 
+def seconds(t) -> int:
+    """A modification time as the index keeps it: whole seconds, 1970..2106."""
+    t = int(t)
+    return 0 if t < 0 else t if t <= _MAX_TIME else _MAX_TIME
+
+
+def _offsets(names: List[str]) -> array:
+    """Where each name starts in "\\n".join(names) + "\\n", plus one past the end."""
+    def sums():
+        return accumulate(map((1).__add__, map(len, names)), initial=0)     # all in C
+    try:
+        return array("I", sums())          # 4 bytes each: up to 4 GB of names
+    except OverflowError:
+        return array("q", sums())
+
+
+class _Lines:
+    """Names, one per line, in one string; where each line starts; and a
+    lower-case copy with its own offsets."""
+    __slots__ = ("text", "starts", "lower", "lstarts")
+
+    def __init__(self, text: str, starts: array) -> None:
+        self.text, self.starts = text, starts
+        self.lower = text.lower()
+        # lower() keeps every character one character long - except "İ" (-> "i̇").
+        self.lstarts = starts if "İ" not in text else _offsets(self.lower.split("\n")[:-1])
+
+    @classmethod
+    def of(cls, names: List[str]) -> "_Lines":
+        return cls("\n".join(names) + "\n" if names else "", _offsets(names))
+
+    def get(self, k: int, lower: bool = False) -> str:
+        text, starts = (self.lower, self.lstarts) if lower else (self.text, self.starts)
+        return text[starts[k]:starts[k + 1] - 1]
+
+    def all(self) -> List[str]:
+        return self.text.split("\n")[:-1]
+
+    def hits(self, pattern: "ScanPattern") -> Iterator[int]:
+        """Line numbers whose name matches ``pattern``, in order. The whole string is
+        searched in C (``str.find`` or a regex); after a hit we jump to the start of
+        the next line, so each name counts once."""
+        blob, starts = (self.text, self.starts) if pattern.case_sensitive else (self.lower, self.lstarts)
+        check = pattern.check
+        pos, last = 0, len(starts) - 1
+        if pattern.literal is not None:
+            find, needle = blob.find, pattern.literal
+            while True:
+                hit = find(needle, pos)
+                if hit < 0:
+                    return
+                k = bisect_right(starts, hit) - 1
+                nxt = starts[k + 1]
+                if check is None or check(blob[starts[k]:nxt - 1]):
+                    yield k
+                pos = nxt
+        search, n = pattern.regex.search, len(blob)
+        while pos < n:
+            m = search(blob, pos)
+            if m is None:
+                return
+            k = bisect_right(starts, m.start()) - 1
+            if k >= last:
+                return
+            nxt = starts[k + 1]
+            if nxt - starts[k] > 1:              # an empty line keeps a wide name's place
+                yield k
+            pos = nxt
+
+
+def _pack(a: array) -> Tuple[str, bytes]:
+    return a.typecode, a.tobytes()
+
+
+def _unpack(packed: Tuple[str, bytes]) -> array:
+    a = array(packed[0])
+    a.frombytes(packed[1])
+    return a
+
+
 class FileIndex:
     """An immutable snapshot of every entry under ``root``. Thread-safe to read."""
 
-    def __init__(self, root: str, sep: str, dirs: List[str], names: str, starts: array, lower: str,
-                 lstarts: array, parent: array, flags: bytearray, size: array, mtime: array,
-                 dir_id: array, built_at: float) -> None:
+    def __init__(self, root: str, sep: str, dirs: List[str], dir_entry: array, narrow: _Lines, wide: _Lines,
+                 wide_ids: array, parent: array, flags: bytearray, size: array, mtime: array,
+                 built_at: float) -> None:
         self.root = root
         self.sep = sep                  # "/" or "\\" (Windows) - how child paths are joined
         self.dirs = dirs                # folder id -> full path (id 0 = root)
+        self.dir_entry = dir_entry      # folder id -> the entry that is that folder (-1: the root, or gone)
+        self.narrow = narrow            # every name (an empty line for a wide one)
+        self.wide = wide                # names with a character beyond "ÿ"...
+        self.wide_ids = wide_ids        # ...and their entry ids (ascending)
         self.parent = parent            # entry -> folder id
         self.flags = flags              # entry -> DIR | HIDDEN | LINK
         self.size = size                # entry -> bytes
-        self.mtime = mtime              # entry -> seconds since epoch
-        self.dir_id = dir_id            # entry -> its folder id if it is a folder, else -1
+        self.mtime = mtime              # entry -> whole seconds since 1970
         self.built_at = built_at
         self.count = len(parent)
-        self.names = names              # every name, one per line
-        self.starts = starts            # entry -> offset in ``names`` (+ one past the end)
-        self.lower = lower              # the same, lower case
-        self.lstarts = lstarts          # offsets in ``lower`` (usually the very same array)
         self._hidden_dirs: Optional[bytearray] = None
         self._subtree_cache: Dict[Tuple, Optional[Set[int]]] = {}
         self._lock = threading.Lock()
 
     @classmethod
-    def from_names(cls, root: str, sep: str, dirs: List[str], names: List[str], parent: array,
-                   flags: bytearray, size: array, mtime: array, dir_id: array, built_at: float) -> "FileIndex":
-        blob = "\n".join(names) + "\n" if names else ""
-        starts = _starts(names)
-        lower = blob.lower()
-        # lower() can change a name's length (e.g. "İ" -> "i̇"), then it needs its own offsets
-        lstarts = starts if len(lower) == len(blob) else _starts([n.lower() for n in names])
-        return cls(root, sep, dirs, blob, starts, lower, lstarts, parent, flags, size, mtime, dir_id, built_at)
+    def from_columns(cls, cols: "Columns", sep: str, built_at: float) -> "FileIndex":
+        names = cols.names
+        text = "\n".join(names) + "\n" if names else ""
+        starts = _offsets(names)
+        wide_ids, wide = array("I"), []
+        if not text.isascii():
+            m = _WIDE.search(text)
+            while m:
+                k = bisect_right(starts, m.start()) - 1
+                wide_ids.append(k)
+                m = _WIDE.search(text, starts[k + 1])
+            if wide_ids:
+                names = list(names)
+                wide = [names[k] for k in wide_ids]
+                for k in wide_ids:
+                    names[k] = ""
+                text = "\n".join(names) + "\n"
+                starts = _offsets(names)
+        return cls(cols.root, sep, cols.dirs, cols.dir_entry, _Lines(text, starts), _Lines.of(wide), wide_ids,
+                   cols.parent, cols.flags, cols.size, cols.mtime, built_at)
 
     # -- reading entries ---------------------------------------------------------
-    def name(self, i: int) -> str:
-        return self.names[self.starts[i]:self.starts[i + 1] - 1]
+    def name(self, i: int, lower: bool = False) -> str:
+        lines = self.narrow
+        text, starts = (lines.lower, lines.lstarts) if lower else (lines.text, lines.starts)
+        a, b = starts[i], starts[i + 1]
+        if b - a > 1:
+            return text[a:b - 1]
+        k = bisect_left(self.wide_ids, i)              # names are never empty: it's a wide one
+        return self.wide.get(k, lower) if k < len(self.wide_ids) and self.wide_ids[k] == i else ""
+
+    def names(self) -> List[str]:
+        """Every name, in entry order."""
+        out = self.narrow.all()
+        for k, name in zip(self.wide_ids, self.wide.all()):
+            out[k] = name
+        return out
 
     def path(self, i: int) -> str:
         folder = self.dirs[self.parent[i]]
@@ -115,17 +228,10 @@ class FileIndex:
         """folder id -> 1 if that folder is hidden or inside a hidden folder."""
         if self._hidden_dirs is None:
             hidden = bytearray(len(self.dirs))
-            # A folder's own entry tells us if it is hidden; its parent tells us if an ancestor is.
-            dir_ids, flags, parent = self.dir_id, self.flags, self.parent
-            entry_of = {}
-            for i in range(self.count):
-                d = dir_ids[i]
-                if d >= 0:
-                    entry_of[d] = i
-            for d in range(1, len(self.dirs)):          # ids grow downwards: parents come first
-                i = entry_of.get(d)
-                if i is not None:
-                    hidden[d] = 1 if (flags[i] & HIDDEN or hidden[parent[i]]) else 0
+            flags, parent = self.flags, self.parent
+            for d, i in enumerate(self.dir_entry):     # ids grow downwards: parents come first
+                if i >= 0 and (flags[i] & HIDDEN or hidden[parent[i]]):
+                    hidden[d] = 1
             self._hidden_dirs = hidden
         return self._hidden_dirs
 
@@ -163,208 +269,167 @@ class FileIndex:
 
     # -- the fast name scan --------------------------------------------------------
     def scan(self, pattern: "ScanPattern", chunk: int = 20000) -> Iterator[List[int]]:
-        """Entry ids whose name matches ``pattern``, in index order, delivered in
-        chunks - so the caller can stop early (e.g. after enough results) and a
-        one-letter search doesn't have to collect two million hits first.
-
-        The whole name string is searched in C (``str.find`` or a regex); after
-        a hit we jump to the start of the next name, so each name counts once."""
-        blob = self.names if pattern.case_sensitive else self.lower
-        starts = self.starts if pattern.case_sensitive else self.lstarts
-        check = pattern.check
+        """Entry ids whose name matches ``pattern``, delivered in chunks - so the
+        caller can stop early (e.g. after enough results) and a one-letter search
+        doesn't have to collect two million hits first."""
         out: List[int] = []
-        pos, n, last = 0, len(blob), self.count
-        if pattern.literal is not None:
-            find, needle = blob.find, pattern.literal
-            while True:
-                hit = find(needle, pos)
-                if hit < 0:
-                    break
-                i = bisect_right(starts, hit) - 1
-                if i >= last:
-                    break
-                nxt = starts[i + 1]
-                if check is None or check(blob[starts[i]:nxt - 1]):
-                    out.append(i)
-                    if len(out) >= chunk:
-                        yield out
-                        out = []
-                pos = nxt
-        else:
-            search = pattern.regex.search
-            while pos < n:
-                m = search(blob, pos)
-                if m is None:
-                    break
-                i = bisect_right(starts, m.start()) - 1
-                if i >= last:
-                    break
-                out.append(i)
-                if len(out) >= chunk:
-                    yield out
-                    out = []
-                pos = starts[i + 1]
+        for k in self.narrow.hits(pattern):
+            out.append(k)
+            if len(out) >= chunk:
+                yield out
+                out = []
+        ids = self.wide_ids
+        out.extend(ids[k] for k in self.wide.hits(pattern))
         if out:
             yield out
 
     def test(self, pattern: "ScanPattern", ids: Iterable[int]) -> List[int]:
         """Keep the ids whose name matches ``pattern`` (to combine several patterns)."""
-        blob = self.names if pattern.case_sensitive else self.lower
-        starts = self.starts if pattern.case_sensitive else self.lstarts
-        test = pattern.test
-        return [i for i in ids if test(blob[starts[i]:starts[i + 1] - 1])]
+        test, lower, name = pattern.test, not pattern.case_sensitive, self.name
+        return [i for i in ids if test(name(i, lower))]
 
     # -- keeping it current ------------------------------------------------------------
-    def records(self) -> "Records":
-        """Everything as plain lists (to build a changed copy)."""
-        names = self.names.split("\n")[:-1] if self.count else []
-        return Records(list(self.dirs), names, array("i", self.parent), bytearray(self.flags),
-                       array("q", self.size), array("d", self.mtime), array("i", self.dir_id))
-
     def patched(self, changed_folders: Iterable[str], skip: Iterable[str] = (), now: float = 0.0,
                 lister: Optional[Callable] = None) -> "FileIndex":
         """A copy with ``changed_folders`` re-read from disk: their direct
         contents are replaced; NEW sub-folders are read completely; REMOVED
         sub-folders disappear with everything inside them; unchanged
         sub-folders keep their (already indexed) contents."""
-        import time as _time
-        rec = self.records()
-        dir_index = {p: d for d, p in enumerate(rec.dirs)}
-        skip = set(skip)
-        drop_parents: Set[int] = set()
-        additions: List[Tuple[int, str, int, int, float, bool]] = []    # (parent, name, flags, size, mtime, is_dir)
-        new_subtrees: List[Tuple[int, str]] = []                          # (entry index later, folder path)
         lister = lister or _list_local
+        skip = set(skip)
+        dir_index = {p: d for d, p in enumerate(self.dirs)}
+        entry_of, parent = self.dir_entry, self.parent
+        children: Dict[int, List[int]] = defaultdict(list)          # folder id -> sub-folder ids
+        for d, i in enumerate(entry_of):
+            if i >= 0:
+                children[parent[i]].append(d)
+
+        def subtree(d: int) -> List[int]:
+            out, todo = [], [d]
+            while todo:
+                d = todo.pop()
+                out.append(d)
+                todo.extend(children.get(d, ()))
+            return out
+
+        drop: Set[int] = set()              # folders whose entries go (re-listed, or removed)
+        listings = []
         for folder in set(changed_folders):
             d = dir_index.get(folder)
             if d is None:
-                continue                                                  # not in this index
+                continue                                              # not in this index
             try:
                 listing = lister(folder)
             except OSError:
-                listing = None
-            # Old children of this folder, by name: folders among them keep their subtree.
-            old_child_dirs = {}
-            for i in range(len(rec.names)):
-                if rec.parent[i] == d and rec.dir_id[i] >= 0:
-                    old_child_dirs[rec.names[i]] = rec.dir_id[i]
-            drop_parents.add(d)
-            if listing is None:                                           # the folder itself is gone
-                drop_parents |= _subtree_ids(rec.dirs, folder, self.sep)
+                drop.update(subtree(d))                               # the folder itself is gone
                 continue
-            seen_dirs = set()
-            for name, flags, size, mtime in listing:
-                is_dir = bool(flags & DIR) and not flags & LINK
-                additions.append((d, name, flags, size, mtime, is_dir))
-                if is_dir:
-                    seen_dirs.add(name)
-            for name, sub in old_child_dirs.items():
-                if name not in seen_dirs:                                 # removed: drop all below it
-                    drop_parents |= _subtree_ids(rec.dirs, rec.dirs[sub], self.sep)
-        keep = [i for i in range(len(rec.names)) if rec.parent[i] not in drop_parents]
-        names = [rec.names[i] for i in keep]
-        parent = array("i", (rec.parent[i] for i in keep))
-        flags = bytearray(rec.flags[i] for i in keep)
-        size = array("q", (rec.size[i] for i in keep))
-        mtime = array("d", (rec.mtime[i] for i in keep))
-        dir_id = array("i", (rec.dir_id[i] for i in keep))
-        dirs = rec.dirs
-        for d, name, fl, sz, mt, is_dir in additions:
-            folder = dirs[d]
-            child = folder + name if folder.endswith(self.sep) else folder + self.sep + name
-            sub = -1
-            if is_dir:
-                sub = dir_index.get(child)
-                if sub is None:                                           # a brand-new folder
-                    sub = len(dirs)
-                    dirs.append(child)
-                    dir_index[child] = sub
-                    if child not in skip:
-                        new_subtrees.append((sub, child))
-            names.append(name)
-            parent.append(d)
-            flags.append(fl)
-            size.append(sz)
-            mtime.append(mt)
-            dir_id.append(sub)
-        for sub, path in new_subtrees:                                    # read new folders completely
-            part = build_local(path, skip=skip)
-            remap = [sub] + list(range(len(dirs), len(dirs) + len(part.dirs) - 1))   # part's folder 0 is ``sub``
-            dirs.extend(part.dirs[1:])
-            for j in range(part.count):
-                names.append(part.name(j))
-                parent.append(remap[part.parent[j]])
-                flags.append(part.flags[j])
-                size.append(part.size[j])
-                mtime.append(part.mtime[j])
-                dir_id.append(remap[part.dir_id[j]] if part.dir_id[j] >= 0 else -1)
-        return FileIndex.from_names(self.root, self.sep, dirs, names, parent, flags, size, mtime, dir_id,
-                                    now or _time.time())
+            drop.add(d)
+            present = {name for name, fl, _, _ in listing if fl & DIR and not fl & LINK}
+            for sub in children.get(d, ()):
+                if self.name(entry_of[sub]) not in present:           # removed: drop all below it
+                    drop.update(subtree(sub))
+            listings.append((d, listing))
+
+        # Copy what stays (folder ids stay the same: ``dirs`` is shared, folders gone keep their slot).
+        keep = [i for i in range(self.count) if parent[i] not in drop]
+        names = self.names()
+        cols = Columns(self.root)
+        cols.dirs = list(self.dirs)
+        cols.names = [names[i] for i in keep]
+        cols.parent = array("I", [parent[i] for i in keep])
+        cols.flags = bytearray(self.flags[i] for i in keep)
+        cols.size = array("q", [self.size[i] for i in keep])
+        cols.mtime = array("I", [self.mtime[i] for i in keep])
+        cols.dir_entry = array("i", [-1]) * len(self.dirs)
+        for d, i in enumerate(entry_of):
+            if i >= 0 and parent[i] not in drop:
+                cols.dir_entry[d] = bisect_left(keep, i)
+        # Then the re-read folders' contents.
+        listed = {d for d, _ in listings}
+        fresh: List[Tuple[int, str]] = []                             # (folder id, path) to read completely
+        for d, listing in listings:
+            folder = self.dirs[d]
+            base = folder if folder.endswith(self.sep) else folder + self.sep
+            for name, fl, sz, mt in listing:
+                sub = -1
+                if fl & DIR and not fl & LINK:
+                    child = base + name
+                    sub = dir_index.get(child, -1)
+                    if sub < 0:                                       # a brand-new folder
+                        sub = cols.add_folder(child)
+                        new = True
+                    else:                                             # known; but removed earlier and made again?
+                        new = entry_of[sub] < 0 and sub not in listed
+                    if new and child not in skip:
+                        fresh.append((sub, child))
+                cols.add(name, d, fl, sz, mt, sub)
+        for sub, path in fresh:
+            cols.graft(build_local(path, skip=skip), sub)
+        return cols.index(self.sep, now or time.time())
 
     # -- saving --------------------------------------------------------------------------
     def to_state(self) -> dict:
         return {"version": FORMAT_VERSION, "root": self.root, "sep": self.sep, "dirs": self.dirs,
-                "names": self.names, "starts": self.starts.tobytes(),
-                # The lower-case copy is rebuilt on load (fast, in C) unless lower() changed some
-                # name's length - then the copy and its offsets are saved too.
-                "lower": None if self.lstarts is self.starts else self.lower,
-                "lstarts": None if self.lstarts is self.starts else self.lstarts.tobytes(),
-                "parent": self.parent.tobytes(), "flags": bytes(self.flags),
-                "size": self.size.tobytes(), "mtime": self.mtime.tobytes(), "dir_id": self.dir_id.tobytes(),
-                "built_at": self.built_at}
+                "dir_entry": _pack(self.dir_entry), "names": self.narrow.text, "starts": _pack(self.narrow.starts),
+                "wide": self.wide.text, "wide_starts": _pack(self.wide.starts), "wide_ids": _pack(self.wide_ids),
+                "parent": _pack(self.parent), "flags": bytes(self.flags), "size": _pack(self.size),
+                "mtime": _pack(self.mtime), "built_at": self.built_at}
 
     @classmethod
     def from_state(cls, state: dict) -> "FileIndex":
         if state.get("version") != FORMAT_VERSION:
             raise ValueError("old index format")
-        def arr(code: str, data: bytes) -> array:
-            a = array(code)
-            a.frombytes(data)
-            return a
-        starts = arr("q", state["starts"])
-        lstarts = starts if state["lstarts"] is None else arr("q", state["lstarts"])
-        lower = state["lower"] if state["lower"] is not None else state["names"].lower()
-        return cls(state["root"], state["sep"], state["dirs"], state["names"], starts, lower, lstarts,
-                   arr("i", state["parent"]), bytearray(state["flags"]), arr("q", state["size"]),
-                   arr("d", state["mtime"]), arr("i", state["dir_id"]), state["built_at"])
+        return cls(state["root"], state["sep"], state["dirs"], _unpack(state["dir_entry"]),
+                   _Lines(state["names"], _unpack(state["starts"])),
+                   _Lines(state["wide"], _unpack(state["wide_starts"])), _unpack(state["wide_ids"]),
+                   _unpack(state["parent"]), bytearray(state["flags"]), _unpack(state["size"]),
+                   _unpack(state["mtime"]), state["built_at"])
 
 
-class Records:
-    """An index as plain lists (see FileIndex.records)."""
+class Columns:
+    """An index being built: one list or array per field (see FileIndex)."""
 
-    def __init__(self, dirs, names, parent, flags, size, mtime, dir_id) -> None:
-        self.dirs, self.names, self.parent, self.flags = dirs, names, parent, flags
-        self.size, self.mtime, self.dir_id = size, mtime, dir_id
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.dirs: List[str] = [root]
+        self.dir_entry = array("i", [-1])
+        self.names: List[str] = []
+        self.parent = array("I")
+        self.flags = bytearray()
+        self.size = array("q")
+        self.mtime = array("I")
 
+    def add_folder(self, path: str) -> int:
+        """A new folder id for ``path`` (its entry is added with ``add``)."""
+        self.dirs.append(path)
+        self.dir_entry.append(-1)
+        return len(self.dirs) - 1
 
-def _starts(names: List[str]) -> array:
-    """Offsets of each name in "\\n".join(names) + "\\n", plus one past the end."""
-    out = array("q", [0]) * (len(names) + 1)
-    pos = 0
-    for k, n in enumerate(names):
-        out[k] = pos
-        pos += len(n) + 1
-    out[len(names)] = pos
-    return out
+    def add(self, name: str, parent: int, flags: int, size: int, mtime: int, folder: int = -1) -> None:
+        """One entry in the folder ``parent``. ``folder``: its folder id, if it is one."""
+        if folder >= 0:
+            self.dir_entry[folder] = len(self.names)
+        self.names.append(name)
+        self.parent.append(parent)
+        self.flags.append(flags)
+        self.size.append(size)
+        self.mtime.append(mtime)
 
+    def graft(self, part: FileIndex, folder: int) -> None:
+        """Add everything in ``part`` (an index of the folder ``folder``) below that folder."""
+        remap = [folder] + [self.add_folder(p) for p in part.dirs[1:]]       # part's folder 0 is ``folder``
+        folder_of = {i: d for d, i in enumerate(part.dir_entry) if i >= 0}
+        for j, name in enumerate(part.names()):
+            d = folder_of.get(j)
+            self.add(name, remap[part.parent[j]], part.flags[j], part.size[j], part.mtime[j],
+                     -1 if d is None else remap[d])
 
-def is_inside(path: str, folder: str) -> bool:
-    """True if path == folder or path is below folder (works for / and \\ paths)."""
-    if path == folder:
-        return True
-    base = folder.rstrip("/\\")
-    if not base:                                   # folder is "/" (or "\\")
-        return path.startswith(folder)
-    return path.startswith(base + "/") or path.startswith(base + "\\") or path == base
+    def index(self, sep: str, built_at: float) -> FileIndex:
+        return FileIndex.from_columns(self, sep, built_at)
 
 
 def _same_path(a: str, b: str) -> bool:
     return a.rstrip("/\\") == b.rstrip("/\\") or a == b
-
-
-def _subtree_ids(dirs: List[str], folder: str, sep: str) -> Set[int]:
-    prefix = folder.rstrip("/\\") + sep
-    return {d for d, p in enumerate(dirs) if p == folder or p.startswith(prefix)}
 
 
 # ---------------------------------------------------------------------------
@@ -448,7 +513,7 @@ def wildcard_regex(pattern: str) -> str:
 # ---------------------------------------------------------------------------
 # Building an index from disk
 # ---------------------------------------------------------------------------
-def _list_local(folder: str) -> List[Tuple[str, int, int, float]]:
+def _list_local(folder: str) -> List[Tuple[str, int, int, int]]:
     """[(name, flags, size, mtime)] of one folder (raises OSError if unreadable).
     Kept tight on purpose: it runs once per file on the whole disk."""
     out = []
@@ -472,7 +537,8 @@ def _list_local(folder: str) -> List[Tuple[str, int, int, float]]:
                 f = 0
             if name[0] == "." or (IS_WINDOWS and getattr(st, "st_file_attributes", 0) & _WIN_HIDDEN):
                 f |= HIDDEN
-            append((name, f, 0 if f & DIR else st.st_size, st.st_mtime))
+            mt = int(st.st_mtime)
+            append((name, f, 0 if f & DIR else st.st_size, mt if 0 <= mt <= _MAX_TIME else seconds(mt)))
     return out
 
 
@@ -483,16 +549,12 @@ def build_local(root: str, skip: Iterable[str] = (), workers: int = 1, token=Non
     One thread is fastest on local disks: the work is Python-bound, and more
     threads only take turns (measured: 1 thread 113k entries/s, 4 threads 36k/s).
     ``progress(count)`` is called now and then. Raises Cancelled."""
-    import time as _time
     sep = "\\" if IS_WINDOWS else "/"
     skip_set = {os.path.normcase(s) for s in skip}
-    dirs: List[str] = [root]
-    names: List[str] = []
-    parent = array("i")
-    flags = bytearray()
-    size = array("q")
-    mtime = array("d")
-    dir_id = array("i")
+    cols = Columns(root)
+    dirs, names, dir_entry, add_folder = cols.dirs, cols.names, cols.dir_entry, cols.add_folder
+    # Columns.add, inlined: this loop runs once per file on the whole disk.
+    appends = (names.append, cols.parent.append, cols.flags.append, cols.size.append, cols.mtime.append)
     pending = deque([0])
     busy = [0]
     cond = threading.Condition()
@@ -517,24 +579,19 @@ def build_local(root: str, skip: Iterable[str] = (), workers: int = 1, token=Non
             with lock:
                 base = folder if folder.endswith(sep) else folder + sep
                 new_dirs = []
+                add_name, add_parent, add_flags, add_size, add_mtime = appends
                 for name, fl, sz, mt in listing:
-                    names.append(name)
-                    parent.append(d)
-                    flags.append(fl)
-                    size.append(sz)
-                    mtime.append(mt)
                     if fl & DIR and not fl & LINK:
                         child = base + name
-                        if os.path.normcase(child) in skip_set:
-                            dir_id.append(-1)
-                            flags[-1] = fl            # keep it listed, just don't go inside
-                            continue
-                        sub = len(dirs)
-                        dirs.append(child)
-                        dir_id.append(sub)
-                        new_dirs.append(sub)
-                    else:
-                        dir_id.append(-1)
+                        if os.path.normcase(child) not in skip_set:    # skipped ones stay listed, unentered
+                            sub = add_folder(child)
+                            dir_entry[sub] = len(names)
+                            new_dirs.append(sub)
+                    add_name(name)
+                    add_parent(d)
+                    add_flags(fl)
+                    add_size(sz)
+                    add_mtime(mt)
                 count = len(names)
             if progress is not None and count - last_report[0] >= 20000:
                 last_report[0] = count
@@ -551,16 +608,13 @@ def build_local(root: str, skip: Iterable[str] = (), workers: int = 1, token=Non
         t.join()
     if token is not None and token.cancelled:
         raise Cancelled()
-    return FileIndex.from_names(root, sep, dirs, names, parent, flags, size, mtime, dir_id, now or _time.time())
+    return cols.index(sep, now or time.time())
 
 
 def build_from_entries(root: str, sep: str, walk: Callable[[Callable[[List[FileEntry]], None]], None],
                        now: float = 0.0) -> FileIndex:
     """Build an index from the app's own folder walker (for SFTP/SMB/FTP...).
     ``walk(emit)`` must call ``emit(batch_of_FileEntry)`` for everything below ``root``."""
-    import time as _time
-    dirs: List[str] = [root]
-    dir_index = {root: 0, root.rstrip("/\\"): 0}
     rows: List[FileEntry] = []
     lock = threading.Lock()
 
@@ -569,22 +623,17 @@ def build_from_entries(root: str, sep: str, walk: Callable[[Callable[[List[FileE
             rows.extend(batch)
 
     walk(emit)
-    # Folders first get ids (a folder can arrive after its children in a parallel walk).
+    cols = Columns(root)
+    ids = {root: 0, root.rstrip("/\\"): 0}
+    # Folder ids parents first (shallowest first): a parallel walk can deliver a folder after its contents.
+    for e in sorted((e for e in rows if e.is_dir), key=lambda e: e.path.count(sep)):
+        if e.path not in ids:
+            ids[e.path] = cols.add_folder(e.path)
     for e in rows:
-        if e.is_dir and e.path not in dir_index:
-            dir_index[e.path] = len(dirs)
-            dirs.append(e.path)
-    names: List[str] = []
-    parent, flags, size, mtime, dir_id = array("i"), bytearray(), array("q"), array("d"), array("i")
-    for e in rows:
-        p = dir_index.get(e.parent)
+        p = ids.get(e.parent)
         if p is None:
-            p = dir_index.get(e.parent.rstrip("/\\"), 0)
-        names.append(e.name)
-        parent.append(p)
+            p = ids.get(e.parent.rstrip("/\\"), 0)
         f = (DIR if e.is_dir else 0) | (LINK if e.is_link else 0) | (HIDDEN if e.hidden or e.name.startswith(".") else 0)
-        flags.append(f)
-        size.append(0 if e.is_dir else max(0, int(e.size or 0)))
-        mtime.append(float(e.mtime or 0))
-        dir_id.append(dir_index.get(e.path, -1) if e.is_dir else -1)
-    return FileIndex.from_names(root, sep, dirs, names, parent, flags, size, mtime, dir_id, now or _time.time())
+        cols.add(e.name, p, f, 0 if e.is_dir else max(0, int(e.size or 0)), seconds(e.mtime or 0),
+                 ids.get(e.path, -1) if e.is_dir else -1)
+    return cols.index(sep, now or time.time())

@@ -18,11 +18,11 @@ from PySide6.QtWidgets import QApplication, QColorDialog
 from . import APP_NAME, APP_VERSION
 from .core.events import Topics
 from .core.fileinfo import FileEntry
+from .core.paths import is_inside
 from .core.platform_info import IS_LINUX, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
-from .services.search import is_inside
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
 from .ui.views.registry import view_class
@@ -233,13 +233,14 @@ class Commands:
     # ======================================================================
     # Drives that aren't mounted (Linux): mount / unmount / eject
     # ======================================================================
-    def _device(self, path: str):
+    def device(self, path: str):
+        """The drive / mount at ``path`` (services/devices.Device), or None."""
         return next((d for d in self.ctx.devices.devices if d.path == path), None) if self.ctx.devices else None
 
     def drive_actions(self, path: str) -> list:
         """[(label, callback, icon)] for a disk / partition / USB stick: Mount, or Unmount / Eject.
         ``icon`` is a QIcon or None."""
-        dev = self._device(path)
+        dev = self.device(path)
         if dev is None or not dev.source.startswith("/dev/"):
             return []
         if not dev.mounted:
@@ -255,7 +256,7 @@ class Commands:
     def eject_button_action(self, path: str) -> Tuple[str, bool]:
         """What a drive row's eject button does: ("Eject (safe to remove)", True) for USB
         drives and discs, ("Unmount", False) for internal disks."""
-        dev = self._device(path)
+        dev = self.device(path)
         removable = bool(dev and dev.removable)
         return ("Eject (safe to remove)" if removable else "Unmount"), removable
 
@@ -267,7 +268,7 @@ class Commands:
         """Mount a drive (UDisks2 - the desktop may ask for a password), then open it."""
         from .services import block_devices
         device = path[len(DEVICE_PREFIX):]
-        dev = self._device(path)
+        dev = self.device(path)
         label = dev.label if dev else device
         target = None if new_tab else (tab or self.active_tab())
         if target is not None and getattr(target, "is_utility", False):
@@ -292,7 +293,7 @@ class Commands:
     def unmount_device(self, path: str, eject: bool = False) -> None:
         """Unmount a mounted drive (and with ``eject``, power it off so it can be unplugged)."""
         from .services import block_devices
-        dev = self._device(path)
+        dev = self.device(path)
         if dev is None or not dev.source.startswith("/dev/"):
             self.status("This drive can't be unmounted from here", "error")
             return
@@ -393,11 +394,7 @@ class Commands:
     def update_search_index(self) -> None:
         """Rebuild the search index of the current location (or the whole computer)."""
         tab = self.active_tab()
-        folder = tab.current_folder if tab else None
-        roots = [self.ctx.search.indexes.index_for(folder).root] if folder and self.ctx.search.indexes.index_for(folder) \
-            else self.ctx.search.indexes.computer_roots()
-        for root in roots:
-            self.ctx.search.indexes.refresh_in_background(root, self.ctx.runner)
+        self.ctx.search.refresh(tab.current_folder if tab else None)
         self.status("Updating the search index in the background…")
 
     def toggle_filter(self) -> None:
@@ -931,15 +928,10 @@ class Commands:
 
     def update_all_search_indexes(self) -> None:
         """Settings -> Search: re-read every place that has an index, in the background."""
-        manager = self.ctx.search.indexes
-        roots = manager.roots()
-        if not roots:
-            self.status("Nothing is indexed yet - the first search of a place builds its index")
-            return
-        for root in roots:
-            manager.refresh_in_background(root, self.ctx.runner)
-        self.status(f"Updating the search index of {len(roots)} place{'s' if len(roots) != 1 else ''} "
-                    "in the background…")
+        def started(count: int) -> None:
+            self.status(f"Updating the search index of {count} place{'s' if count != 1 else ''} in the background…"
+                        if count else "Nothing is indexed yet - the first search of a place builds its index")
+        self.ctx.search.refresh(everywhere=True, on_started=started)
 
     def open_config_folder(self) -> None:
         from .core.paths import config_dir

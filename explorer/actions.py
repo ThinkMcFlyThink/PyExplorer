@@ -130,10 +130,6 @@ class ActionRegistry:
     def all(self) -> List[Action]:
         return list(self._actions.values())
 
-    def accel(self, id: str) -> str:
-        action = self._actions.get(id)
-        return action.accelerator if action else ""
-
     def trigger(self, id: str) -> None:
         action = self._actions.get(id)
         if action:

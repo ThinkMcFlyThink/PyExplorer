@@ -14,9 +14,6 @@ from .fileinfo import FileEntry
 
 _DIGITS = re.compile(r"(\d+)")
 
-SORT_KEYS = ("name", "size", "type", "modified")
-
-
 def natural_key(name: str) -> tuple:
     # re.split with a capture group always alternates text, number, text...
     # so tuples compare str-with-str and int-with-int (never mixed).

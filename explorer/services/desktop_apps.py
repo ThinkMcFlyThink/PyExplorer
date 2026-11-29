@@ -47,10 +47,6 @@ class DesktopApp:
     def accepts_urls(self) -> bool:
         return "%u" in self.exec_line or "%U" in self.exec_line
 
-    @property
-    def accepts_many(self) -> bool:
-        return "%F" in self.exec_line or "%U" in self.exec_line
-
     def command(self, targets: List[str]) -> List[str]:
         """The command line that opens ``targets`` (paths or URLs) with this app."""
         try:

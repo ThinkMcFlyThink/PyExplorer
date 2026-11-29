@@ -234,7 +234,10 @@ PAGES: List[Page] = [
               keywords="exclude ignore"),
             S("search.workers", "Parallel readers for network folders", "", kind="int", minimum=0, maximum=32,
               special="Automatic"),
-            S("search.max_index_entries", "Index size limit", "About 75 bytes of memory per item.", kind="int",
+            S("search.load_at_start", "Load the index when PyExplorer starts", "On: the first search is instant. "
+              "Off: the index takes no memory until you search (about 70 MB per million files); the first "
+              "search then waits a moment while it loads.", restart=True, keywords="memory ram lazy"),
+            S("search.max_index_entries", "Index size limit", "About 70 bytes of memory per item.", kind="int",
               minimum=100_000, maximum=50_000_000, step=100_000, suffix=" items"),
             S("", "Update the index", "Re-read every indexed place now, in the background.", kind="action",
               button="Update now", apply="update_all_search_indexes"),

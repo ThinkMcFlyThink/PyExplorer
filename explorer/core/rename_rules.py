@@ -89,9 +89,6 @@ class RenameRules:
         known = {f.name: f.type for f in fields(cls)}
         return cls(**{k: v for k, v in (data or {}).items() if k in known})
 
-    def is_identity(self) -> bool:
-        return self == RenameRules()
-
 
 # ---------------------------------------------------------------------------
 # One name

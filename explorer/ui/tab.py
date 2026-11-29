@@ -16,7 +16,6 @@ Loading is streamed and never blocks:
 from __future__ import annotations
 
 import time
-from operator import attrgetter
 from typing import List, Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -31,9 +30,9 @@ from ..core.formatting import human_size, items_label
 from ..core.history import History
 from ..core.platform_info import home
 from ..core.query import safe_compile
-from ..core.sorting import key_func
 from .breadcrumb import BreadcrumbBar
 from .models.file_model import FileModel
+from .views.host import ViewHost
 from .views.registry import view_class
 
 ASYNC_FILTER_THRESHOLD = 25_000
@@ -64,7 +63,7 @@ class _KeyFilter(QObject):
         return False
 
 
-class BrowserTab(QWidget):
+class BrowserTab(ViewHost, QWidget):
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
         super().__init__()
         state = dict(state or {})
@@ -222,10 +221,6 @@ class BrowserTab(QWidget):
     def focus_view(self) -> None:
         if self.view is not None:
             self.view.setFocus()
-
-    def _refresh_look(self) -> None:
-        if self.view is not None:
-            self.view.refresh_look()
 
     # ======================================================================
     # Properties used by the panel / tab bar / commands
@@ -503,10 +498,6 @@ class BrowserTab(QWidget):
     # ======================================================================
     # Global setting changes
     # ======================================================================
-    def _on_zoom_changed(self, mode: str, level: int) -> None:
-        if self.view is not None and self.view_mode == mode:
-            self.view.set_zoom(level)
-
     def _on_hidden_changed(self, value: bool) -> None:
         self.listing.set_show_hidden(value)
         self._push_to_view()
@@ -574,40 +565,14 @@ class BrowserTab(QWidget):
         for f in files[:20]:                   # guard against opening 5000 files by accident
             self.ctx.commands.open_file(f.path)
 
-    def on_view_context_menu(self, global_pos, entries: List[FileEntry]) -> None:
-        self.ctx.commands.show_context_menu(self, global_pos, entries)
-
     def on_view_selection_changed(self) -> None:
         self._publish_selection()
-
-    def on_view_zoom(self, delta: int) -> None:
-        self.ctx.commands.zoom(delta)
 
     def on_view_type(self, text: str) -> None:
         self.show_filter(text)
 
-    def on_view_focus(self) -> None:
-        self.panel.set_active_panel()
-
     def on_view_sort(self, column: str) -> None:
         self.ctx.commands.set_sort(column)
-
-    def on_view_drop(self, paths: List[str], dest: str, op: str) -> None:
-        self.ctx.commands.drop_files(paths, dest, op)
-
-    def load_children(self, path: str, callback) -> None:
-        self.ctx.scanner.list_all(path, callback, lambda exc: callback([]))
-
-    def prepare_children(self, entries: List[FileEntry]) -> List[FileEntry]:
-        """Sort + filter a sub-folder's entries the same way as the main list (tree view)."""
-        m = self.listing
-        keyf = key_func(m.sort_key)
-        for e in entries:
-            e.sk = keyf(e)
-        sk = attrgetter("sk")
-        dirs = sorted((e for e in entries if e.is_dir), key=sk, reverse=m.reverse)
-        files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
-        return filter_entries(dirs, files, m.query, m.show_hidden, m.folders_first, m.reverse)
 
     # ======================================================================
     # Session state

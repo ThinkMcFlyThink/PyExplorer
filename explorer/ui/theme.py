@@ -26,7 +26,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplic
 from PySide6.QtWidgets import QApplication, QStyleFactory
 
 from ..core.events import Topics
-from .themes import PALETTES, display_name, grouped  # noqa: F401 - re-exported for menus/dialogs
+from .themes import PALETTES, build, display_name, grouped, mix  # noqa: F401 - re-exported for menus/dialogs
 
 THEME_NAMES = ["system"] + list(PALETTES)
 
@@ -37,16 +37,8 @@ def shade(color: str, factor: float) -> str:
     return (c.lighter(int(factor * 100)) if factor >= 1 else c.darker(int(100 / max(factor, 0.01)))).name()
 
 
-def mix(a: str, b: str, t: float) -> str:
-    """Blend colour a towards b by t (0..1)."""
-    ca, cb = QColor(a), QColor(b)
-    return QColor(int(ca.red() + (cb.red() - ca.red()) * t), int(ca.green() + (cb.green() - ca.green()) * t),
-                  int(ca.blue() + (cb.blue() - ca.blue()) * t)).name()
-
-
 def _palette_from_qt(pal: QPalette) -> Dict[str, str]:
     """Build our colour names from the OS palette (for the "system" theme)."""
-    from .themes import build
     g = QPalette.ColorGroup.Active
     R = QPalette.ColorRole
 
@@ -496,14 +488,7 @@ class ThemeManager:
                                        border-radius: 6px; }}
         QSlider::handle:horizontal:hover {{ background: {p['accent']}; }}
         """
+
     def is_dark(self) -> bool:
         return QColor(self.palette.get("bg", "#ffffff")).lightness() < 128
 
-
-def system_prefers_dark() -> bool:
-    hints = QGuiApplication.styleHints()
-    try:
-        from PySide6.QtCore import Qt
-        return hints.colorScheme() == Qt.ColorScheme.Dark
-    except AttributeError:
-        return False

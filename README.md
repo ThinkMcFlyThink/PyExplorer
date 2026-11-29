@@ -33,7 +33,8 @@ pip install -r requirements.txt
 **Optional:** `smbprotocol` for SMB/Samba shares (TrueNAS, Synology, Windows...),
 `paramiko` for SFTP, `send2trash` for the most reliable trash, `pillow` for camera
 details (EXIF) in the Info panel, and on Windows `pywinpty` for a full terminal.
-Without them everything else still works.
+Without them everything else still works. The network libraries are only loaded at the
+first connection, so they take no memory until you use them.
 
 **Optional programs** for the [Info panel](#the-info-panel-altp): FFmpeg (or MediaInfo)
 for video and audio, 7-Zip for 7z/RAR/ISO archives, poppler-utils for PDFs. All are
@@ -126,8 +127,15 @@ is the same idea that makes Voidtools' Everything fast. Measured on a test machi
 | Loading it at the next start | ~0.5 s |
 | A typical name search (`invoice`, `*.pdf`, `report 2024`) | 30–70 ms |
 | Common words / filters (`python`, `ext:jpg;png`, "over 100 MB") | 0.1–0.4 s |
+| Memory while loaded | ~70 MB per million files |
 
-**Keeping it current:** the index is saved in `~/.cache/pyexplorer/index`. Changes made
+**Memory:** the saved index is loaded when PyExplorer starts, so the first search is
+instant. Turn off *Settings → Search → Load the index when PyExplorer starts* and it takes
+no memory until your first search, which then waits a moment while it loads.
+
+**Keeping it current:** the index is saved in `~/.cache/pyexplorer/index` (or `index` inside
+`PYEXPLORER_CONFIG_DIR` when that is set). An index inside a bigger one is dropped: the
+bigger one answers for it. Changes made
 by PyExplorer, and changes in folders open in a tab, are patched in within about 2
 seconds. Anything else is caught by a background re-read when the index is older than
 *Settings → Search → Re-read the disk after* (default 30 minutes). Searches still answer
@@ -545,7 +553,8 @@ explorer/
   ui/                      Qt
     qt_bridge.py           hands background results to the UI thread
     models/file_model.py   ONE Qt model used by all four views
-    views/                 base.py (shared behaviour) + details.py, grids.py; registry.py
+    views/                 base.py (shared behaviour) + details.py, grids.py; registry.py;
+                           host.py (what the folder tab and the Search tab answer the views alike)
     tab.py                 one tab (controller)          panel.py / panel_area.py  tabs + split
     tab_container.py       tab bar + "+" button + pages (lines up on every style)
     breadcrumb.py  sidebar.py  terminal_widget.py  terminal_pane.py  statusbar.py

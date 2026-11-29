@@ -17,10 +17,14 @@ from ..core.fileinfo import FileEntry
 from ..core.paths import config_file
 from .base import RemoteFileSystem
 
-try:
-    import paramiko
-except ImportError:          # optional dependency
-    paramiko = None
+
+def _paramiko():
+    """paramiko (optional), imported at the first connection: it costs ~35 MB of memory."""
+    try:
+        import paramiko
+    except ImportError:
+        raise OSError("SFTP needs the 'paramiko' package:  pip install paramiko") from None
+    return paramiko
 
 
 class CredentialsProvider:
@@ -61,8 +65,7 @@ class SFTPFileSystem(RemoteFileSystem):
 
     # -- connection ----------------------------------------------------------
     def _connect(self):
-        if paramiko is None:     # checked here (worker thread) so the UI can still show the path
-            raise OSError("SFTP needs the 'paramiko' package:  pip install paramiko")
+        paramiko = _paramiko()   # here (worker thread), so the UI can still show the path
         with self._lock:
             if self._sftp is not None and self._client.get_transport() and self._client.get_transport().is_active():
                 return self._sftp

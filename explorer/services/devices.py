@@ -29,9 +29,6 @@ from ..core.platform_info import IS_LINUX, fstab_network_entries, gvfs_root, os_
 from . import block_devices, rclone_config
 from .cloud_providers import CloudProviders, CloudRoot, detect_linux, icons_for
 
-SECTIONS = ("drives", "network", "cloud")
-
-
 @dataclass
 class Device:
     label: str
@@ -145,19 +142,6 @@ def block_kind(device: str, sys_class_block: str = "/sys/class/block") -> Option
     except OSError:
         removable = False
     return "removable" if removable or "/usb" in real else "drive"
-
-
-def _remote_label(source: str) -> str:
-    """"//truenas.local/media" -> "media on truenas.local", "me@pi:/srv" -> "srv on pi"."""
-    if source.startswith("//"):
-        server, _, share = source[2:].partition("/")
-        return f"{share} on {server}" if share else server
-    host, sep, path = source.rpartition(":")
-    if sep and host:
-        host = host.rpartition("@")[2]
-        name = os.path.basename(path.rstrip("/"))
-        return f"{name} on {host}" if name else host
-    return source
 
 
 def classify_mount(source: str, mount_point: str, fstype: str, home: str,

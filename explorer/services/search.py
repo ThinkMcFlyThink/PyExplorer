@@ -21,6 +21,7 @@ is ready - see IndexManager.on_updated).
 """
 from __future__ import annotations
 
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -28,14 +29,13 @@ from dataclasses import dataclass
 from typing import Callable, Iterator, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
+from ..core.paths import index_dir, is_inside
 from ..core.query import compile_query, scan_terms
 from ..core.search_spec import SearchSpec
 from ..core.tasks import CancelToken, TaskRunner
 from .content_search import ContentMatcher
-from .file_index import DIR, HIDDEN, Cancelled, FileIndex, is_inside, pattern_for
-from .index_manager import IndexManager, default_cache_dir
-
-__all__ = ["SearchService", "SearchStats", "is_inside"]
+from .file_index import DIR, HIDDEN, Cancelled, FileIndex, pattern_for
+from .index_manager import IndexManager
 
 BATCH = 2000                 # results handed to the UI at a time
 CONTENT_WORKERS = 4          # files read at once when searching inside files
@@ -59,22 +59,37 @@ class SearchService:
         self._vfs = vfs
         self._runner = runner
         self._settings = settings
-        self.indexes = IndexManager(vfs, settings, cache_dir or default_cache_dir(), devices,
+        self.indexes = IndexManager(vfs, settings, cache_dir or index_dir(), devices,
                                     post=runner.dispatcher.post, on_updated=on_index_updated)
-        self.indexes.loaded.set()                     # nothing to wait for until start() is called
 
     # -- life cycle --------------------------------------------------------------
     def start(self) -> None:
-        """Load the indexes saved last time, in the background (startup stays fast).
-        Without start() (e.g. in tests) nothing is loaded and searches don't wait."""
-        self.indexes.loaded.clear()
-        self._runner.submit(self.indexes.load_saved, pool="search")
+        """Load the indexes saved last time, in the background (startup stays fast) -
+        unless "search.load_at_start" is off: then the first search loads them."""
+        if self._settings.get("search.load_at_start", True):
+            self._runner.submit(self.indexes.ensure_loaded, pool="search")
 
     def close(self) -> None:
         self.indexes.close()
 
     def folder_changed(self, folder: str) -> None:
         self.indexes.folder_changed(folder)
+
+    def refresh(self, folder: Optional[str] = None, everywhere: bool = False,
+                on_started: Callable[[int], None] = lambda count: None) -> None:
+        """Rebuild indexes in the background: every one (``everywhere``), or the one that
+        covers ``folder`` - else the whole computer's. ``on_started(how many)``: UI thread."""
+        def work() -> int:
+            self.indexes.ensure_loaded()
+            if everywhere:
+                roots = self.indexes.roots()
+            else:
+                idx = self.indexes.index_for(folder) if folder else None
+                roots = [idx.root] if idx is not None else self.indexes.computer_roots()
+            for root in roots:
+                self.indexes.refresh_in_background(root, self._runner)
+            return len(roots)
+        self._runner.submit(work, pool="search", on_done=on_started)
 
     # -- searching ------------------------------------------------------------------
     def search(self, spec: SearchSpec, on_batch: Callable[[List[FileEntry]], None],
@@ -108,11 +123,10 @@ class SearchService:
              progress: Callable[[str], None]) -> SearchStats:
         start = time.monotonic()
         query = compile_query(spec.name, spec.case_sensitive)        # QueryError -> on_error
-        if not self.indexes.loaded.is_set():
+        if not self.indexes.loaded:
             progress("Loading the search index…")
-            while not self.indexes.loaded.wait(0.1):
-                if token.cancelled:
-                    return SearchStats(0, 0.0, 0, 0, False, False)
+            if not self.indexes.ensure_loaded(lambda: token.cancelled):
+                return SearchStats(0, 0.0, 0, 0, False, False)
         terms, exact = scan_terms(spec.name, spec.case_sensitive)
         patterns = sorted((pattern_for(*t) for t in terms), key=lambda p: -p.weight)
         matcher = None
@@ -186,13 +200,15 @@ class SearchService:
             source = idx.scan(patterns[0])
         else:
             source = (list(range(k, min(k + 50_000, idx.count))) for k in range(0, idx.count, 50_000))
-        parent, flags, size, mtime, dir_ids = idx.parent, idx.flags, idx.size, idx.mtime, idx.dir_id
+        parent, flags, size, mtime, name = idx.parent, idx.flags, idx.size, idx.mtime, idx.name
+        excluded = {n.lower() for n in spec.exclude}
         hidden_dirs = idx.hidden_dirs() if not spec.include_hidden else None
         want = spec.kind
         lo, hi = spec.size_min, spec.size_max
-        after, before = spec.modified_after, spec.modified_before
+        # The index keeps whole seconds: compare in whole seconds too (12:00:00.4 is "12:00:00").
+        after = None if spec.modified_after is None else math.floor(spec.modified_after)
+        before = None if spec.modified_before is None else math.floor(spec.modified_before)
         exts = tuple("." + e.lower() for e in spec.extensions)
-        names, starts = idx.lower, idx.lstarts
         for ids in source:
             if token.cancelled:
                 return
@@ -204,7 +220,7 @@ class SearchService:
                 if allowed is not None and p not in allowed:
                     continue
                 f = flags[i]
-                if allowed is not None and f & DIR and dir_ids[i] >= 0 and dir_ids[i] not in allowed:
+                if excluded and f & DIR and name(i, True) in excluded:
                     continue                        # an excluded folder itself (e.g. node_modules)
                 if want == "files" and f & DIR:
                     continue
@@ -220,7 +236,7 @@ class SearchService:
                     continue
                 if before is not None and mtime[i] > before:
                     continue
-                if exts and (f & DIR or not names[starts[i]:starts[i + 1] - 1].endswith(exts)):
+                if exts and (f & DIR or not name(i, True).endswith(exts)):
                     continue
                 out.append(i)
             if out:

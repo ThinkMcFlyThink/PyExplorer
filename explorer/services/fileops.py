@@ -25,9 +25,9 @@ from typing import Callable, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
 from ..core.formatting import human_size
+from ..core.paths import is_inside
 from ..core.tasks import Cancelled, Job, JobManager, TaskRunner
 from .platform_ops import move_to_trash, temp_download_dir
-from .search import is_inside
 
 CHUNK = 1024 * 1024
 FAST_LOCAL_COPY_LIMIT = 64 * 1024 * 1024     # below this, use shutil.copy2 (kernel-accelerated)
@@ -51,6 +51,32 @@ def unique_name(fs, folder: str, name: str, is_dir: bool = False) -> str:
         candidate = f"{stem} ({n}){ext}"
         n += 1
     return candidate
+
+
+def resolve_conflict(dst_fs, dest_dir: str, entry: FileEntry, target: str, policy: dict,
+                     ask: Callable) -> Optional[str]:
+    """Where to put ``entry`` when ``target`` may already exist: ``target`` (free, a folder
+    to merge into, or overwrite), a free name next to it (keep both), or None (skip).
+    ``ask(entry, existing) -> (choice, apply_all)`` is asked unless ``policy["choice"]``
+    already holds an answer for all. May raise Cancelled."""
+    try:
+        existing = dst_fs.stat(target)
+    except OSError:
+        return target                                 # no conflict
+    if existing.is_dir and entry.is_dir:
+        return target                                 # folders merge; files inside may conflict
+    choice = policy["choice"]
+    if choice is None:
+        choice, apply_all = ask(entry, existing)
+        if apply_all:
+            policy["choice"] = choice
+    if choice == Conflict.CANCEL:
+        raise Cancelled()
+    if choice == Conflict.SKIP:
+        return None
+    if choice == Conflict.RENAME:
+        return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir))
+    return target                                     # overwrite
 
 
 class FileOperations:
@@ -115,7 +141,7 @@ class FileOperations:
                 if same_folder:                                 # copy into same folder = duplicate
                     target = dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, name, entry.is_dir))
                 else:
-                    target = self._resolve_conflict(dst_fs, dest_dir, entry, target, policy)
+                    target = resolve_conflict(dst_fs, dest_dir, entry, target, policy, self._ask_conflict)
                     if target is None:
                         continue
                 top = len(tops)
@@ -180,27 +206,6 @@ class FileOperations:
                 self._report_errors("Some items could not be " + ("moved" if move else "copied"), real_errors)
         return created
 
-    def _resolve_conflict(self, dst_fs, dest_dir: str, entry: FileEntry, target: str, policy: dict):
-        """Returns the target path to use, or None to skip. May raise Cancelled."""
-        try:
-            existing = dst_fs.stat(target)
-        except OSError:
-            return target                                 # no conflict
-        if existing.is_dir and entry.is_dir:
-            return target                                 # folders merge; files inside may conflict
-        choice = policy["choice"]
-        if choice is None:
-            choice, apply_all = self._ask_conflict(entry, existing)
-            if apply_all:
-                policy["choice"] = choice
-        if choice == Conflict.CANCEL:
-            raise Cancelled()
-        if choice == Conflict.SKIP:
-            return None
-        if choice == Conflict.RENAME:
-            return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir))
-        return target                                     # overwrite
-
     def _expand(self, src_fs, entry: FileEntry, target: str, dst_fs, job: Job, policy: dict):
         """Turn one source into a flat list of (kind, entry, dst) steps (recursive)."""
         if not entry.is_dir or entry.is_link:
@@ -211,7 +216,7 @@ class FileOperations:
             job.token.check()
             child_target = dst_fs.join(target, child.name)
             if not child.is_dir:
-                child_target = self._resolve_conflict(dst_fs, target, child, child_target, policy) \
+                child_target = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict) \
                     if dst_fs.exists(target) else child_target
                 if child_target is None:
                     continue

@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
-                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox,
+                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from ..core import cloud
@@ -318,13 +318,3 @@ class PropertiesDialog(QDialog):
         self.token.cancel()
         super().closeEvent(event)
 
-
-def show_text(parent, title: str, text: str) -> None:
-    dlg = QDialog(_window(parent))
-    dlg.setWindowTitle(title)
-    view = QPlainTextEdit(text)
-    view.setReadOnly(True)
-    layout = QVBoxLayout(dlg)
-    layout.addWidget(view)
-    dlg.resize(600, 400)
-    dlg.exec()

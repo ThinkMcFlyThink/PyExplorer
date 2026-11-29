@@ -22,15 +22,22 @@ from ..core.fileinfo import FileEntry
 from .base import RemoteFileSystem
 from .sftp import CredentialsProvider
 
-try:
-    import smbclient
-    from smbprotocol.exceptions import LogonFailure, SMBAuthenticationError, SMBException
-except ImportError:          # optional dependency
-    smbclient = None
-    LogonFailure = SMBAuthenticationError = SMBException = Exception
-
 FILE_ATTRIBUTE_HIDDEN = 0x2
 MISSING = "SMB shares need the 'smbprotocol' package:  pip install smbprotocol"
+_lib = None                    # (smbclient, smbprotocol.exceptions), once imported
+
+
+def _smb():
+    """The smbprotocol library (optional), imported at the first connection: it costs ~8 MB."""
+    global _lib
+    if _lib is None:
+        try:
+            import smbclient
+            from smbprotocol import exceptions
+        except ImportError:
+            raise OSError(MISSING) from None
+        _lib = (smbclient, exceptions)
+    return _lib
 
 
 class SMBFileSystem(RemoteFileSystem):
@@ -56,8 +63,7 @@ class SMBFileSystem(RemoteFileSystem):
         """Log in once. Thread-safe. Order: details we already have -> a saved
         login (keyring) -> ask you. A login you ticked "Remember" for is saved
         only after the server accepted it."""
-        if smbclient is None:
-            raise OSError(MISSING)
+        smbclient, errors = _smb()
         if self._session is not None and self._session.connection.transport.connected:
             return self._session
         with self._login_lock:
@@ -81,7 +87,7 @@ class SMBFileSystem(RemoteFileSystem):
                     self._session = smbclient.register_session(
                         self.host, self.conn.get("user"), self.conn.get("password") or None, port=self.port,
                         connection_cache=self._cache, connection_timeout=15)
-                except (LogonFailure, SMBAuthenticationError):
+                except (errors.LogonFailure, errors.SMBAuthenticationError):
                     self._reset()
                     reason = ("The saved login was rejected - has the password changed?" if from_saved
                               else "Wrong username or password - please try again.")
@@ -94,7 +100,7 @@ class SMBFileSystem(RemoteFileSystem):
                     continue
                 except ValueError as exc:            # smbprotocol reports "can't connect" as ValueError
                     raise OSError(f"Cannot connect to {self.host}: {exc}") from exc
-                except SMBException as exc:
+                except errors.SMBException as exc:
                     raise OSError(f"Cannot connect to {self.host}: {exc}") from exc
                 if remember:
                     self._credentials.save_login(self.conn, self.conn["user"], self.conn.get("password") or "")
@@ -115,20 +121,21 @@ class SMBFileSystem(RemoteFileSystem):
 
     def _reset(self) -> None:
         self._session = None
-        if smbclient is not None:
+        if _lib is not None:
             try:
-                smbclient.reset_connection_cache(connection_cache=self._cache)
+                _lib[0].reset_connection_cache(connection_cache=self._cache)
             except Exception:  # noqa: BLE001
                 pass
 
-    def _call(self, fn, *args, **kwargs):
-        """Run an smbclient function, logging in first and turning errors into OSError."""
+    def _call(self, name: str, *args, **kwargs):
+        """Run the smbclient function ``name``, logging in first and turning errors into OSError."""
         self._login()
+        smbclient, errors = _smb()
         try:
-            return fn(*args, **kwargs, **self._kw())
+            return getattr(smbclient, name)(*args, **kwargs, **self._kw())
         except OSError:
             raise
-        except (ValueError, SMBException) as exc:
+        except (ValueError, errors.SMBException) as exc:
             raise OSError(str(exc)) from exc
 
     # ==================================================================
@@ -171,7 +178,7 @@ class SMBFileSystem(RemoteFileSystem):
                                 extra={"kind": "share", "type_label": label})
             return
         entries = []
-        for de in self._call(smbclient.scandir, self._unc(path)):
+        for de in self._call("scandir", self._unc(path)):
             info = de.smb_info
             is_dir = de.is_dir()
             mtime = info.last_write_time.timestamp() if info.last_write_time else 0.0
@@ -185,7 +192,7 @@ class SMBFileSystem(RemoteFileSystem):
         uri = self.to_uri(self.to_remote(path))
         if not parts:
             return FileEntry(self.host, uri, uri, True, extra={"kind": "network"})
-        st = self._call(smbclient.stat, self._unc(path))
+        st = self._call("stat", self._unc(path))
         import stat as stat_mod
         is_dir = stat_mod.S_ISDIR(st.st_mode)
         name = parts[-1]
@@ -202,31 +209,31 @@ class SMBFileSystem(RemoteFileSystem):
 
     def mkdir(self, path: str) -> None:
         self._need_share(path)
-        self._call(smbclient.mkdir, self._unc(path))
+        self._call("mkdir", self._unc(path))
 
     def rename(self, src: str, dst: str) -> None:
         self._need_share(src)
         self._need_share(dst)
-        self._call(smbclient.rename, self._unc(src), self._unc(dst))
+        self._call("rename", self._unc(src), self._unc(dst))
 
     def remove_file(self, path: str) -> None:
         self._need_share(path)
-        self._call(smbclient.remove, self._unc(path))
+        self._call("remove", self._unc(path))
 
     def remove_dir(self, path: str) -> None:
         self._need_share(path)
-        self._call(smbclient.rmdir, self._unc(path))
+        self._call("rmdir", self._unc(path))
 
     def open_read(self, path: str) -> BinaryIO:
-        return self._call(smbclient.open_file, self._unc(path), mode="rb")
+        return self._call("open_file", self._unc(path), mode="rb")
 
     def open_write(self, path: str) -> BinaryIO:
         self._need_share(path)
-        return self._call(smbclient.open_file, self._unc(path), mode="wb")
+        return self._call("open_file", self._unc(path), mode="wb")
 
     def set_mtime(self, path: str, mtime: float) -> None:
         try:
-            self._call(smbclient.utime, self._unc(path), times=(mtime, mtime))
+            self._call("utime", self._unc(path), times=(mtime, mtime))
         except OSError:
             pass
 
@@ -235,7 +242,7 @@ class SMBFileSystem(RemoteFileSystem):
         if not parts:
             return None
         try:
-            v = self._call(smbclient.stat_volume, "\\\\" + self.host + "\\" + parts[0])
+            v = self._call("stat_volume", "\\\\" + self.host + "\\" + parts[0])
         except OSError:
             return None
         return (v.total_size, v.total_size - v.actual_available_size, v.caller_available_size)

@@ -24,7 +24,6 @@ from __future__ import annotations
 import os
 import time
 from datetime import datetime
-from operator import attrgetter
 from typing import List, Optional
 
 from PySide6.QtCore import QDate, QDateTime, QEvent, QObject, QSize, Qt, QTime, QTimer
@@ -34,14 +33,14 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, 
 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
-from ...core.folder_model import FolderModel, filter_entries
+from ...core.folder_model import FolderModel
 from ...core.formatting import human_time
+from ...core.paths import is_inside
 from ...core.platform_info import home
 from ...core.query import QUERY_HELP, QueryError
 from ...core.search_spec import DAY, SIZE_UNITS, SearchSpec, parse_extensions, parse_names
-from ...core.sorting import key_func
-from ...services.file_index import is_inside
 from ..models.file_model import FileModel
+from ..views.host import ViewHost
 from ..views.registry import view_class
 from .base import UtilityTab
 
@@ -89,7 +88,7 @@ class LocationChip(QFrame):
         row.addWidget(close)
 
 
-class SearchTab(UtilityTab):
+class SearchTab(ViewHost, UtilityTab):
     KIND = "search"
     TITLE = "Search"
     SHAPE = "search"
@@ -120,7 +119,7 @@ class SearchTab(UtilityTab):
         bus = ctx.bus
         self._unsubs += [
             bus.subscribe(Topics.VIEW_MODE_CHANGED, lambda mode: self.ensure_view()),
-            bus.subscribe(Topics.ZOOM_CHANGED, self._on_zoom),
+            bus.subscribe(Topics.ZOOM_CHANGED, self._on_zoom_changed),
             bus.subscribe(Topics.SORT_CHANGED, self._on_sort),
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting),
             bus.subscribe(Topics.INDEX_UPDATED, self._on_index_updated),
@@ -849,14 +848,6 @@ class SearchTab(UtilityTab):
         if self.view is not None:
             self.view.set_message(text if self.qmodel.rowCount() == 0 else "")
 
-    def _refresh_look(self) -> None:
-        if self.view is not None:
-            self.view.refresh_look()
-
-    def _on_zoom(self, mode: str, level: int) -> None:
-        if self.view is not None and self.view_mode == mode:
-            self.view.set_zoom(level)
-
     def _on_sort(self, key: str, reverse: bool, folders_first: bool) -> None:
         self.listing.set_sort(key, reverse, folders_first)
         self._push()
@@ -885,43 +876,21 @@ class SearchTab(UtilityTab):
         for f in files[:20]:
             self.ctx.commands.open_file(f.path)
 
-    def on_view_context_menu(self, global_pos, entries: List[FileEntry]) -> None:
-        self.ctx.commands.show_context_menu(self, global_pos, entries)
-
     def on_view_selection_changed(self) -> None:
         self._update_footer()
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
-
-    def on_view_zoom(self, delta: int) -> None:
-        self.ctx.commands.zoom(delta)
 
     def on_view_type(self, text: str) -> None:
         """Typing in the results continues the name."""
         self.name_edit.setFocus()
         self.name_edit.setText(self.name_edit.text() + text)
 
-    def on_view_focus(self) -> None:
-        self.panel.set_active_panel()
-
     def on_view_sort(self, column: str) -> None:
         if column in ("name", "size", "type", "modified"):
             self.ctx.commands.set_sort(column)
 
-    def on_view_drop(self, paths: List[str], dest: str, op: str) -> None:
-        self.ctx.commands.drop_files(paths, dest, op)
-
-    def load_children(self, path: str, callback) -> None:
-        self.ctx.scanner.list_all(path, callback, lambda exc: callback([]))
-
-    def prepare_children(self, entries: List[FileEntry]) -> List[FileEntry]:
-        m = self.listing
-        keyf = key_func(m.sort_key)
-        for e in entries:
-            e.sk = keyf(e)
-        sk = attrgetter("sk")
-        dirs = sorted((e for e in entries if e.is_dir), key=sk, reverse=m.reverse)
-        files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
-        return filter_entries(dirs, files, None, self.spec.include_hidden, m.folders_first, m.reverse)
+    def _child_filter(self):
+        return None, self.spec.include_hidden
 
     # -- after file operations ------------------------------------------------------------------
     def on_folder_changed(self, folder: str) -> None:
