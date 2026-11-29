@@ -42,30 +42,39 @@ class TabBar(QTabBar):
         self.setAcceptDrops(True)
         self._press_pos = None
 
+    ACTIVE_LINE = 2           # px: the accent line along the top of the current tab
+
     def paintEvent(self, event) -> None:
-        """Normal tabs as the theme draws them; UTILITY tabs (Search, Rename...)
-        get an accent tint, so they never look like a folder. (No marker stripe:
-        it clashed with the accent line that marks the current tab.)"""
+        """Tabs as the theme draws them, plus:
+        * UTILITY tabs (Search, Rename...) get an accent tint, so they never look like a folder;
+        * the current tab of the active panel - folder or utility alike - gets an accent
+          line along its top. Drawn here rather than by the style sheet: a style sheet rule
+          that depends on the panel's "active" property only applied after something
+          happened to re-polish the tab bar, so the line came and went."""
         super().paintEvent(event)
-        tabs = self.panel.tab_widget
-        painter = None
+        panel = self.panel
+        tabs = panel.tab_widget
+        theme = panel.ctx.theme
+        accent = QColor(theme.palette.get("accent", "#3d8ee8"))
+        painter = QPainter(self)
+        current = self.currentIndex()
         for i in range(self.count()):
             if not getattr(tabs.widget(i), "is_utility", False):
                 continue
-            if painter is None:
-                painter = QPainter(self)
-                accent = QColor(self.panel.ctx.theme.palette.get("accent", "#3d8ee8"))
             rect = self.tabRect(i)
             tint = QColor(accent)
-            tint.setAlphaF(0.22 if i == self.currentIndex() else 0.13)
+            tint.setAlphaF(0.22 if i == current else 0.13)
             painter.fillRect(rect.adjusted(0, 0, -1, 0), tint)
             progress = getattr(tabs.widget(i), "progress", None)       # e.g. the Transfers tab while copying
             if progress is not None:
                 done = QColor(accent)
                 done.setAlphaF(0.38)
                 painter.fillRect(QRect(rect.left(), rect.top(), int((rect.width() - 1) * progress), rect.height()), done)
-        if painter is not None:
-            painter.end()
+        # The "system" theme marks the active side of a split differently (a line along the panel's top).
+        if current >= 0 and theme.name != "system" and panel.property("active"):     # see set_highlight
+            rect = self.tabRect(current)
+            painter.fillRect(QRect(rect.left(), rect.top(), rect.width() - 1, self.ACTIVE_LINE), accent)
+        painter.end()
 
     def mousePressEvent(self, event) -> None:
         self.panel.set_active_panel()

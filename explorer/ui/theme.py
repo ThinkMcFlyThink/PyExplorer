@@ -371,7 +371,7 @@ class ThemeManager:
         QTabBar::tab:hover:!selected {{ background: {p['chrome_hover']}; color: {p['fg']}; }}
         QTabBar::tab:selected {{ background: {p['bg']}; color: {p['fg']};
                                  border-bottom: 1px solid {p['bg']}; border-top: 2px solid transparent; }}
-        QWidget#PanelFrame[active="true"] QTabBar::tab:selected {{ border-top: 2px solid {p['accent']}; }}
+        /* (the current tab's accent line is drawn by panel.TabBar, in that transparent top border) */
         QTabBar::close-button {{ image: url("{close}"); subcontrol-position: right; border-radius: 4px;
                                  margin: 1px; }}
         QTabBar::close-button:hover {{ image: url("{close_hover}"); background: {p['chrome_hover']}; }}
