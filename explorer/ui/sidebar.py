@@ -26,14 +26,14 @@ from __future__ import annotations
 from typing import Optional, Tuple
 
 from PySide6.QtCore import QMimeData, QSize, Qt
-from PySide6.QtGui import QBrush, QDrag, QFont, QIcon
+from PySide6.QtGui import QBrush, QDrag, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QMenu, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QToolTip, QTreeWidget, QTreeWidgetItem)
 
 from ..core.events import Topics
 from ..core.categories import AUTO_SECTIONS
 from ..core.platform_info import user_dirs
-from . import dialogs
+from . import dialogs, eject_button
 from .models.file_model import INTERNAL_MIME, paths_from_mime
 from .usage_bar import ROW_EXTRA, bar_rect, paint_usage_bar, text_margin
 
@@ -41,15 +41,18 @@ ITEM_MIME = "application/x-pyexplorer-sidebar-item"
 KIND_ROLE = Qt.ItemDataRole.UserRole          # ("cat", cat id) | ("item", item id) | ("live", "cat id\npath")
 LIVE_PREFIX = "live\n"                        # ITEM_MIME payload for a dragged live entry
 USAGE_ROLE = Qt.ItemDataRole.UserRole + 1     # path to show a "how full" bar for (drive rows only)
+EJECT_ROLE = Qt.ItemDataRole.UserRole + 2     # path of a mounted drive we can unmount: the row gets a ⏏ button
 DRIVE_KINDS = {"drive", "removable", "network", "cloud", "optical"}
 HEADER_GAP = 8                                # air above each section header (after the first)
 
 
 class SidebarDelegate(QStyledItemDelegate):
-    """Draws the sidebar's rows, with two touches:
+    """Draws the sidebar's rows, with three touches:
     * a section header (PLACES, DRIVES…) has some air above it, so the sections read as groups;
     * a drive row has a thin "how full" bar under its name (ui/usage_bar.py), and the
-      numbers in its tooltip."""
+      numbers in its tooltip;
+    * a mounted drive we can unmount has an eject button at the end of its row
+      (ui/eject_button.py); its name is shortened to stop before it."""
 
     def __init__(self, sidebar: "Sidebar") -> None:
         super().__init__(sidebar)
@@ -74,7 +77,18 @@ class SidebarDelegate(QStyledItemDelegate):
         if gap:
             option = QStyleOptionViewItem(option)
             option.rect = option.rect.adjusted(0, gap, 0, 0)
-        super().paint(painter, option, index)
+        eject_path = index.data(EJECT_ROLE)
+        button = None
+        if eject_path:
+            view = self.sidebar
+            button = eject_button.button_rect(option.rect, eject_button.side_for(view.fontMetrics()))
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            text = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+            opt.text = eject_button.elide_before(opt.text, text, button, opt.fontMetrics)
+            view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+        else:
+            super().paint(painter, option, index)
         usage = self._usage(index)
         if usage is not None:
             opt = QStyleOptionViewItem(option)
@@ -84,8 +98,16 @@ class SidebarDelegate(QStyledItemDelegate):
             selected = bool(option.state & QStyle.StateFlag.State_Selected)
             paint_usage_bar(painter, bar_rect(text, option.rect, text_margin(view.style(), view)), usage.fraction,
                             self.sidebar.ctx.theme.palette, selected=selected)
+        if button is not None:
+            eject_button.paint(painter, button, self.sidebar.ctx.theme.palette,
+                               hovered=self.sidebar._eject_hover == eject_path,
+                               selected=bool(option.state & QStyle.StateFlag.State_Selected))
 
     def helpEvent(self, event, view, option, index) -> bool:
+        eject_path = self.sidebar._eject_at(event.pos())
+        if eject_path:
+            QToolTip.showText(event.globalPos(), self.sidebar.ctx.commands.eject_button_action(eject_path)[0], view)
+            return True
         usage = self._usage(index)
         if usage is None:
             return super().helpEvent(event, view, option, index)
@@ -125,6 +147,9 @@ class Sidebar(QTreeWidget):
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
         self._rebuilding = False
         self._middle_pressed = None                  # the row a middle-click started on
+        self._eject_hover = None                     # path of the drive whose eject button is under the mouse
+        self._eject_pressed = False                  # a click on an eject button: its release is ours too
+        self.setMouseTracking(True)                  # the eject button lights up under the mouse
         self.rebuild()
 
     def showEvent(self, event) -> None:
@@ -160,6 +185,9 @@ class Sidebar(QTreeWidget):
                 child.setToolTip(0, item["path"])
                 if item.get("kind") in DRIVE_KINDS:
                     child.setData(0, USAGE_ROLE, item["path"])
+                    dev = self._device(item["path"])
+                    if dev is not None and dev.can_unmount:
+                        child.setData(0, EJECT_ROLE, item["path"])
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable |
                                Qt.ItemFlag.ItemIsDragEnabled | Qt.ItemFlag.ItemIsDropEnabled)
                 top.addChild(child)
@@ -191,10 +219,9 @@ class Sidebar(QTreeWidget):
         row.setToolTip(0, tip)
         if dev.mounted:
             row.setData(0, USAGE_ROLE, dev.path)
-        else:                                            # not mounted: a faded icon, and say so
-            icon = row.icon(0)
-            size = self.iconSize() if self.iconSize().isValid() and self.iconSize().width() > 0 else QSize(16, 16)
-            row.setIcon(0, QIcon(icon.pixmap(size, QIcon.Mode.Disabled)))
+            if dev.can_unmount:
+                row.setData(0, EJECT_ROLE, dev.path)     # mounted: an eject button at the row's end
+        else:                                            # not mounted: no button, a dimmed name, and say so
             row.setToolTip(0, tip + "\nNot mounted - click to mount it")
         if not dev.mounted or dev.running is False:     # fstab share not mounted / sync app not running
             row.setForeground(0, QBrush(self.palette().placeholderText()))
@@ -272,7 +299,43 @@ class Sidebar(QTreeWidget):
         if path:
             self.ctx.commands.open_location(path, new_tab=False)
 
+    # -- the eject button (ui/eject_button.py) ----------------------------------------
+    def _eject_at(self, pos) -> Optional[str]:
+        """Path of the drive whose eject button is at ``pos`` (viewport coordinates)."""
+        item = self.itemAt(pos)
+        path = item.data(0, EJECT_ROLE) if item is not None else None
+        if not path:
+            return None
+        rect = eject_button.button_rect(self.visualItemRect(item), eject_button.side_for(self.fontMetrics()))
+        return path if rect.contains(pos) else None
+
+    def _set_eject_hover(self, path: Optional[str]) -> None:
+        if path != self._eject_hover:
+            self._eject_hover = path
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event) -> None:
+        self._set_eject_hover(self._eject_at(event.position().toPoint()))
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._set_eject_hover(None)
+        super().leaveEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._eject_at(event.position().toPoint()):
+            event.accept()                           # a quick second click on the button: not "open"
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            path = self._eject_at(event.position().toPoint())
+            if path:
+                self._eject_pressed = True           # not passed to Qt: no selection, no "open" on release
+                self.ctx.commands.press_eject_button(path)
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.MiddleButton:
             # Not passed to Qt: a middle press must not select the row, because selecting
             # can scroll the sidebar and put a different row under the mouse before release.
@@ -282,6 +345,10 @@ class Sidebar(QTreeWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._eject_pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._eject_pressed = False
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.MiddleButton:
             item = self.itemAt(event.position().toPoint())
             pressed, self._middle_pressed = self._middle_pressed, None
@@ -373,6 +440,15 @@ class Sidebar(QTreeWidget):
         event.accept()
 
     # -- context menu ------------------------------------------------------------
+    def _add_drive_actions(self, menu: QMenu, path: str) -> None:
+        """A disk: Mount, or Unmount / Eject (with the eject icon)."""
+        drive = self.ctx.commands.drive_actions(path)
+        if drive:
+            menu.addSeparator()
+            for label, fn, icon in drive:
+                act = menu.addAction(icon, label) if icon is not None else menu.addAction(label)
+                act.triggered.connect(lambda _=False, f=fn: f())
+
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
         kind, ident = self._key(item)
@@ -385,6 +461,8 @@ class Sidebar(QTreeWidget):
             path = self._item_path(item)
             menu.addAction("Open").triggered.connect(lambda: cmds.open_location(path, False))
             menu.addAction("Open in new tab").triggered.connect(lambda: cmds.open_location(path, True))
+            if path:
+                self._add_drive_actions(menu, path)          # a shortcut to a drive: Unmount too
             if path and self.ctx.vfs.is_remote(path):
                 menu.addSeparator()
                 menu.addAction("Edit connection…").triggered.connect(lambda: cmds.edit_connection_for(path))
@@ -405,11 +483,7 @@ class Sidebar(QTreeWidget):
             path = self._item_path(item)
             menu.addAction("Open").triggered.connect(lambda: cmds.open_location(path, False))
             menu.addAction("Open in new tab").triggered.connect(lambda: cmds.open_location(path, True))
-            drive = cmds.drive_actions(path)                  # a disk: Mount, or Unmount / Eject
-            if drive:
-                menu.addSeparator()
-                for label, fn in drive:
-                    menu.addAction(label).triggered.connect(lambda _=False, f=fn: f())
+            self._add_drive_actions(menu, path)
             menu.addSeparator()
             keep = menu.addMenu("Keep a shortcut in")
             for cat in cats.all():

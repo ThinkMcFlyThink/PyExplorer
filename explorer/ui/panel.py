@@ -44,8 +44,8 @@ class TabBar(QTabBar):
 
     def paintEvent(self, event) -> None:
         """Normal tabs as the theme draws them; UTILITY tabs (Search, Rename...)
-        get an accent tint and a marker stripe on the left, so they never look
-        like a folder."""
+        get an accent tint, so they never look like a folder. (No marker stripe:
+        it clashed with the accent line that marks the current tab.)"""
         super().paintEvent(event)
         tabs = self.panel.tab_widget
         painter = None
@@ -64,7 +64,6 @@ class TabBar(QTabBar):
                 done = QColor(accent)
                 done.setAlphaF(0.38)
                 painter.fillRect(QRect(rect.left(), rect.top(), int((rect.width() - 1) * progress), rect.height()), done)
-            painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()), accent)
         if painter is not None:
             painter.end()
 

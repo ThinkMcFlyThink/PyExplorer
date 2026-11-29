@@ -90,8 +90,8 @@ entry to insert it).
 
 Search and Rename open as **utility tabs**: they sit in the tab bar beside folder tabs,
 can be moved between the split panels, are saved with the session and reopen with
-Ctrl+Shift+T. They look different on purpose: an accent-tinted tab with a coloured stripe
-on its left edge, and a tinted header band across the top.
+Ctrl+Shift+T. They look different on purpose: an accent-tinted tab, and a tinted header
+band across the top.
 
 ### The Search tab (Ctrl+F)
 
@@ -364,14 +364,17 @@ it's removed. The status bar says what was connected or removed.
 | Sidebar section | What appears there |
 |---|---|
 | **Cloud** | rclone mounts of cloud remotes (OneDrive, Google Drive, Dropbox, pCloud, MEGA, Proton Drive, S3…), onedriver, pCloud Drive, Google Drive from GNOME Online Accounts, and the folders of sync apps: the `onedrive` client, Dropbox, Nextcloud/ownCloud, Insync, MEGA. On Windows/macOS: every registered sync app. Hidden when there is none. |
-| **Drives** | Disks and partitions, USB sticks and SD cards, DVDs, phones and cameras (MTP), and other mounts in `/mnt` or your home folder (mergerfs, gocryptfs…). On Linux, disks that are plugged in but **not mounted** are listed too, greyed out with a faded icon. Click one to mount it, as in Nemo. |
+| **Drives** | Disks and partitions, USB sticks and SD cards, DVDs, phones and cameras (MTP), and other mounts in `/mnt` or your home folder (mergerfs, gocryptfs…). On Linux, disks that are plugged in but **not mounted** are listed too, with a dimmed name. Click one to mount it, as in Nemo. |
 | **Network** | Your saved connections, plus SMB/NFS/SSHFS mounts, rclone mounts of SFTP/SMB/FTP/WebDAV remotes, shares opened in Nemo, and `/etc/fstab` shares (greyed "not mounted" until opened). |
 
 **Mounting (Linux).** Drives that are there but not mounted (a second internal disk, the Windows
-partition, a USB stick that wasn't auto-mounted) show greyed in the sidebar and as *Drive (not
-mounted)* in the Computer view. Opening one mounts it through UDisks2 (`udisksctl`), the same
+partition, a USB stick that wasn't auto-mounted) show a dimmed name in the sidebar and as *Drive (not
+mounted)* in the Computer view. Mounted drives that can be unmounted have a small **eject button (⏏)**
+at the end of their row (sidebar and Computer view), as in Nemo and Nautilus: click it to unmount
+(USB drives and discs are also powered off, so they are safe to remove). Opening one mounts it through UDisks2 (`udisksctl`), the same
 service Nemo uses. It goes under `/media/<you>/`, and the desktop asks for your password if the
-system requires it. Right-click a mounted drive for **Unmount**, or **Eject (safe to remove)** for USB drives.
+system requires it. Right-click a mounted drive (in the sidebar, a sidebar shortcut to it, or the Computer view) for
+**Unmount**, or **Eject (safe to remove)** for USB drives.
 System partitions (EFI, Microsoft reserved, Windows recovery, swap, RAID/LVM members, locked
 encrypted volumes, snap images) are never listed. The status bar says *Mounted*, *Unmounted* or
 *Plugged in (not mounted)*. Windows only shows volumes that have a drive letter, like Explorer.
@@ -547,6 +550,7 @@ explorer/
     main_window.py  menubar.py  context_menu.py  dialogs.py  icons.py
     toolbar.py             the main toolbar: its layout as data, New/Sort/view-switch/search widgets
     symbols.py             PyExplorer's line icons: one small drawing function per icon
+    eject_button.py        the ⏏ button on mounted drives' rows (sidebar, Computer view)
     settings/              the Settings tab: tab.py (pages + search), editors.py (one per kind),
                            keyboard.py, toolbar_page.py, logins.py (the pages that are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed

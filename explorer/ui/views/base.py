@@ -18,9 +18,10 @@ from typing import List, Optional
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLineEdit, QStyle, QStyledItemDelegate,
-                               QStyleOptionViewItem)
+                               QStyleOptionViewItem, QToolTip)
 
 from ...core.fileinfo import FileEntry
+from .. import eject_button
 from ..models.file_model import INTERNAL_MIME, paths_from_mime
 
 SEL = QItemSelectionModel.SelectionFlag
@@ -67,11 +68,57 @@ class FileDelegate(QStyledItemDelegate):
                 painter.fillRect(option.rect, QColor(view.ctx.theme.palette.get("hover", "#888888")))
         else:
             option.state &= _NO_FOCUS
-        super().paint(painter, option, index)
         if view.host.path == "computer://":
-            usage = self._drive_usage(view, index)
-            if usage is not None:                             # Computer view: a thin bar under the drive's name
-                self._usage_bar(view, painter, option, index, usage)
+            self._paint_drive(view, painter, option, index)
+            return
+        super().paint(painter, option, index)
+
+    # -- Computer view: drives ------------------------------------------------------
+    def _paint_drive(self, view, painter, option, index) -> None:
+        """A drive's cell: a "how full" bar under its name, and for a mounted drive
+        we can unmount, an eject button at the end of its Name cell."""
+        button = self.eject_rect(view, option.rect, index)
+        if button is None:
+            super().paint(painter, option, index)
+        else:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            style = view.style()
+            if view.mode != "icons":                          # (Icons: the button sits in the corner)
+                text = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+                opt.text = eject_button.elide_before(opt.text, text, button, opt.fontMetrics)
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+        usage = self._drive_usage(view, index)
+        if usage is not None:                                 # a thin bar under the drive's name
+            self._usage_bar(view, painter, option, index, usage)
+        if button is not None:
+            entry = index.model().entry(index)
+            eject_button.paint(painter, button, view.ctx.theme.palette,
+                               hovered=entry is not None and view._eject_hover == entry.path,
+                               selected=bool(option.state & _SELECTED))
+
+    @staticmethod
+    def eject_rect(view, cell: QRect, index) -> Optional[QRect]:
+        """Where this cell's eject button goes, or None if it has none: only the Name
+        cell of a mounted drive we can unmount (see services/devices.Device.can_unmount)."""
+        model = index.model()
+        entry = model.entry(index) if hasattr(model, "entry") else None
+        if entry is None or not (entry.extra and entry.extra.get("unmountable")):
+            return None
+        columns = getattr(model, "columns", None)
+        if columns and view.mode in ("details", "tree") and columns[index.column()] != "name":
+            return None
+        side = eject_button.side_for(view.fontMetrics())
+        if view.mode == "icons":
+            return eject_button.corner_rect(cell, side)
+        return eject_button.button_rect(cell, side)
+
+    def helpEvent(self, event, view, option, index) -> bool:
+        path = view._eject_at(event.pos()) if hasattr(view, "_eject_at") else None
+        if path:
+            QToolTip.showText(event.globalPos(), view.ctx.commands.eject_button_action(path)[0], view)
+            return True
+        return super().helpEvent(event, view, option, index)
 
     @staticmethod
     def _drive_usage(view, index):
@@ -183,6 +230,8 @@ class ViewBehaviour:
         self.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.setItemDelegate(FileDelegate(self))
         self._hover_row = -1
+        self._eject_hover = None          # Computer view: the drive whose eject button is under the mouse
+        self._eject_pressed = False       # ...and a click on one (its release is ours too)
         self.entered.connect(self._on_entered)
         self.setMouseTracking(True)                   # hover highlight
         self.doubleClicked.connect(self._on_double_clicked)
@@ -380,6 +429,9 @@ class ViewBehaviour:
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
+        if self._eject_hover is not None:
+            self._eject_hover = None
+            self.viewport().update()
         if self._hover_row != -1:
             old, self._hover_row = self._hover_row, -1
             self._update_row(old)
@@ -398,8 +450,52 @@ class ViewBehaviour:
             if e:
                 self.host.on_view_activate([e], False)
 
+    # -- Computer view: eject buttons (ui/eject_button.py) ---------------------------
+    def _eject_at(self, pos: QPoint) -> Optional[str]:
+        """Path of the drive whose eject button is at ``pos`` (viewport coordinates)."""
+        if self.host.path != "computer://":
+            return None
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return None
+        button = FileDelegate.eject_rect(self, self.visualRect(index), index)
+        if button is None or not button.contains(pos):
+            return None
+        entry = self.model().entry(index)
+        return entry.path if entry is not None else None
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.host.path == "computer://":
+            path = self._eject_at(event.position().toPoint())
+            if path != self._eject_hover:
+                self._eject_hover = path
+                self.viewport().update()
+        elif self._eject_hover is not None:
+            self._eject_hover = None
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._eject_pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._eject_pressed = False          # the click unmounted a drive: not a click on the row
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._eject_at(event.position().toPoint()):
+            event.accept()                       # a quick second click on the button: not "open"
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event) -> None:
         button = event.button()
+        if button == Qt.MouseButton.LeftButton:
+            path = self._eject_at(event.position().toPoint())
+            if path:
+                self._eject_pressed = True       # not passed to Qt: no selection change, no "open"
+                self.ctx.commands.press_eject_button(path)
+                event.accept()
+                return
         if button == Qt.MouseButton.BackButton:
             self.host.go_back()
             return

@@ -36,7 +36,10 @@ class ComputerFileSystem(FileSystem):
             for dev in self._devices():
                 yield FileEntry(dev.label, dev.path, ROOT, True,
                                 extra={"kind": dev.kind, "type_label": dev.type_label,
-                                       "mounted": getattr(dev, "mounted", True)})
+                                       "mounted": getattr(dev, "mounted", True),
+                                       # an eject button on the row (ui/eject_button.py)
+                                       "unmountable": getattr(dev, "can_unmount", False),
+                                       "removable": getattr(dev, "removable", False)})
         else:
             for label, drive_path, kind in os_drives():
                 yield FileEntry(label, drive_path, ROOT, True,

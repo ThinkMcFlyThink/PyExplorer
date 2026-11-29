@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt, QUrl
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor
 
 from ...core import cloud
 from ...core.fileinfo import FileEntry
@@ -319,17 +319,6 @@ class FileModel(QAbstractItemModel):
         reports_local = root.reports_local if root is not None else False
         return cloud.effective_state(entry.cloud, root is not None, reports_local), root
 
-    def _faded(self, icon: QIcon, kind: str) -> QIcon:
-        """The icon as the desktop draws a disabled one (drives that aren't mounted)."""
-        cache = self.__dict__.setdefault("_faded_icons", {})
-        faded = cache.get(kind)
-        if faded is None:
-            faded = QIcon()
-            for size in (16, 22, 24, 32, 48, 64, 96, 128, 256):
-                faded.addPixmap(icon.pixmap(size, size, QIcon.Mode.Disabled))
-            cache[kind] = faded
-        return faded
-
     # ==================================================================
     # Cell contents
     # ==================================================================
@@ -392,8 +381,8 @@ class FileModel(QAbstractItemModel):
             if icon is None:
                 icon = self.ctx.icons.for_entry(entry)
                 key = None
-            if entry.extra and entry.extra.get("mounted") is False:   # Computer view: a drive not mounted
-                return self._faded(icon, entry.extra.get("kind", ""))
+            # (A drive that isn't mounted keeps its normal icon: its name is dimmed, and
+            # mounted drives have an eject button instead - see ui/eject_button.py.)
             if state == cloud.NONE:
                 return icon
             return self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)

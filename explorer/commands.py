@@ -10,7 +10,7 @@ If you want to add a feature, this is usually the file to start in.
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Tuple
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QColorDialog
@@ -237,18 +237,31 @@ class Commands:
         return next((d for d in self.ctx.devices.devices if d.path == path), None) if self.ctx.devices else None
 
     def drive_actions(self, path: str) -> list:
-        """[(label, callback)] for a disk / partition / USB stick: Mount, or Unmount / Eject."""
+        """[(label, callback, icon)] for a disk / partition / USB stick: Mount, or Unmount / Eject.
+        ``icon`` is a QIcon or None."""
         dev = self._device(path)
         if dev is None or not dev.source.startswith("/dev/"):
             return []
         if not dev.mounted:
-            return [("Mount", lambda: self.open_location(path, False))]
-        if dev.path == "/":
+            return [("Mount", lambda: self.open_location(path, False), None)]
+        if not dev.can_unmount:
             return []
-        actions = [("Unmount", lambda: self.unmount_device(path))]
+        eject = self.ctx.icons.symbol("eject", "media-eject")
+        actions = [("Unmount", lambda: self.unmount_device(path), eject)]
         if dev.removable:
-            actions.append(("Eject (safe to remove)", lambda: self.unmount_device(path, eject=True)))
+            actions.append(("Eject (safe to remove)", lambda: self.unmount_device(path, eject=True), eject))
         return actions
+
+    def eject_button_action(self, path: str) -> Tuple[str, bool]:
+        """What a drive row's eject button does: ("Eject (safe to remove)", True) for USB
+        drives and discs, ("Unmount", False) for internal disks."""
+        dev = self._device(path)
+        removable = bool(dev and dev.removable)
+        return ("Eject (safe to remove)" if removable else "Unmount"), removable
+
+    def press_eject_button(self, path: str) -> None:
+        _, eject = self.eject_button_action(path)
+        self.unmount_device(path, eject=eject)
 
     def open_unmounted(self, path: str, tab=None, new_tab: bool = False) -> None:
         """Mount a drive (UDisks2 - the desktop may ask for a password), then open it."""

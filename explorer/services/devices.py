@@ -52,6 +52,12 @@ class Device:
                 self.detail, self.mounted, self.running)
 
     @property
+    def can_unmount(self) -> bool:
+        """A mounted disk / partition / USB stick we can unmount (UDisks2). Not the system disk,
+        and not network or cloud mounts."""
+        return self.mounted and self.source.startswith("/dev/") and self.path != "/"
+
+    @property
     def type_label(self) -> str:
         """For the Type column of the Computer view."""
         if self.section == "cloud":
