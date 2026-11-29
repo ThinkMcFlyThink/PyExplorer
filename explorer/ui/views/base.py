@@ -15,14 +15,20 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QLineEdit, QStyledItemDelegate
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLineEdit, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem)
 
 from ...core.fileinfo import FileEntry
 from ..models.file_model import INTERNAL_MIME, paths_from_mime
 
 SEL = QItemSelectionModel.SelectionFlag
+# FileDelegate.paint runs for every visible cell on every repaint: its flags are worked out once, here.
+_HAS_FOCUS = QStyle.StateFlag.State_HasFocus
+_SELECTED = QStyle.StateFlag.State_Selected
+_NO_FOCUS = ~_HAS_FOCUS
+_NO_FOCUS_HOVER = ~(_HAS_FOCUS | QStyle.StateFlag.State_MouseOver)
 
 
 class FileDelegate(QStyledItemDelegate):
@@ -45,20 +51,27 @@ class FileDelegate(QStyledItemDelegate):
         extra = view.extra_row_space() if hasattr(view, "extra_row_space") else 0
         return QSize(size.width(), size.height() + extra) if extra else size
 
+    def __init__(self, view) -> None:
+        super().__init__(view)
+        # Read once: paint() runs for every visible cell, and looking up an attribute
+        # a Qt object doesn't have (full_row_hover on most views) is slow in PySide.
+        self._view = view
+        self._full_row = bool(getattr(view, "full_row_hover", False))
+
     def paint(self, painter, option, index) -> None:
-        from PySide6.QtGui import QColor
-        from PySide6.QtWidgets import QStyle
-        view = self.parent()
-        option.state &= ~QStyle.StateFlag.State_HasFocus
-        if getattr(view, "full_row_hover", False):
-            option.state &= ~QStyle.StateFlag.State_MouseOver
-            if index.row() == getattr(view, "_hover_row", -1) and \
-                    not option.state & QStyle.StateFlag.State_Selected:
+        # Hot path: keep it to attribute reads and one flag operation per cell.
+        view = self._view
+        if self._full_row:
+            option.state &= _NO_FOCUS_HOVER
+            if index.row() == view._hover_row and not option.state & _SELECTED:
                 painter.fillRect(option.rect, QColor(view.ctx.theme.palette.get("hover", "#888888")))
+        else:
+            option.state &= _NO_FOCUS
         super().paint(painter, option, index)
-        usage = self._drive_usage(view, index)
-        if usage is not None:                                 # Computer view: a thin bar under the drive's name
-            self._usage_bar(view, painter, option, index, usage)
+        if view.host.path == "computer://":
+            usage = self._drive_usage(view, index)
+            if usage is not None:                             # Computer view: a thin bar under the drive's name
+                self._usage_bar(view, painter, option, index, usage)
 
     @staticmethod
     def _drive_usage(view, index):
@@ -73,8 +86,6 @@ class FileDelegate(QStyledItemDelegate):
         return view.ctx.drive_usage.get(entry.path) if view.ctx.drive_usage else None
 
     def _usage_bar(self, view, painter, option, index, usage) -> None:
-        from PySide6.QtCore import QRectF
-        from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
         from ..usage_bar import BAR_HEIGHT, bar_rect, paint_usage_bar, text_margin
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if view.mode == "icons":                              # under the (one or two line) name, centred
@@ -105,7 +116,6 @@ class MatchLineDelegate(FileDelegate):
     the middle where the match is."""
 
     def paint(self, painter, option, index) -> None:
-        from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
         entry = index.model().entry(index)
         extra = (entry.extra or {}) if entry is not None else {}
         text = extra.get("snippet", "")
@@ -156,6 +166,7 @@ class ViewBehaviour:
 
     ZOOM_SIZES: List[int] = [16, 20, 24, 32, 48]
     mode = "base"
+    full_row_hover = False          # Details view: the whole row lights up under the mouse
 
     def setup_behaviour(self, ctx, host, zoom: int) -> None:
         self.ctx = ctx
@@ -216,10 +227,33 @@ class ViewBehaviour:
     # Selection helpers (used by the tab and commands)
     # ======================================================================
     def selected_entries(self) -> List[FileEntry]:
+        """Selected items, in (group, row) order. Read from the selection's row RANGES:
+        a select-all in a 100,000-item folder is one range, not 400,000 cell indexes.
+        Runs on every selection change (status bar, info panel), so it must stay cheap."""
         model = self.model()
-        rows = [i for i in self.selectionModel().selectedIndexes() if i.column() == 0]
-        rows.sort(key=lambda i: (i.internalId(), i.row()))
-        return [e for e in (model.entry(i) for i in rows) if e is not None]
+        if model is None:
+            return []
+        selection = self.selectionModel().selection()
+        spans = []
+        for rng in selection:
+            if rng.left() != 0 or not rng.isValid():
+                continue                                  # only ranges that include the Name column
+            spans.append((rng.topLeft().internalId(), rng.top(), rng.bottom()))
+        if not spans:
+            return []
+        if len(spans) == 1:                               # the usual case: one block of rows
+            gid, top, bottom = spans[0]
+            entries = model.group_entries(gid)
+            return list(entries[top:bottom + 1]) if entries else []
+        rows: dict = {}
+        for gid, top, bottom in spans:                    # several blocks (Ctrl+click): may overlap
+            rows.setdefault(gid, set()).update(range(top, bottom + 1))
+        out: List[FileEntry] = []
+        for gid in sorted(rows):
+            entries = model.group_entries(gid) or []
+            n = len(entries)
+            out.extend(entries[r] for r in sorted(rows[gid]) if r < n)
+        return out
 
     def current_path(self) -> Optional[str]:
         e = self.entry_at(self.currentIndex())
@@ -331,14 +365,24 @@ class ViewBehaviour:
     # ======================================================================
     def _on_entered(self, index: QModelIndex) -> None:
         if getattr(self, "full_row_hover", False) and index.row() != self._hover_row:
-            self._hover_row = index.row()
-            self.viewport().update()
+            old, self._hover_row = self._hover_row, index.row()
+            self._update_row(old)                 # only the two rows that changed, not the whole view
+            self._update_row(self._hover_row)
+
+    def _update_row(self, row: int) -> None:
+        model = self.model()
+        if row < 0 or model is None:
+            return
+        rect = self.visualRect(model.index(row, 0))
+        if rect.isValid():
+            vp = self.viewport()
+            vp.update(0, rect.y(), vp.width(), rect.height())
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
         if self._hover_row != -1:
-            self._hover_row = -1
-            self.viewport().update()
+            old, self._hover_row = self._hover_row, -1
+            self._update_row(old)
 
     def _on_double_clicked(self, index: QModelIndex) -> None:
         if not self.ctx.settings.get("behaviour.single_click_open"):
@@ -493,7 +537,6 @@ class ViewBehaviour:
         super().paintEvent(event)
         message = getattr(self, "_message", "")
         if message and self.model() is not None and self.model().rowCount() == 0:
-            from PySide6.QtGui import QColor, QPainter
             p = QPainter(self.viewport())
             p.setPen(QColor(self.ctx.theme.palette.get("fg_dim", "#888888")))
             rect = self.viewport().rect().adjusted(20, 48, -20, -20)

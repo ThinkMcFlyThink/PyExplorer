@@ -38,8 +38,29 @@ CATEGORY_COLORS = {
 PER_FILE_ICON_EXTS = {"exe", "lnk", "ico", "app", "desktop", "url", "appimage"}
 
 
+def _mode_key(mode) -> int:
+    return int(mode.value) if hasattr(mode, "value") else int(mode)
+
+
+def _blit_cached(engine, painter: QPainter, rect: QRect, mode, state) -> None:
+    """QIcon.paint() -> the engine's cached pixmap, at the screen's pixel density.
+
+    Item views draw every icon with QIcon.paint(), not QIcon.pixmap(), so this
+    is called for every visible icon on every repaint. Drawing the vectors here
+    each time (paths, gradients, text) was the most expensive part of painting
+    the Icons view; a cached pixmap is one cheap blit."""
+    device = painter.device()
+    dpr = device.devicePixelRatioF() if device is not None else 1.0
+    w, h = rect.width(), rect.height()
+    if w <= 0 or h <= 0:
+        return
+    pm = engine.pixmap(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))), mode, state)
+    painter.drawPixmap(rect, pm)
+
+
 class _PaintedEngine(QIconEngine):
-    """Base for icons drawn with QPainter at whatever size is asked for."""
+    """Base for icons drawn with QPainter at whatever size is asked for
+    (rendered once per size into a pixmap, then reused)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -48,20 +69,23 @@ class _PaintedEngine(QIconEngine):
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
         raise NotImplementedError
 
-    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
+    def _render(self, painter: QPainter, rect: QRect, mode) -> None:
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.paint_icon(painter, QRectF(rect), mode == QIcon.Mode.Disabled)
         painter.restore()
 
+    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, painter, rect, mode, state)
+
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), int(mode.value) if hasattr(mode, "value") else int(mode))
+        key = (size.width(), size.height(), _mode_key(mode))
         pm = self._cache.get(key)
         if pm is None:
             pm = QPixmap(size)
             pm.fill(Qt.GlobalColor.transparent)
             p = QPainter(pm)
-            self.paint(p, QRect(0, 0, size.width(), size.height()), mode, state)
+            self._render(p, QRect(0, 0, size.width(), size.height()), mode)
             p.end()
             self._cache[key] = pm
         return pm
@@ -229,7 +253,7 @@ class SymbolIconEngine(QIconEngine):
         if self._use_native():
             self.native.paint(painter, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
             return
-        symbols.draw(painter, QRectF(rect), self.shape, self._color(mode, state))
+        _blit_cached(self, painter, rect, mode, state)
 
 
 class CloudBadgeEngine(_PaintedEngine):
@@ -272,18 +296,21 @@ class BadgedIconEngine(QIconEngine):
         return size
 
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), int(mode.value) if hasattr(mode, "value") else int(mode))
+        key = (size.width(), size.height(), _mode_key(mode))
         pm = self._cache.get(key)
         if pm is None:
             pm = QPixmap(size)
             pm.fill(Qt.GlobalColor.transparent)
             p = QPainter(pm)
-            self.paint(p, QRect(0, 0, size.width(), size.height()), mode, state)
+            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
             p.end()
             self._cache[key] = pm
         return pm
 
     def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)

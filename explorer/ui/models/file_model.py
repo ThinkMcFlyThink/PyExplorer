@@ -93,7 +93,7 @@ class FileModel(QAbstractItemModel):
         self._groups: Dict[int, _Group] = {}
         self._group_of_path: Dict[str, int] = {}
         self._rows: Optional[Dict[str, Tuple[int, int]]] = None   # path -> (gid, row), built on demand
-        self._flag_cache: Dict[tuple, list] = {}
+        self._flag_cache: List[Optional[list]] = [None, None]    # [other columns, Name column]
         self._next_gid = 1
 
     def set_entries(self, entries: List[FileEntry]) -> None:
@@ -104,12 +104,11 @@ class FileModel(QAbstractItemModel):
         self.endResetModel()
 
     def _top_flags(self, column0: bool):
-        """Flags of every top-level row, computed once per reset (Qt asks a LOT)."""
-        cache = self._flag_cache
-        key = (column0, self.tree_enabled)
-        flags = cache.get(key)
+        """Flags of every top-level row, computed once per reset (Qt asks a LOT).
+        Every change of tree_enabled resets the model, which clears this cache."""
+        flags = self._flag_cache[column0]
         if flags is None:
-            flags = cache[key] = [self._compute_flags(e, column0) for e in self._top]
+            flags = self._flag_cache[column0] = [self._compute_flags(e, column0) for e in self._top]
         return flags
 
     def refresh_layout(self) -> None:
@@ -153,6 +152,13 @@ class FileModel(QAbstractItemModel):
             return None
         return entries[index.row()]
 
+    def group_entries(self, gid: int) -> Optional[List[FileEntry]]:
+        """The rows of one group (0 = top level), as shown."""
+        if gid == 0:
+            return self._top
+        group = self._groups.get(gid)
+        return group.entries if group is not None else None
+
     def _build_rows(self) -> Dict[str, Tuple[int, int]]:
         if self._rows is None:
             rows = {e.path: (0, i) for i, e in enumerate(self._top)}
@@ -193,10 +199,12 @@ class FileModel(QAbstractItemModel):
     # Tree structure (QAbstractItemModel interface)
     # ==================================================================
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
+        if not parent.isValid():                     # top level: Qt asks for every cell, keep it short
+            if 0 <= row < len(self._top) and 0 <= column < len(self.columns):
+                return self.createIndex(row, column, 0)
+            return QModelIndex()
         if column < 0 or column >= len(self.columns) or row < 0:
             return QModelIndex()
-        if not parent.isValid():
-            return self.createIndex(row, column, 0) if row < len(self._top) else QModelIndex()
         gid = self._group_for(parent)
         if gid is None or row >= len(self._groups[gid].entries):
             return QModelIndex()
@@ -325,12 +333,30 @@ class FileModel(QAbstractItemModel):
     # ==================================================================
     # Cell contents
     # ==================================================================
+    def _dim_color(self) -> QColor:
+        """The dimmed text colour as a QColor, rebuilt only when the theme changes it."""
+        name = self.ctx.theme.palette.get("fg_dim", "#888888")
+        cached = self.__dict__.get("_dim")
+        if cached is None or cached[0] != name:
+            cached = self._dim = (name, QColor(name))
+        return cached[1]
+
     def data(self, index: QModelIndex, role: int = R.DisplayRole):
-        entry = self.entry(index)
-        if entry is None:
+        # Qt calls this ~7 times per visible cell on every repaint, mostly for roles
+        # we never answer (font, background, check state...): leave those at once.
+        if role not in _ANSWERED_ROLES:
             return None
+        if index.internalId() == 0:                     # top-level row: the common case, no lookups
+            row, top = index.row(), self._top
+            if row >= len(top):
+                return None
+            entry = top[row]
+        else:
+            entry = self.entry(index)
+            if entry is None:
+                return None
         col = self.columns[index.column()]
-        if role == R.DisplayRole:
+        if role == _DISPLAY:
             if col == "name":
                 return entry.name
             if col == "size":
@@ -352,7 +378,9 @@ class FileModel(QAbstractItemModel):
                     return ""
                 return f"{root.provider if root else 'Cloud'} · {cloud.SHORT_LABELS[state]}"
             return None
-        if role == R.DecorationRole and col == "name":
+        if role == _DECORATION:
+            if col != "name":
+                return None
             state, root = self.cloud_info(entry)
             icon, key = None, None
             # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
@@ -369,24 +397,20 @@ class FileModel(QAbstractItemModel):
             if state == cloud.NONE:
                 return icon
             return self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
-        if role == R.EditRole and col == "name":
+        if role == _FOREGROUND:
+            if col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
+                    (entry.extra and entry.extra.get("mounted") is False):
+                return self._dim_color()      # every column but Name is dim
+            return None
+        if role == _ALIGNMENT:
+            return _ALIGN_RIGHT if col == "size" else None
+        if role == _EDIT and col == "name":
             return entry.name
         if role == ENTRY_ROLE:
             return entry
         if role == PATH_ROLE:
             return entry.path
-        if role == R.TextAlignmentRole:
-            if col == "size":
-                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            return None
-        if role == R.ForegroundRole:
-            if entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
-                    (entry.extra and entry.extra.get("mounted") is False):
-                return QColor(self.ctx.theme.palette.get("fg_dim", "#888888"))
-            if col in ("size", "type", "modified", "location", "status", "match"):
-                return QColor(self.ctx.theme.palette.get("fg_dim", "#888888"))
-            return None
-        if role == R.ToolTipRole and col == "name":
+        if role == _TOOLTIP and col == "name":
             lines = [entry.name]
             if not entry.is_dir:
                 lines.append(human_size(entry.size))
@@ -414,12 +438,12 @@ class FileModel(QAbstractItemModel):
     def flags(self, index: QModelIndex):
         # Called for every row whenever Qt lays out a view, so it must be FAST:
         # top-level rows use a precomputed list; combinations come from _FLAGS.
-        if not index.isValid():
-            return _FLAGS["root"]
         if index.internalId() == 0:
-            flags = self._top_flags(index.column() == 0)
+            if not index.isValid():
+                return _ROOT_FLAGS
+            flags = self._flag_cache[index.column() == 0] or self._top_flags(index.column() == 0)
             row = index.row()
-            return flags[row] if row < len(flags) else _FLAGS["root"]
+            return flags[row] if row < len(flags) else _ROOT_FLAGS
         entry = self.entry(index)
         return _FLAGS["root"] if entry is None else self._compute_flags(entry, index.column() == 0)
 
@@ -487,3 +511,11 @@ def _make_flags() -> dict:
 
 
 _FLAGS = _make_flags()
+_ROOT_FLAGS = _FLAGS["root"]
+
+# Roles as plain ints: Qt passes ``role`` as an int, and int == int is the cheapest test.
+_DISPLAY, _DECORATION, _EDIT = int(R.DisplayRole), int(R.DecorationRole), int(R.EditRole)
+_FOREGROUND, _ALIGNMENT, _TOOLTIP = int(R.ForegroundRole), int(R.TextAlignmentRole), int(R.ToolTipRole)
+_ANSWERED_ROLES = frozenset({_DISPLAY, _DECORATION, _EDIT, _FOREGROUND, _ALIGNMENT, _TOOLTIP,
+                             int(ENTRY_ROLE), int(PATH_ROLE)})
+_ALIGN_RIGHT = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
