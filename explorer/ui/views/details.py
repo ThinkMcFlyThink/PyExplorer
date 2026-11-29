@@ -15,14 +15,39 @@ from __future__ import annotations
 from typing import List
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QFontMetrics
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableView, QTreeView
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QMenu, QStyle, QStyleOptionHeader, QTableView,
+                               QTreeView, QWidget)
 
 from ...core.events import Topics
 from ..models.file_model import COLUMN_TITLES
 from .base import ViewBehaviour
 
 OPTIONAL_COLUMNS = ["size", "type", "modified", "status"]
+
+
+class _HeaderCap(QWidget):
+    """An empty header section sitting on top of the vertical scroll bar.
+
+    Qt runs the vertical scroll bar the full height of the view, up beside the
+    column header. This piece fills that spot, so the header row reaches the
+    right edge and the scroll bar starts exactly where the header ends. It is
+    drawn by the header's own style (theme or system), so it always matches.
+    """
+
+    def __init__(self, header: QHeaderView) -> None:
+        super().__init__()
+        self._header = header
+
+    def paintEvent(self, event) -> None:           # noqa: N802
+        opt = QStyleOptionHeader()
+        opt.initFrom(self._header)
+        opt.rect = self.rect()
+        opt.position = QStyleOptionHeader.SectionPosition.End
+        opt.orientation = Qt.Orientation.Horizontal
+        painter = QPainter(self)
+        self._header.style().drawControl(QStyle.ControlElement.CE_HeaderSection, opt, painter, self._header)
+        painter.end()
 
 
 class _ColumnsMixin:
@@ -46,6 +71,18 @@ class _ColumnsMixin:
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save_widths)
         unsub = self.ctx.bus.subscribe(Topics.SORT_CHANGED, lambda **_: self.update_sort_indicator())
         self.destroyed.connect(lambda *_: unsub())
+        self._header_cap = _HeaderCap(header)
+        self.addScrollBarWidget(self._header_cap, Qt.AlignmentFlag.AlignTop)
+
+    def updateGeometries(self) -> None:            # noqa: N802 - Qt places the header here
+        super().updateGeometries()
+        cap = getattr(self, "_header_cap", None)
+        if cap is not None:
+            header = self.column_header()
+            height = 0 if header.isHidden() else header.height()
+            if cap.maximumHeight() != height:
+                cap.setFixedHeight(height)
+                cap.setVisible(height > 0)
 
     def column_header(self) -> QHeaderView:
         raise NotImplementedError

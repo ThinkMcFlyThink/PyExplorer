@@ -23,7 +23,7 @@ import time
 from collections import OrderedDict
 from typing import List, Optional
 
-from PySide6.QtCore import QBuffer, QByteArray, QSize, Qt, QTimer
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QToolButton, QVBoxLayout, QWidget)
@@ -140,11 +140,12 @@ class InfoPanel(QWidget):
         self._font_id = -1
         self._loaded_providers = False
         self._pending = None                # (key, entry, fs, deep, this_folder) waiting for the details timer
+        self._strip = None                  # a panel's tab strip; the Info bar copies its height
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        bar = QWidget(self, objectName="InfoBar")
+        self.bar = bar = QWidget(self, objectName="InfoBar")
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row = QHBoxLayout(bar)
         row.setContentsMargins(10, 2, 4, 2)
@@ -249,6 +250,32 @@ class InfoPanel(QWidget):
         self._key = None
         self.preview.set_image(None)
         self._release_font()
+
+    # -- the "Info" bar is as tall as the tab strip next to it ------------------------
+    def showEvent(self, event) -> None:            # noqa: N802
+        super().showEvent(event)
+        self._match_tab_strip()
+
+    def _match_tab_strip(self) -> None:
+        main = getattr(self.ctx, "main", None)
+        strip = main.findChild(QWidget, "TabStrip") if main is not None else None
+        if strip is None:
+            return
+        if strip is not self._strip:
+            self._strip = strip
+            strip.installEventFilter(self)           # follow it when fonts / zoom / theme change its height
+            strip.destroyed.connect(self._strip_gone)
+        if strip.height() > 0 and self.bar.height() != strip.height():
+            self.bar.setFixedHeight(strip.height())
+
+    def _strip_gone(self, *_) -> None:
+        self._strip = None                           # its panel closed: measure another one
+        QTimer.singleShot(0, self._match_tab_strip)
+
+    def eventFilter(self, obj, event) -> bool:     # noqa: N802
+        if obj is self._strip and event.type() == QEvent.Type.Resize:
+            self._match_tab_strip()
+        return super().eventFilter(obj, event)
 
     def shutdown(self) -> None:
         """Quitting: cancel the work in flight (external programs are killed)."""
