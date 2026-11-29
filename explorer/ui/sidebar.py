@@ -124,6 +124,7 @@ class Sidebar(QTreeWidget):
                         bus.subscribe(Topics.DRIVE_USAGE_CHANGED, lambda **_: self.scheduleDelayedItemsLayout())]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
         self._rebuilding = False
+        self._middle_pressed = None                  # the row a middle-click started on
         self.rebuild()
 
     def showEvent(self, event) -> None:
@@ -213,7 +214,12 @@ class Sidebar(QTreeWidget):
                 child = top.child(j)
                 found = self._item_path(child)
                 if found is not None and found.rstrip("/\\") == target:
+                    # setCurrentItem scrolls to the row; keep the sidebar still, or the
+                    # rows move under the mouse (a middle-click then opened the wrong place).
+                    bar = self.verticalScrollBar()
+                    scroll = bar.value()
                     self.setCurrentItem(child)
+                    bar.setValue(scroll)
                     return
         self.clearSelection()
 
@@ -266,11 +272,23 @@ class Sidebar(QTreeWidget):
         if path:
             self.ctx.commands.open_location(path, new_tab=False)
 
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton:
+            # Not passed to Qt: a middle press must not select the row, because selecting
+            # can scroll the sidebar and put a different row under the mouse before release.
+            self._middle_pressed = self._key(self.itemAt(event.position().toPoint()))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
-            path = self._item_path(self.itemAt(event.position().toPoint()))
+            item = self.itemAt(event.position().toPoint())
+            pressed, self._middle_pressed = self._middle_pressed, None
+            path = self._item_path(item) if self._key(item) == pressed else None   # like a click: same row
             if path:
                 self.ctx.commands.open_location(path, new_tab=True)
+            event.accept()
             return
         super().mouseReleaseEvent(event)
 

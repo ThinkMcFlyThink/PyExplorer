@@ -282,9 +282,12 @@ def scan_devices() -> List[Device]:
         for label, path, kind in os_drives():
             section = "network" if kind == "network" else "drives"
             devices.append(Device(label, path, kind, section, "SMB" if kind == "network" else ""))
-        seen = {os.path.normcase(d.path) for d in devices}
+        seen = {CloudRoot.normalise(d.path) for d in devices}
+        # Windows lists one OneDrive folder several times (the SyncRootManager entry, then the
+        # OneDrive / OneDriveCommercial variables), so remember each cloud folder once it is added.
         for root in CloudProviders.detect():           # Windows: SyncRootManager; macOS: CloudStorage
-            if os.path.normcase(root.path) not in seen:
+            if root.norm not in seen:
+                seen.add(root.norm)
                 devices.append(Device(root.label, root.path, "cloud", "cloud", root.provider,
                                       root.detail, cloud_root=root))
     for device in devices:                             # give mounted cloud storage a CloudRoot too

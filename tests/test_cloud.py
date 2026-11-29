@@ -65,6 +65,34 @@ found = {r.provider: r for r in detect_mac(home)}
 check(set(found) == {"OneDrive", "Dropbox", "Google Drive", "iCloud Drive"}, f"found {sorted(found)}")
 check(found["OneDrive"].label == "OneDrive - Personal" and not found["OneDrive"].can_pin, "labels; no pinning on macOS")
 
+print("Windows detection (fake registry)")
+# A work/school account only: Windows registers the folder in SyncRootManager AND sets both
+# %OneDrive% and %OneDriveCommercial% to it. The sidebar used to show it three times.
+from explorer.services import cloud_providers  # noqa: E402
+uni = os.path.join(tempfile.mkdtemp(), "OneDrive - University")
+os.makedirs(uni)
+fake_keys = {"MANAGER": ["OneDrive!S-1-5-21-1!Business1"],
+             "OneDrive!S-1-5-21-1!Business1": {"IconResource": "C:\\OneDrive.exe,-588"},
+             "UserSyncRoots": [("S-1-5-21-1", uni + os.sep, 1)]}
+fake_winreg = SimpleNamespace(
+    HKEY_LOCAL_MACHINE=0,
+    OpenKey=lambda parent, name: "MANAGER" if parent == 0 else name,
+    EnumKey=lambda key, i: fake_keys[key][i] if i < len(fake_keys[key]) else (_ for _ in ()).throw(OSError()),
+    QueryValueEx=lambda key, name: (fake_keys[key][name], 1),
+    EnumValue=lambda key, i: fake_keys[key][i] if i < len(fake_keys[key]) else (_ for _ in ()).throw(OSError()))
+saved_env = {v: os.environ.get(v) for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial")}
+sys.modules["winreg"] = fake_winreg
+os.environ.update({"OneDrive": uni, "OneDriveCommercial": uni.upper() if os.name == "nt" else uni})
+os.environ.pop("OneDriveConsumer", None)
+try:
+    roots = cloud_providers.detect_windows()
+finally:
+    del sys.modules["winreg"]
+    for var, value in saved_env.items():
+        os.environ.pop(var, None) if value is None else os.environ.__setitem__(var, value)
+check(len(roots) == 1, f"one OneDrive folder listed once, not {len(roots)} times")
+check(roots[0].label == "OneDrive - University" and roots[0].can_pin, "named after its folder; can pin")
+
 print("keep on device / free up space commands")
 calls = []
 set_keep_on_device(r"C:\Users\me\OneDrive\Docs", True, True, run=calls.append)

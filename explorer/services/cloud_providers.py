@@ -57,6 +57,11 @@ class CloudRoot:
     def __post_init__(self) -> None:
         self.norm = _norm(self.path)
 
+    @staticmethod
+    def normalise(path: str) -> str:
+        """The form ``norm`` uses: compare paths with this, so case and trailing slashes don't count."""
+        return _norm(path)
+
 
 def _norm(path: str) -> str:
     path = os.path.normpath(path)
@@ -134,13 +139,17 @@ def detect_windows() -> List[CloudRoot]:
                 if os.path.isdir(folder):
                     label = os.path.basename(folder.rstrip("\\/")) or provider
                     roots.append(CloudRoot(provider, label, folder, app_path, can_pin=True))
-    # Fallback / extra: OneDrive's own environment variables.
+    # Fallback / extra: OneDrive's own environment variables. With only a work/school
+    # account, OneDrive and OneDriveCommercial both name the folder already registered above.
     for var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         folder = os.environ.get(var)
         if folder and os.path.isdir(folder):
             roots.append(CloudRoot("OneDrive", os.path.basename(folder.rstrip("\\/")), folder,
                                    _onedrive_exe(), can_pin=True))
-    return roots
+    unique: Dict[str, CloudRoot] = {}
+    for root in roots:
+        unique.setdefault(root.norm, root)       # first one wins: the registry entry
+    return list(unique.values())
 
 
 def detect_mac(home: Optional[str] = None) -> List[CloudRoot]:
