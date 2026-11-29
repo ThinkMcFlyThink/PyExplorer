@@ -262,7 +262,9 @@ Every theme is drawn the same way, VS Code style:
   out from the font, so rows line up at any font size; column titles line up with their
   column's text (sizes on the right);
 - the title bar follows the theme's light or dark mode (Windows 11, macOS, GNOME/KDE);
-- the terminal uses the theme's own 16 colours.
+- the terminal uses the theme's own 16 colours;
+- scroll bars are a quiet grey, or, with *Settings → Appearance → Theme-coloured scroll bars*,
+  the soft accent of buttons that are on (like Show hidden files), made just as easy to spot.
 
 **Icons:** toolbar, menu and button icons are PyExplorer's own **line icons**, drawn in the
 theme's colours, so they look the same on Linux, Windows and macOS and stay readable even when

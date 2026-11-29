@@ -85,6 +85,9 @@ PAGES: List[Page] = [
               "system and follow the theme. Your desktop's icon theme is used where it has the icon.", kind="choice",
               options=(("line", "PyExplorer line icons"), ("system", "Your desktop's icon theme")),
               apply="apply_theme"),
+            S("appearance.tinted_scrollbars", "Theme-coloured scroll bars", "Scroll bars take the soft accent "
+              "colour of buttons that are on, like Show hidden files. Not for the System theme, which keeps your "
+              "desktop's own scroll bars.", apply="apply_theme", keywords="scrollbar accent colour color tint"),
             S("appearance.system_icons", "File icons from your system", "Off: PyExplorer draws every file icon "
               "itself, coloured by the kind of file."),
         )),

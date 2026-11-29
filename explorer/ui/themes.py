@@ -347,6 +347,10 @@ def build(spec: dict) -> Dict[str, str]:
     p["card"] = mix(bg, fg, 0.035 if dark else 0.022)
     p["scroll"] = mix(bg, fg, 0.22 if dark else 0.2)
     p["scroll_hover"] = mix(bg, fg, 0.36 if dark else 0.32)
+    # appearance.tinted_scrollbars: the same soft accent, made at least as visible on the
+    # view's colour as the grey handles (accent_soft is mixed for the toolbar, not the view).
+    p["scroll_tint"] = ensure_contrast(p["accent_soft"], bg, contrast(p["scroll"], bg), accent)
+    p["scroll_tint_hover"] = ensure_contrast(p["accent_soft_hover"], bg, contrast(p["scroll_hover"], bg), accent)
     p.update(_ansi(dict(spec, fg=fg, dim=dim), dark, p["terminal_bg"]))
     return p
 

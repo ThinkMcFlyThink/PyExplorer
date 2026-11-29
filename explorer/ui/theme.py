@@ -181,6 +181,9 @@ class ThemeManager:
             app.setStyleSheet(self._stylesheet(self.palette, sizes, minimal=True))
         else:
             p = self.palette = dict(PALETTES[self.name])
+            if self.ctx.settings.get("appearance.tinted_scrollbars", False):
+                # The soft accent of toggle buttons that are on (Show hidden files...).
+                p["scroll"], p["scroll_hover"] = p["scroll_tint"], p["scroll_tint_hover"]
             app.setStyle(QStyleFactory.create("Fusion"))
             app.setPalette(self._qpalette(p))
             app.setStyleSheet(self._stylesheet(p, sizes))

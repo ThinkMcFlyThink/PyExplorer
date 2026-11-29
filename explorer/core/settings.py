@@ -34,6 +34,7 @@ DEFAULTS: Dict[str, Any] = {
         "show_statusbar": True,
         "show_toolbar": True,
         "drive_usage": True,      # bars showing how full each drive is (sidebar + Computer view)
+        "tinted_scrollbars": False,  # scroll bar handles in the theme's soft accent (not for "system")
     },
     "toolbar": {
         # The main toolbar (ui/toolbar.py). items: [] = the default layout.
