@@ -19,7 +19,7 @@ from . import APP_NAME, APP_VERSION
 from .core.events import Topics
 from .core.fileinfo import FileEntry
 from .core.paths import is_inside
-from .core.platform_info import IS_LINUX, home
+from .core.platform_info import IS_LINUX, IS_WINDOWS, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
@@ -237,6 +237,17 @@ class Commands:
         """The drive / mount at ``path`` (services/devices.Device), or None."""
         return next((d for d in self.ctx.devices.devices if d.path == path), None) if self.ctx.devices else None
 
+    def is_network_location(self, path: str) -> bool:
+        """True for a place on another computer: an sftp:// / smb:// / ftp:// address, a
+        Windows UNC path (\\\\server\\share), or a folder inside a mounted network share
+        (SMB, NFS, SSHFS, a mapped network drive...). Cloud folders are not counted."""
+        if not path or path.startswith(("computer://", "device://")):
+            return False
+        if self.ctx.vfs.is_remote(path) or path.startswith("\\\\") or (IS_WINDOWS and path.startswith("//")):
+            return True
+        devices = self.ctx.devices.devices if self.ctx.devices else []
+        return any(d.section == "network" and d.mounted and d.path and is_inside(path, d.path) for d in devices)
+
     def drive_actions(self, path: str) -> list:
         """[(label, callback, icon)] for a disk / partition / USB stick: Mount, or Unmount / Eject.
         ``icon`` is a QIcon or None."""
@@ -343,6 +354,15 @@ class Commands:
                 tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
                 return
         self.area.active_panel.open_utility("history")
+
+    def open_activity(self) -> None:
+        """Ctrl+Shift+J: the Activity tab (every operation running, and the last ones that
+        finished). There is only one - if it is open somewhere, go to it."""
+        for tab in self.all_tabs():
+            if getattr(tab, "KIND", None) == "activity":
+                tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
+                return
+        self.area.active_panel.open_utility("activity")
 
     def undo_history(self, record_ids: List[str], indexes: Optional[dict] = None,
                      on_done: Optional[Callable[[], None]] = None) -> None:

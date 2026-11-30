@@ -120,6 +120,7 @@ class TransferEngine:
                      opts.get("algorithm") or "blake2b")
         n = len(sources)
         t.job = self._jobs.start(f"{'Moving' if move else 'Copying'} {n} item{'s' if n != 1 else ''}")
+        t.job.kind = "transfer"                  # the Activity tab offers to show it in the transfer window
         run = threading.Event()
         run.set()
         self._running[t.id] = run

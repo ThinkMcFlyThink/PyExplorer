@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, 
 
 from ...core import transfer_model as tm
 from ...core.formatting import human_size, human_time
+from ..views.header import match_file_view_header
 from .files_model import FILTERS, TransferFilesModel
 from .speed_plot import SpeedPlot
 
@@ -130,6 +131,7 @@ class TransferPanel(QWidget):
             self.list.setColumnWidth(col, width)
         for col in (2, 3, 4):                         # numbers: right-aligned, titles too
             self.list.headerItem().setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        match_file_view_header(self.list)             # like the file views: bold titles, scroll bar below them
         self.list.currentItemChanged.connect(lambda cur, _: self._select_item(cur))
         split.addWidget(self.list)
 
@@ -207,7 +209,7 @@ class TransferPanel(QWidget):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
         th = self.table.horizontalHeader()
-        th.setHighlightSections(False)
+        match_file_view_header(self.table)
         th.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(0, 30)
         self.table.setColumnWidth(1, 420)

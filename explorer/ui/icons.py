@@ -342,6 +342,60 @@ class BadgedIconEngine(QIconEngine):
         p.restore()
 
 
+class NetworkBadgeEngine(QIconEngine):
+    """An icon with a small globe in its bottom-right corner: "this is on another
+    computer". Tabs on network shares use it (see BrowserTab.icon)."""
+
+    def __init__(self, base: QIcon, fill: str, ring: str, mark: str) -> None:
+        super().__init__()
+        self.base, self.fill, self.ring, self.mark = base, fill, ring, mark
+        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+
+    def clone(self):
+        return NetworkBadgeEngine(self.base, self.fill, self.ring, self.mark)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return size
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        key = (size.width(), size.height(), _mode_key(mode))
+        pm = self._cache.get(key)
+        if pm is None:
+            pm = QPixmap(size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
+            p.end()
+            self._cache[key] = pm
+        return pm
+
+    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+        s = min(rect.width(), rect.height())
+        b = max(9.0, min(40.0, s * 0.6))                  # readable at 16 px, never dominant
+        badge = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self.ring))                     # a ring in the background colour keeps it apart
+        p.drawEllipse(badge.adjusted(-1, -1, 1, 1))
+        p.setBrush(QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill))
+        p.drawEllipse(badge)
+        # the globe: an outline, a meridian and the equator
+        pen = QPen(QColor(self.mark), max(1.0, b / 10))
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        c = badge.center()
+        r = b * 0.31
+        p.drawEllipse(c, r, r)
+        p.drawEllipse(c, r * 0.42, r)
+        p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
+        p.restore()
+
+
 class IconProvider:
     def __init__(self, ctx) -> None:
         self.ctx = ctx
@@ -359,6 +413,27 @@ class IconProvider:
         self._files.clear()
         self._special.clear()
         self._badged.clear()
+
+    def with_network_badge(self, base: QIcon) -> QIcon:
+        """``base`` with a small globe in its corner: a place on another computer (tabs)."""
+        pal = self.ctx.theme.palette
+        fill, ring, mark = pal.get("accent", "#3d8fe0"), pal.get("surface", "#ffffff"), pal.get("accent_fg", "#ffffff")
+        key = ("network", base.cacheKey(), fill, ring, mark)
+        icon = self._badged.get(key)
+        if icon is None:
+            icon = self._badged[key] = QIcon(NetworkBadgeEngine(base, fill, ring, mark))
+        return icon
+
+    def app_icon(self) -> QIcon:
+        """PyExplorer's own icon for windows and the taskbar: the folder, as plain pictures.
+        Pictures, not a painted icon engine: the operating system asks for it at odd times
+        (Windows converts it for the taskbar), and Qt keeps window icons alive until after
+        Python has shut down."""
+        engine = FolderIconEngine(self.ctx.theme.palette.get("folder", "#e3b04b"))
+        icon = QIcon()
+        for side in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
+            icon.addPixmap(engine.pixmap(QSize(side, side), QIcon.Mode.Normal, QIcon.State.Off))
+        return icon
 
     # -- folders -----------------------------------------------------------------
     def folder_color(self, path: str) -> str:

@@ -28,6 +28,7 @@ from ...core.events import Topics
 from ...core.file_history import Record, can_undo_kind
 from ...core.formatting import human_time, items_label
 from ...core.platform_info import home
+from ..views.header import match_file_view_header
 from .base import UtilityTab
 
 
@@ -300,6 +301,7 @@ class HistoryTab(UtilityTab):
         self.tree.selectionModel().selectionChanged.connect(lambda *_: self._update_buttons())
         h = self.tree.header()
         h.setStretchLastSection(False)
+        match_file_view_header(self.tree)             # bold titles, scroll bar below the header
         for col, width in enumerate((170, 300, 360, 130, 190)):
             self.tree.setColumnWidth(col, width)
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)

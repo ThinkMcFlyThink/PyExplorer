@@ -47,14 +47,15 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
-| **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. |
+| **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. |
 | **Split view (F3)** | Commander-style two panels. The current tab moves to the right. New tabs open on the side they were opened from. Shift+F5 / Shift+F6 copy / move to the other panel. F6 switches panel. |
 | **Info panel (Alt+P)** | Details about the selected item on the right, far beyond size and date: every stream of a video (codec, resolution, HDR, audio languages, subtitles, chapters) with a frame from it, book covers and series, page counts, camera EXIF, PDF pages, what is inside archives, fonts drawn in their own face, and more. Does nothing at all while closed. See [The Info panel](#the-info-panel-altp). |
 | **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate. Ctrl+Shift+C / Ctrl+Shift+V copy/paste. |
-| **Sidebar** | Entirely user-defined categories. Add any folder, drive or network location to any category. Rename, reorder and delete categories. Drag items between them. Drag folders in from a view (or another app). F9 toggles it. **Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted *right now*. See [Drives, mounts and cloud storage](#drives-mounts-and-cloud-storage). |
+| **Sidebar** | Entirely user-defined categories. Add any folder, drive or network location to any category. Rename, reorder and delete categories. Drag items between them. Drag folders in from a view (or another app). Click a category's header (▾ / ▸ at its end) to fold it away. F9 toggles it. **Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted *right now*. See [Drives, mounts and cloud storage](#drives-mounts-and-cloud-storage). |
 | **Search (Ctrl+F)** | A **Search tab**: one or many folders/drives/shares, or the whole computer. Searches names as you type, Voidtools-Everything style, from an index: milliseconds over millions of files. Also text **inside** files, size, date, type, extensions, hidden files and excluded folders. Results are a normal file list: open, drag, copy, delete, rename. See [Search tab](#the-search-tab-ctrlf). |
 | **Rename (Ctrl+F2)** | A **Rename tab** in the spirit of Bulk Rename Utility: Replace, Case, Remove, Move/Copy, Add, Numbering and Extension rules, with **Before / After** columns, conflict checks, safe renaming (swaps and chains) and Undo. F2 with several items selected opens it too. See [Rename tab](#the-rename-tab-ctrlf2). |
 | **Transfers (Ctrl+J)** | PyExplorer's own copy/move, in the spirit of TeraCopy. **Verifies every file** by default, keeps going when a file fails, stops only if the drive fills up, and **won't start a transfer that wouldn't fit**. Per-file ✓/✗ list, speed plot, and a list of past transfers. Shows in a window or a tab whose tab is shaded with the progress, plus progress on the taskbar. See [Transfers](#transfers-ctrlj). |
+| **Activity (Ctrl+Shift+J)** | An **Activity tab** listing everything running in the background (copies, moves, deletes on a server, downloads, undo) with a progress bar each, and the last ones that finished. Cancel any of them. Click the job in the status bar to open it. See [Activity tab](#the-activity-tab-ctrlshiftj). |
 | **History (Ctrl+H)** | A **History tab** listing what you did to files: renames (also from the Rename tab), moves, copies, new folders/files, trash and permanent deletes. Undo a whole action or single files, newest first. Deletes are listed but can't be undone. See [History tab](#the-history-tab-ctrlh). |
 | **Instant filter** | Just start typing in a folder (or Ctrl+I). |
 | **Address bar** | Clickable breadcrumbs. Click a `›` for a sub-folder menu. Click empty space or press Ctrl+L to type a path (local paths auto-complete) or `sftp://user@host/path`. Drop files on a crumb to copy them there. |
@@ -89,7 +90,7 @@ entry to insert it).
 
 ## Utility tabs
 
-Search and Rename open as **utility tabs**: they sit in the tab bar beside folder tabs,
+Search, Rename, History and Activity open as **utility tabs**: they sit in the tab bar beside folder tabs,
 can be moved between the split panels, are saved with the session and reopen with
 Ctrl+Shift+T. They look different on purpose: an accent-tinted tab, and a tinted header
 band across the top.
@@ -242,6 +243,22 @@ it saves the newest actions up to a budget of 20,000 file paths, which is a few 
 single bigger action (say, a 50,000-file bulk rename) is kept for the current session only,
 and is marked *this session only*. Untick **Keep after closing** to have the history forgotten
 when PyExplorer closes. *Clear history* empties the list. It never touches your files.
+
+### The Activity tab (Ctrl+Shift+J)
+
+Everything PyExplorer is doing in the background, in one list: copies and moves, deletes
+(on a server each file is a separate request, so a big folder shows *Counting… n items*, then
+*1,234 of 5,000*), trashing, downloads for opening, undo. Open it with Ctrl+Shift+J,
+*Tools → Activity…*, or a click on the job shown in the status bar ("Copying 3 items (+1 more)").
+
+- **Running first**, newest at the top, each with a progress bar (a sliding one while the size
+  isn't known yet), what it is working on now, when it started and how long it has run.
+- **Then the last 50 that finished**: *Done* and how long it took, *Cancelled*, or *Failed* with the reason.
+- Select some and press **Cancel** (or Delete). *Clear finished* empties the finished part.
+- A copy or move opens its **transfer window** on double-click (right-click → *Show in the transfer window*).
+- While something runs, the tab is **shaded with the overall progress**, like the Transfers tab.
+
+The list is for this session only. Your file actions are recorded for good in the History tab.
 
 ## Themes
 
@@ -554,7 +571,8 @@ explorer/
     qt_bridge.py           hands background results to the UI thread
     models/file_model.py   ONE Qt model used by all four views
     views/                 base.py (shared behaviour) + details.py, grids.py; registry.py;
-                           host.py (what the folder tab and the Search tab answer the views alike)
+                           host.py (what the folder tab and the Search tab answer the views alike);
+                           header.py (bold column titles + scroll bar below them, for every list with columns)
     tab.py                 one tab (controller)          panel.py / panel_area.py  tabs + split
     tab_container.py       tab bar + "+" button + pages (lines up on every style)
     breadcrumb.py  sidebar.py  terminal_widget.py  terminal_pane.py  statusbar.py
@@ -565,8 +583,8 @@ explorer/
     settings/              the Settings tab: tab.py (pages + search), editors.py (one per kind),
                            keyboard.py, toolbar_page.py, logins.py (the pages that are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
-    utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py
-                           (+ the registry that also lists the Transfers and Settings tabs)
+    utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
+                           activity_tab.py (+ the registry that also lists the Transfers and Settings tabs)
     transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, window.py, tab.py, controller.py
     taskbar.py             taskbar / dock progress (Windows, Unity launcher API, XApp)
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
@@ -643,8 +661,9 @@ python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshot
   Without it, each line you type runs as a separate command.
 - **No undo** for file operations yet.
 - Tested on Linux. Windows- and macOS-specific code paths (drive list, recycle
-  bin, Windows terminal, cloud-folder detection and keep/free-up) are written but not
-  tested on those systems. The cloud logic is tested with simulated attributes.
+  bin, Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
+  Photos with next/previous, the taskbar icon) are written but not tested on those
+  systems. The cloud logic is tested with simulated attributes.
 - Servers aren't discovered automatically yet: type the address once or save it with Connect….
 - Permissions/ACLs can't be viewed or edited from PyExplorer yet.
 - Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them

@@ -19,7 +19,7 @@ from typing import Callable, Optional, Tuple
 
 import pyte
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea
 
 DECCKM = 1 << 5          # "application cursor keys" mode (pyte stores private modes shifted by 5)
@@ -57,6 +57,10 @@ class TerminalWidget(QAbstractScrollArea):
         self.cols, self.rows = 100, 24
         history = int(ctx.settings.get("terminal.scrollback", 5000))
         self.screen = pyte.HistoryScreen(self.cols, self.rows, history=history, ratio=0.5)
+        # Programs ask the terminal where the cursor is ("ESC [6n") or what it is ("ESC [c");
+        # pyte works out the answer, and it must reach the shell. Windows' console host
+        # (ConPTY) asks, and waits for the answer before it places the cursor.
+        self.screen.write_process_input = self._reply
         self.stream = pyte.Stream(self.screen)
         self._sel_start: Optional[Cell] = None
         self._sel_end: Optional[Cell] = None
@@ -76,9 +80,20 @@ class TerminalWidget(QAbstractScrollArea):
     def update_style(self) -> None:
         font = self.ctx.theme.mono_font()
         font.setStyleHint(QFont.StyleHint.Monospace)
+        font.setKerning(False)
+        # Every character must take exactly one whole-pixel cell, because the cursor, the
+        # selection and each run of text are placed at column x cell width. A font's own
+        # advance is often fractional (Consolas 9 pt on Windows: 6.6 px), so a line drawn
+        # in one go drifted away from those positions: the cursor ended up a few characters
+        # off the end of the prompt. Letter spacing rounds every advance to the cell.
+        self.cell_w = max(1, round(QFontMetricsF(font).horizontalAdvance("M")))
+        self._fit_to_cell(font)
+        bold = QFont(font)
+        bold.setBold(True)
+        self._fit_to_cell(bold)                # bold faces can be a little wider
+        self.bold_font = bold
         self.setFont(font)
         fm = QFontMetrics(font)
-        self.cell_w = max(1, fm.horizontalAdvance("M"))
         self.cell_h = max(1, fm.height())
         self.ascent = fm.ascent()
         pal = self.ctx.theme.palette
@@ -93,6 +108,12 @@ class TerminalWidget(QAbstractScrollArea):
         self._color_cache = {}
         self._resize_screen()
         self.viewport().update()
+
+    def _fit_to_cell(self, font: QFont) -> None:
+        """Letter spacing that makes each character of ``font`` advance exactly cell_w pixels."""
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
+        natural = QFontMetricsF(font).horizontalAdvance("M")
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, self.cell_w - natural)
 
     def _color(self, name: str, default: QColor) -> QColor:
         if name == "default":
@@ -169,8 +190,7 @@ class TerminalWidget(QAbstractScrollArea):
         first = self.verticalScrollBar().value()
         hist = self._history_len()
         sel = self._selection_range()
-        bold_font = QFont(self.font())
-        bold_font.setBold(True)
+        bold_font = self.bold_font
         for row in range(self.rows + 1):
             absolute = first + row
             line = self._line_at(absolute)
@@ -218,7 +238,14 @@ class TerminalWidget(QAbstractScrollArea):
             if text.strip():
                 p.setFont(bold_font if bold else self.font())
                 p.setPen(fg)
-                p.drawText(x, y + self.ascent, text)
+                if text.isascii():
+                    p.drawText(x, y + self.ascent, text)
+                else:
+                    # Characters from a fallback font (box drawing, accents, CJK, emoji) have
+                    # their own widths: each goes in its own cell, so nothing after them drifts.
+                    for n, ch in enumerate(text):
+                        if ch != " ":
+                            p.drawText(x + n * self.cell_w, y + self.ascent, ch)
                 if underline:
                     p.drawLine(x, y + self.cell_h - 2, x + width, y + self.cell_h - 2)
 
@@ -239,14 +266,53 @@ class TerminalWidget(QAbstractScrollArea):
         super().resizeEvent(event)
         self._resize_screen()
 
+    def sync_size(self) -> None:
+        """Work out the rows and columns from the widget's size now (before a shell starts)."""
+        self._resize_screen()
+
     def _resize_screen(self) -> None:
         cols = max(20, self.viewport().width() // self.cell_w)
         rows = max(3, self.viewport().height() // self.cell_h)
         if (cols, rows) != (self.cols, self.rows):
             self.cols, self.rows = cols, rows
-            self.screen.resize(rows, cols)
+            self._resize_pyte(rows, cols)
             self.on_resize(cols, rows)
             self._update_scrollbar()
+
+    def _resize_pyte(self, rows: int, cols: int) -> None:
+        """Resize the emulated screen the way real terminals do.
+
+        Fewer rows: lines leave at the TOP only as far as needed to keep the cursor's line
+        on screen, and they go into the scroll-back. pyte's own resize always cut the top
+        but left the cursor on the same row number, so the prompt and the cursor parted
+        company and output from the shell landed in the wrong place."""
+        s = self.screen
+        buf = s.buffer
+        if rows < s.lines:
+            excess = max(0, s.cursor.y + 1 - rows)
+            if excess:
+                for y in range(excess):
+                    s.history.top.append(buf[y])
+                kept = {y - excess: buf[y] for y in range(excess, s.lines) if y in buf}
+                buf.clear()
+                buf.update(kept)
+                s.cursor.y -= excess
+            for y in [y for y in buf if y >= rows]:
+                del buf[y]
+        if cols < s.columns:
+            for line in buf.values():
+                for x in range(cols, s.columns):
+                    line.pop(x, None)
+        s.lines, s.columns = rows, cols
+        s.set_margins()                        # (no scrolling region after a resize, as in pyte)
+        s.dirty.update(range(rows))
+        s.cursor.x = min(s.cursor.x, cols - 1)
+        s.cursor.y = min(s.cursor.y, rows - 1)
+
+    def _reply(self, data: str) -> None:
+        """pyte's answer to a terminal query: send it to the shell as if typed."""
+        if not self.line_mode:                 # (the simple shell runs whole lines; it never asks)
+            self.on_input(data)
 
     # ==================================================================
     # Keyboard

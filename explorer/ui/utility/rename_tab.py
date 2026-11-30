@@ -38,6 +38,7 @@ from ...core.platform_info import home
 from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
 from ...services.bulk_rename import rename_all, undo_pairs
+from ..views.header import match_file_view_header
 from .base import UtilityTab
 
 PREVIEW_DELAY_MS = 60
@@ -266,9 +267,7 @@ class RenameTab(UtilityTab):
         self.table.setColumnWidth(1, 340)
         self.table.setColumnWidth(2, 380)
         h.setStretchLastSection(True)
-        bold = QFont()
-        bold.setBold(True)
-        h.setFont(bold)
+        match_file_view_header(self.table)            # bold titles, scroll bar below the header
         self.table.setColumnHidden(3, True)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self.table, activated=self._toggle_selected)
         split.addWidget(self.table)

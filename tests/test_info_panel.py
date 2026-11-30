@@ -242,6 +242,7 @@ else:
 print("panel")
 from explorer.app import build_context  # noqa: E402
 import explorer.services.metadata as metadata  # noqa: E402
+from explorer.core.events import Topics  # noqa: E402
 
 ctx = build_context(app)
 main = ctx.main
@@ -319,6 +320,21 @@ header.click()
 check("Image" in ctx.settings.get("info_panel.collapsed"), "folding a section is remembered")
 header.click()
 check("Image" not in ctx.settings.get("info_panel.collapsed"), "and unfolding")
+
+print("files changing around the shown item (e.g. a copy into this folder)")
+check(spin(lambda: not panel.preview.isHidden(), 3), "picture preview shown")
+blanked, redrawn = [], []
+real_set_image, real_draw = panel.preview.set_image, panel._draw_sections
+panel.preview.set_image = lambda image: (blanked.append(image is None), real_set_image(image))
+panel._draw_sections = lambda sections: (redrawn.append(len(sections)), real_draw(sections))
+calls.clear()
+for _ in range(3):                                         # the folder watcher, every second or so
+    ctx.bus.publish(Topics.FS_CHANGED, paths=[D])
+    spin(timeout=0.5)
+check(spin(lambda: calls, 3), "the item is read again")
+check(not any(blanked) and not redrawn and not panel.preview.isHidden(),
+      "...without blanking the picture or redrawing unchanged details (no flicker)")
+panel.preview.set_image, panel._draw_sections = real_set_image, real_draw
 
 print("closing")
 ctx.actions.trigger("window.info")

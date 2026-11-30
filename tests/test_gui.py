@@ -382,6 +382,15 @@ check(spin(lambda: "hello-42" in "\n".join(term.screen.display) + "".join(
 QTest.keyClicks(term, "pwd")
 QTest.keyClick(term, Qt.Key.Key_Return)
 check(spin(lambda: any(data in line for line in term.screen.display), 3), "shell is in the current folder")
+from PySide6.QtGui import QFontMetricsF  # noqa: E402
+check(QFontMetricsF(term.font()).horizontalAdvance("x" * 80) == 80 * term.cell_w and
+      QFontMetricsF(term.bold_font).horizontalAdvance("x" * 80) == 80 * term.cell_w,
+      "every character takes exactly one cell (the cursor stays at the end of the text)")
+asked = []
+real_input, term.on_input = term.on_input, asked.append
+term.feed("\x1b[6n")
+term.on_input = real_input
+check(asked and asked[0].endswith("R") and asked[0].startswith("\x1b["), "'where is the cursor?' gets an answer")
 shot("06_terminal")
 QTest.keyClick(term, Qt.Key.Key_F4)
 spin(timeout=0.2)
@@ -409,6 +418,12 @@ spin(loaded(tab))
 print("auto-refresh (watcher)")
 open(os.path.join(data, "external_new.txt"), "w").close()
 check(spin(lambda: any(e.name == "external_new.txt" for e in tab.listing.all_entries), 6), "external change detected")
+tab.on_folder_changed(data)                     # files changed here (a copy into it...): re-read quietly
+check(tab._loading and "loading" not in tab.summary().lower(), "re-reading after a change doesn't say 'loading'")
+spin(loaded(tab))
+tab.refresh()                                   # F5 does
+check("loading" in tab.summary().lower(), "...F5 does")
+spin(loaded(tab))
 
 print("long names in List / Icons view")
 # Regression: those views measured ONE item (whichever streamed in first) and used its size
@@ -536,6 +551,11 @@ tp = ctx.transfer_ui.panel
 spin(timeout=0.4)
 check(tp.selected is tr and tp.files.rowCount() == 12 and tp.files.data(tp.files.index(0, 0)) == "✓",
       "the window lists every file with a green tick")
+from explorer.ui.views.header import HeaderCap, column_header  # noqa: E402
+caps = [(v, v.findChild(HeaderCap)) for v in (tp.list, tp.table)]
+check(all(cap is not None and cap.height() == column_header(v).height() and column_header(v).font().bold() and
+          cap.isVisible() == v.verticalScrollBar().isVisible() for v, cap in caps) and caps[1][1].isVisible(),
+      "its lists have bold column titles, and their scroll bars start below them (like the file views)")
 check(ctx.transfer_ui.window.isVisible(), "the window stays open when done (default)")
 ctx.commands.paste(tdst)                                  # again: "keep both" -> a second transfer, first one kept
 check(spin(lambda: not ctx.transfer_log.transfers[-1].active, 20) and len(ctx.transfer_log.transfers) == before + 2
@@ -565,6 +585,85 @@ spin(timeout=0.2)
 # (Leaving FILES on the clipboard makes Qt's offscreen platform crash at exit: it frees our
 #  Python-made QMimeData after Python has shut down. Not an issue on X11; see system_clipboard.py.)
 system_clipboard.put_text("")
+
+print("Activity tab, sidebar folds, tab extras")
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
+gone = tempfile.mkdtemp(prefix="pyx-gone-")
+open(os.path.join(gone, "x.txt"), "w").close()
+deleted = []
+ctx.fileops.delete([gone], permanent=True, on_done=deleted.append)
+check(spin(lambda: deleted == [1]), "a delete runs")
+ctx.commands.open_activity()
+spin(timeout=0.2)
+at = ctx.commands.active_tab()
+check(getattr(at, "KIND", "") == "activity" and any(at.tree.topLevelItem(i).text(1).startswith("Deleting")
+                                                    for i in range(at.tree.topLevelItemCount())),
+      "Ctrl+Shift+J: the Activity tab lists it")
+slow = ctx.jobs.start("Something slow")
+ctx.jobs.update(slow, 0.5, "half way")
+spin(timeout=0.2)
+first = at.tree.topLevelItem(0)
+check(first.text(1) == "Something slow" and first.text(0) == "↻" and abs(at.progress - 0.5) < 1e-6,
+      "running operations come first, and the tab is shaded with their progress")
+at.tree.clearSelection()
+first.setSelected(True)
+at.cancel_btn.click()
+check(slow.token.cancelled, "Cancel stops the selected operation")
+ctx.jobs.finish(slow)
+spin(timeout=0.2)
+check(at.tree.topLevelItem(0).text(5) == "Cancelled" and at.progress is None, "...and it is listed as cancelled")
+ctx.commands.open_activity()
+check(sum(1 for t in ctx.commands.all_tabs() if getattr(t, "KIND", "") == "activity") == 1, "there is only one")
+at.panel.close_tab(at)
+running_job = ctx.jobs.start("Status bar click")
+spin(timeout=0.2)
+QTest.mouseClick(main.statusBar().job_box, Qt.MouseButton.LeftButton)
+spin(timeout=0.2)
+check(getattr(ctx.commands.active_tab(), "KIND", "") == "activity", "a click on the status bar's job opens it")
+ctx.jobs.finish(running_job)
+ctx.commands.active_tab().panel.close_tab(ctx.commands.active_tab())
+
+from explorer.ui.sidebar import Sidebar  # noqa: E402
+sb = main.findChild(Sidebar)
+head = sb.topLevelItem(0)
+delegate = sb.itemDelegate()
+check(head.childCount() and delegate.fold_rect(sb.visualItemRect(head), sb.indexFromItem(head)) is not None and
+      delegate.fold_rect(sb.visualItemRect(head.child(0)), sb.indexFromItem(head.child(0))) is None,
+      "sidebar section headers end in a fold arrow (their items don't)")
+QTest.mouseClick(sb.viewport(), Qt.MouseButton.LeftButton, pos=sb.visualItemRect(head).center())
+check(not head.isExpanded(), "a click on the header folds it")
+QTest.mouseClick(sb.viewport(), Qt.MouseButton.LeftButton, pos=sb.visualItemRect(head).center())
+check(head.isExpanded(), "...and unfolds it")
+
+from explorer.services.devices import Device  # noqa: E402
+share = tempfile.mkdtemp(prefix="pyx-share-")
+os.mkdir(os.path.join(share, "sub"))
+plain = ctx.commands.area.active_panel.open_tab(os.path.dirname(share))
+fake_share = Device("share on nas", share, "network", "network", "SMB")
+ctx.devices.devices.append(fake_share)
+net = ctx.commands.area.active_panel.open_tab(os.path.join(share, "sub"))
+check(ctx.commands.is_network_location(net.path) and not ctx.commands.is_network_location(plain.path) and
+      net.icon.cacheKey() != ctx.icons.folder_for(net.path).cacheKey(),
+      "a tab on a network share gets a badge on its icon")
+ctx.devices.devices.remove(fake_share)
+bar = net.panel.tab_bar
+spin(timeout=0.3)
+r = bar.tabRect(bar.currentIndex())
+QTest.mousePress(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, r.center())
+for dx in range(5, 60, 5):
+    QTest.mouseMove(bar, r.center() - QPoint(dx, 0))
+    app.processEvents()
+moving = bar.moving_tab()
+picture = moving.grab().toImage() if moving is not None else None
+accent = QColor(ctx.theme.palette["accent"]).rgb()
+check(moving is not None and bar.dragged_index() >= 0 and
+      picture.pixelColor(picture.width() // 2, 0).rgb() == accent,
+      "dragging a tab: its accent line moves with it (not left behind in its old place)")
+QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, r.center() - QPoint(55, 0))
+spin(timeout=0.5)
+for t in (net, plain):
+    t.panel.close_tab(t)
 
 print("session save + restore")
 tab.panel.activate(tab.panel.tab_widget.indexOf(tab))   # (from the History tab: Ctrl+F2 needs a folder)

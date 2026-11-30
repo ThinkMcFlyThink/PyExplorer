@@ -543,6 +543,11 @@ def _history(c: Canvas) -> None:
     c.line((8, 5), (8, 8), (10.3, 9.6))
 
 
+@shape("activity", "jobs")
+def _activity(c: Canvas) -> None:
+    c.line((1.75, 8.5), (4.75, 8.5), (6.5, 3.5), (9.5, 12.75), (11.25, 8.5), (14.25, 8.5))
+
+
 @shape("undo", "reset")
 def _undo(c: Canvas) -> None:
     c.line((5.5, 2.75), (2.5, 5.75), (5.5, 8.75))

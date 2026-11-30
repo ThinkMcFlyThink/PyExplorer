@@ -27,7 +27,7 @@ from .core.file_history import FileHistory
 from .core.transfer_model import TransferLog
 from .core.folder_colors import FolderColors
 from .core.paths import config_dir, config_file
-from .core.platform_info import IS_LINUX, default_categories, home
+from .core.platform_info import IS_LINUX, IS_WINDOWS, default_categories, home
 from .core.session import Session
 from .core.settings import Settings
 from .core.storage import JsonStore
@@ -254,6 +254,17 @@ def build_context(app) -> AppContext:
     return ctx
 
 
+def _windows_taskbar_identity() -> None:
+    """Windows groups taskbar buttons by an "app ID". Started as ``python main.py``, PyExplorer
+    had Python's, so its taskbar button showed the Python icon. With an ID of its own,
+    Windows shows the window's icon (the folder) instead."""
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_NAME}.FileManager")
+    except (AttributeError, OSError):
+        pass                                    # very old Windows: the Python icon it is
+
+
 def run(argv: List[str]) -> int:
     _setup_logging()
     try:
@@ -268,6 +279,8 @@ def run(argv: List[str]) -> int:
         return 1
     from .ui import qt_messages
     qt_messages.install()                       # Qt's warnings -> our log (and harmless ones hushed)
+    if IS_WINDOWS:
+        _windows_taskbar_identity()             # before any window exists
     app = QApplication([sys.argv[0]] + list(argv))
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
@@ -275,7 +288,7 @@ def run(argv: List[str]) -> int:
     app.setDesktopFileName("pyexplorer")
     ctx = build_context(app)
     main = ctx.main
-    app.setWindowIcon(ctx.icons.folder())
+    app.setWindowIcon(ctx.icons.app_icon())     # every window, and the taskbar / dock
 
     # -- restore last session (or start at home) -------------------------------
     session = ctx.session.load()

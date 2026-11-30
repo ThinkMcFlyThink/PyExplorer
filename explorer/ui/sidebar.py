@@ -19,21 +19,22 @@ another category to keep a permanent shortcut.
 Drive rows (live ones, and the user's own drive/network/cloud shortcuts) get a
 thin bar under their name showing how full they are (ui/usage_bar.py, numbers
 from ctx.drive_usage); the tooltip adds "X free of Y". Section headers have a
-little air above them (SidebarDelegate).
+little air above them and a fold arrow at their end (SidebarDelegate): click a
+header to fold or unfold its section (remembered in categories.json).
 """
 from __future__ import annotations
 
 from typing import Optional, Tuple
 
-from PySide6.QtCore import QMimeData, QSize, Qt
-from PySide6.QtGui import QBrush, QDrag, QFont
+from PySide6.QtCore import QMimeData, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QDrag, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QMenu, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QToolTip, QTreeWidget, QTreeWidgetItem)
 
 from ..core.events import Topics
 from ..core.categories import AUTO_SECTIONS
 from ..core.platform_info import user_dirs
-from . import dialogs, eject_button
+from . import dialogs, eject_button, symbols
 from .models.file_model import INTERNAL_MIME, paths_from_mime
 from .usage_bar import ROW_EXTRA, bar_rect, paint_usage_bar, text_margin
 
@@ -47,8 +48,9 @@ HEADER_GAP = 8                                # air above each section header (a
 
 
 class SidebarDelegate(QStyledItemDelegate):
-    """Draws the sidebar's rows, with three touches:
+    """Draws the sidebar's rows, with four touches:
     * a section header (PLACES, DRIVES…) has some air above it, so the sections read as groups;
+    * a section header ends in a small fold arrow (▾ open, ▸ folded); a click on the header folds it;
     * a drive row has a thin "how full" bar under its name (ui/usage_bar.py), and the
       numbers in its tooltip;
     * a mounted drive we can unmount has an eject button at the end of its row
@@ -72,11 +74,39 @@ class SidebarDelegate(QStyledItemDelegate):
         extra = self._header_gap(index) + (ROW_EXTRA if self._usage(index) is not None else 0)
         return QSize(size.width(), size.height() + extra) if extra else size
 
+    def fold_rect(self, row_rect: QRect, index) -> Optional[QRect]:
+        """Where a section header's fold arrow goes (the eject buttons' column), or None:
+        only headers with something to fold get one. ``row_rect`` is the whole row."""
+        if index.parent().isValid() or not index.model().rowCount(index):
+            return None
+        row = row_rect.adjusted(0, self._header_gap(index), 0, 0)
+        return eject_button.button_rect(row, eject_button.side_for(self.sidebar.fontMetrics()))
+
+    def _paint_header(self, painter, option, index, arrow: QRect) -> None:
+        """A section header (PLACES, DRIVES…) with a small arrow at its end: ▾ open, ▸ folded.
+        Clicking anywhere on the header folds or unfolds it."""
+        view = self.sidebar
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
+        opt.text = eject_button.elide_before(opt.text, text, arrow, opt.fontMetrics)
+        view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+        pal = view.ctx.theme.palette
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        color = QColor(pal.get("fg" if hovered else "fg_dim", "#888888"))
+        side = arrow.width() * 0.8                    # a little smaller than the eject button
+        box = QRectF(arrow.center().x() - side / 2 + 0.5, arrow.center().y() - side / 2 + 0.5, side, side)
+        symbols.draw(painter, box, "chevron-down" if view.isExpanded(index) else "chevron-right", color)
+
     def paint(self, painter, option, index) -> None:
+        arrow = self.fold_rect(option.rect, index)
         gap = self._header_gap(index)
         if gap:
             option = QStyleOptionViewItem(option)
             option.rect = option.rect.adjusted(0, gap, 0, 0)
+        if arrow is not None:
+            self._paint_header(painter, option, index, arrow)
+            return
         eject_path = index.data(EJECT_ROLE)
         button = None
         if eject_path:
@@ -104,6 +134,10 @@ class SidebarDelegate(QStyledItemDelegate):
                                selected=bool(option.state & QStyle.StateFlag.State_Selected))
 
     def helpEvent(self, event, view, option, index) -> bool:
+        arrow = self.fold_rect(view.visualRect(index), index) if index.isValid() else None
+        if arrow is not None and arrow.contains(event.pos()):
+            QToolTip.showText(event.globalPos(), "Fold" if view.isExpanded(index) else "Unfold", view)
+            return True
         eject_path = self.sidebar._eject_at(event.pos())
         if eject_path:
             QToolTip.showText(event.globalPos(), self.sidebar.ctx.commands.eject_button_action(eject_path)[0], view)

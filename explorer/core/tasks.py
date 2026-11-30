@@ -29,8 +29,9 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from .events import Topics
 
@@ -215,9 +216,13 @@ class TaskRunner:
                 pool.shutdown(wait=False)
 
 
+CANCELLED = "Cancelled by user"             # a job's ``error`` when the user stopped it
+
+
 class Job:
     """A long-running, user-visible operation (copy, delete, search...).
-    Shown in the status bar with a progress bar and a cancel button."""
+    Shown in the status bar with a progress bar and a cancel button, and in the
+    Activity tab with the others that are running or finished lately."""
 
     _next_id = 1
 
@@ -230,18 +235,39 @@ class Job:
         self.token = CancelToken()
         self.finished = False
         self.error: Optional[str] = None
+        self.started = time.time()
+        self.ended: Optional[float] = None
+        self.kind = ""                           # e.g. "transfer": the Activity tab can open its window
+
+    @property
+    def cancelled(self) -> bool:
+        return self.error == CANCELLED or (self.finished and self.token.cancelled)
 
 
 class JobManager:
     """Keeps the list of running jobs and announces changes on the bus.
     Workers call ``update`` from any thread; the event is published on the
-    UI thread via the dispatcher."""
+    UI thread via the dispatcher.
+
+    ``jobs`` holds the running ones; ``recent`` the last KEEP_FINISHED that ended
+    (newest last), for the Activity tab."""
+
+    KEEP_FINISHED = 50
 
     def __init__(self, dispatcher: UIDispatcher, bus) -> None:
         self._dispatcher = dispatcher
         self._bus = bus
         self.jobs: Dict[int, Job] = {}
+        self.recent: Deque[Job] = deque(maxlen=self.KEEP_FINISHED)
         self._last_emit: Dict[int, float] = {}
+
+    def running(self) -> List[Job]:
+        """The jobs still going, oldest first."""
+        return [j for j in self.jobs.values() if not j.finished]
+
+    def clear_finished(self) -> None:
+        self.recent.clear()
+        self._bus.publish(Topics.JOBS_CHANGED, job=None)
 
     def start(self, title: str) -> Job:
         job = Job(title)
@@ -259,6 +285,7 @@ class JobManager:
     def finish(self, job: Job, error: Optional[str] = None) -> None:
         job.finished = True
         job.error = error
+        job.ended = time.time()
         self._emit(job, force=True)
 
     def _emit(self, job: Job, force: bool = False) -> None:
@@ -269,8 +296,8 @@ class JobManager:
         self._last_emit[job.id] = now
 
         def publish() -> None:
-            if job.finished:
-                self.jobs.pop(job.id, None)
+            if job.finished and self.jobs.pop(job.id, None) is not None:
                 self._last_emit.pop(job.id, None)
+                self.recent.append(job)
             self._bus.publish(Topics.JOBS_CHANGED, job=job)
         self._dispatcher.post(publish)

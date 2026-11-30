@@ -26,7 +26,7 @@ from typing import Callable, List, Optional, Tuple
 from ..core.fileinfo import FileEntry
 from ..core.formatting import human_size
 from ..core.paths import is_inside
-from ..core.tasks import Cancelled, Job, JobManager, TaskRunner
+from ..core.tasks import CANCELLED, Cancelled, Job, JobManager, TaskRunner
 from .platform_ops import move_to_trash, temp_download_dir
 
 CHUNK = 1024 * 1024
@@ -194,14 +194,14 @@ class FileOperations:
                 except OSError as exc:
                     errors.append(f"{entry.name}: {exc}")
         except Cancelled:
-            errors.append("Cancelled by user")
+            errors.append(CANCELLED)
         finally:
             finished = [t for t, left in zip(tops, steps_left) if left == 0]
             if finished:
                 self._record("move" if move else "copy", finished)
             self._jobs.finish(job, errors[0] if errors else None)
             self._publish_changed(sorted(changed))
-            real_errors = [e for e in errors if e != "Cancelled by user"]
+            real_errors = [e for e in errors if e != CANCELLED]
             if real_errors:
                 self._report_errors("Some items could not be " + ("moved" if move else "copied"), real_errors)
         return created
@@ -256,6 +256,12 @@ class FileOperations:
     # Delete
     # ==================================================================
     def delete(self, paths: List[str], permanent: bool, on_done: Optional[Callable] = None) -> Job:
+        """Trash (where there is a trash) or delete ``paths``.
+
+        On a server (SFTP, SMB, FTP) every file and folder is a separate request, so a
+        folder of thousands of files takes a while: those are counted first and then
+        deleted one by one, with "1,234 of 5,000" progress. Local folders go in one
+        fast call each (shutil.rmtree)."""
         what = "Deleting" if permanent else "Moving to trash"
         job = self._jobs.start(f"{what} {len(paths)} item{'s' if len(paths) != 1 else ''}")
 
@@ -265,18 +271,24 @@ class FileOperations:
             count = 0
             gone: List[dict] = []
             try:
+                plans = self._plan_remote_deletes(paths, permanent, job)
+                total = sum(len(p) for p in plans.values())
+                done = 0
                 for i, path in enumerate(paths):
                     job.token.check()
                     fs = self._vfs.resolve(path)
-                    self._jobs.update(job, i / max(1, len(paths)), fs.basename(path))
+                    if path not in plans:
+                        self._jobs.update(job, i / max(1, len(paths)) if not total else None, fs.basename(path))
                     parent = fs.parent(path)
                     if parent:
                         changed.add(parent)
                     try:
-                        is_dir = fs.is_dir(path)
+                        is_dir = fs.is_dir(path) if path not in plans else plans[path][-1][1]
                         to_trash = fs.can_trash and not permanent
                         if to_trash:
                             move_to_trash(path)
+                        elif path in plans:
+                            done = self._delete_planned(fs, plans[path], job, done, total)
                         else:
                             fs.remove_tree(path, job.token)
                         count += 1
@@ -300,6 +312,65 @@ class FileOperations:
 
         self._runner.submit(work, pool="ops", on_done=on_done, on_error=lambda exc: None)
         return job
+
+    def _plan_remote_deletes(self, paths: List[str], permanent: bool, job: Job) -> dict:
+        """{path: [(item, is_dir), ...]} for every path to delete item by item (on a server),
+        each list in an order that can be deleted: a folder's contents before the folder.
+        Reports "Counting… n items" while it lists. Unreadable paths are left out (the
+        delete then reports their error)."""
+        plans: dict = {}
+        counted = 0
+        for path in paths:
+            fs = self._vfs.resolve(path)
+            if fs.is_local or (fs.can_trash and not permanent):
+                continue
+            items: List[Tuple[str, bool]] = []
+            try:
+                stack = [(fs.stat(path), False)]
+                while stack:                               # (a loop, not recursion: any depth works)
+                    job.token.check()
+                    entry, listed = stack.pop()
+                    folder = entry.is_dir and not entry.is_link
+                    if folder and not listed:
+                        stack.append((entry, True))        # the folder itself, after its contents
+                        stack.extend((child, False) for child in fs.list_dir(entry.path))
+                        continue
+                    items.append((entry.path, folder))
+                    counted += 1
+                    if counted % 25 == 0:
+                        self._jobs.update(job, None, f"Counting… {counted:,} items")
+            except OSError:
+                continue                                   # deleted the usual way, which reports the error
+            plans[path] = items
+        return plans
+
+    def _delete_planned(self, fs, items: List[Tuple[str, bool]], job: Job, done: int, total: int) -> int:
+        """Delete ``items`` (from _plan_remote_deletes) one by one with progress. Returns the
+        new ``done`` count. If something can't be deleted, its folders are left (they aren't
+        empty) and the first error is raised once everything else is gone."""
+        first_error: Optional[Exception] = None
+        kept: set = set()                                  # folders holding something that stayed
+        for path, is_dir in items:
+            job.token.check()
+            done += 1
+            self._jobs.update(job, done / total if total else None,
+                              f"{fs.basename(path)}  ({done:,} of {total:,})")
+            if is_dir and path in kept:
+                continue
+            try:
+                if is_dir:
+                    fs.remove_dir(path)
+                else:
+                    fs.remove_file(path)
+            except OSError as exc:
+                first_error = first_error or exc
+                parent = fs.parent(path)
+                while parent and parent not in kept:      # every folder above it stays too
+                    kept.add(parent)
+                    parent = fs.parent(parent)
+        if first_error is not None:
+            raise first_error
+        return done
 
     # ==================================================================
     # Small, quick operations

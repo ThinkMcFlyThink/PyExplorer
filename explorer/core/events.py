@@ -36,7 +36,7 @@ class Topics:
     FS_CHANGED = "fs.changed"                        # paths=list[str] (folders whose contents changed)
     INDEX_UPDATED = "search.index_updated"           # root=str (a search index was rebuilt / patched)
     CLIPBOARD_CHANGED = "clipboard.changed"
-    JOBS_CHANGED = "jobs.changed"                    # job=Job
+    JOBS_CHANGED = "jobs.changed"                    # job=Job (None: the finished list was cleared)
     STATUS_MESSAGE = "status.message"                # text=str, level=str
     DEVICES_CHANGED = "devices.changed"              # old=list[Device], new=list[Device] (drives/mounts/cloud)
     DRIVE_USAGE_CHANGED = "drives.usage_changed"     # path=str (services/drive_usage.py measured a drive)

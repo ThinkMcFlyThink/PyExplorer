@@ -157,6 +157,25 @@ if header is not None:
     check(header.font().family() == pick and header.font().bold(), "column headers follow it (and stay bold)")
 sidebar = ctx.main.sidebar
 check(sidebar.font().family() == pick, "the sidebar follows it")
+# Windows: setting a style makes Qt re-read the system's own fonts for item views (sidebar,
+# file lists), menus and the status bar, and those beat the app font. Simulate that platform:
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+real_set_style = app.setStyle
+
+
+def windows_like_set_style(style):
+    result = real_set_style(style)
+    for cls in ("QAbstractItemView", "QMenu", "QStatusBar"):
+        QApplication.setFont(QFont("Courier", 21), cls)
+    return result
+
+
+app.setStyle = windows_like_set_style
+ctx.theme.apply()
+app.setStyle = real_set_style
+check(all(QApplication.font(w).family() == pick for w in (sidebar, ctx.main.statusBar(), QMenu())) and
+      sidebar.font().family() == pick, "...even where the system has fonts of its own for item views, menus "
+                                       "and the status bar (Windows)")
 if mono:
     check(ctx.theme.mono_font().family() == mono[-1], f"the terminal font is {mono[-1]}")
 ctx.settings.set("appearance.font_family", "No Such Font 123")

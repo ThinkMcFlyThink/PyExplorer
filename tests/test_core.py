@@ -90,6 +90,41 @@ out=[]; ops.rename(dest+"/New folder", "Renamed", on_done=out.append, on_error=o
 # trash (freedesktop fallback or gio)
 os.environ["XDG_DATA_HOME"]=tempfile.mkdtemp()
 out=[]; ops.delete([os.path.join(dest,"Renamed")], permanent=False, on_done=out.append); pump_until(lambda: out); print("trashed", out, os.path.exists(os.path.join(dest,"Renamed")))
+# deleting on a server (SFTP, SMB...): counted first, then item by item with "n of total" progress
+from explorer.core.events import Topics
+from explorer.vfs.local import LocalFileSystem
+class ServerLikeFS(LocalFileSystem):          # local disk, but behaves like a server: one request per item
+    is_local = False
+    can_trash = False
+    refuse = set()
+    def remove_file(self, path):
+        time.sleep(0.002)
+        if path in self.refuse:
+            raise PermissionError(13, "Permission denied", path)
+        super().remove_file(path)
+class OneFS:
+    def __init__(self, fs): self.fs = fs
+    def resolve(self, path): return self.fs
+srv = ServerLikeFS()
+big = tempfile.mkdtemp()
+for i in range(3):
+    os.mkdir(os.path.join(big, f"sub{i}"))
+    for j in range(40): open(os.path.join(big, f"sub{i}", f"f{j}"), "w").close()
+seen = []
+unsub = bus.subscribe(Topics.JOBS_CHANGED, lambda job=None: job is not None and seen.append(job.detail))
+errs = []
+rops = FileOperations(OneFS(srv), runner, jobs, lambda s, d: ("rename", True), lambda t, e: errs.extend(e), changed.append)
+out = []; rops.delete([big], permanent=True, on_done=out.append); pump_until(lambda: out)
+assert out == [1] and not os.path.exists(big) and not errs, (out, errs)
+assert any(d.endswith("of 124)") for d in seen), seen[-5:]          # 120 files + 3 folders + the top folder
+big = tempfile.mkdtemp(); os.mkdir(os.path.join(big, "keep")); os.mkdir(os.path.join(big, "gone"))
+for name in ("keep/locked", "keep/a", "gone/b"): open(os.path.join(big, name), "w").close()
+srv.refuse = {os.path.join(big, "keep", "locked")}
+out = []; rops.delete([big], permanent=True, on_done=out.append); pump_until(lambda: out)
+assert out == [0] and len(errs) == 1 and "Permission denied" in errs[0], (out, errs)
+assert sorted(os.listdir(big)) == ["keep"] and os.listdir(os.path.join(big, "keep")) == ["locked"]
+unsub()
+print("server delete: progress", seen[-1], "| a refused file keeps only its folders:", errs[0])
 # parser
 # pty
 outbuf=[]; ex=[]

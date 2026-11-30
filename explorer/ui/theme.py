@@ -163,12 +163,17 @@ class ThemeManager:
             self.ctx.settings.set("appearance.theme", self.name)
         app = self.app
         font = self.ui_font()
-        app.setFont(font)                  # every widget follows, unless it set its own font
         sizes = metrics(font)
 
+        # The font is set AFTER the style: QApplication.setStyle() rebuilds Qt's table of
+        # per-widget-class fonts from the operating system (on Windows: its own fonts for
+        # item views - the sidebar, file lists, drive names - menus, the status bar and dock
+        # titles), and those beat the application font. setFont() empties that table, so
+        # every widget then follows the one font chosen here.
         if self.name == "system":
             app.setStyle(QStyleFactory.create(self._native_style) or QStyleFactory.create("Fusion"))
             app.setPalette(self._native_palette)
+            app.setFont(font)
             self.palette = _palette_from_qt(self._native_palette)
             app.setStyleSheet(self._stylesheet(self.palette, sizes, minimal=True))
         else:
@@ -178,6 +183,7 @@ class ThemeManager:
                 p["scroll"], p["scroll_hover"] = p["scroll_tint"], p["scroll_tint_hover"]
             app.setStyle(QStyleFactory.create("Fusion"))
             app.setPalette(self._qpalette(p))
+            app.setFont(font)
             app.setStyleSheet(self._stylesheet(p, sizes))
         self._hint_color_scheme()
         self.ctx.bus.publish(Topics.THEME_CHANGED, name=self.name)

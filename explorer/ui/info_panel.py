@@ -133,6 +133,7 @@ class InfoPanel(QWidget):
         self._entry: Optional[FileEntry] = None
         self._entries: List[FileEntry] = []
         self._info = None                   # the shown metadata.Info (for Copy and re-drawing)
+        self._drawn = None                  # (path, this_folder) whose details are on screen
         self._token: Optional[CancelToken] = None
         self._action_token: Optional[CancelToken] = None
         self._cache: "OrderedDict[tuple, object]" = OrderedDict()
@@ -220,7 +221,10 @@ class InfoPanel(QWidget):
         layout.addWidget(self.scroll, 1)
 
         self._details_timer = QTimer(self, singleShot=True, interval=DETAILS_DELAY_MS, timeout=self._start_details)
-        self._refresh_timer = QTimer(self, singleShot=True, interval=300, timeout=lambda: self.refresh(force=True))
+        # Files changed where the shown item lives (a copy into this folder...): look again,
+        # quietly - what is on screen stays until the new details are ready (see _show_entry).
+        self._refresh_timer = QTimer(self, singleShot=True, interval=300,
+                                     timeout=lambda: self.refresh(force=True, quiet=True))
         bus = ctx.bus
         self._unsubs = [
             bus.subscribe(Topics.SELECTION_CHANGED, self._on_selection),
@@ -324,7 +328,9 @@ class InfoPanel(QWidget):
     # ======================================================================
     # What to show
     # ======================================================================
-    def refresh(self, force: bool = False, keep_cache: bool = True) -> None:
+    def refresh(self, force: bool = False, keep_cache: bool = True, quiet: bool = False) -> None:
+        """Show what is selected. ``quiet``: the same item, looked at again because files
+        changed - keep the current picture and details until the new ones are ready."""
         if not self.active:
             return
         if not keep_cache:
@@ -332,13 +338,13 @@ class InfoPanel(QWidget):
         tab = self.ctx.commands.active_tab()
         entries = list(getattr(tab, "selected_entries", lambda: [])()) if tab is not None else []
         if len(entries) == 1:
-            self._show_entry(entries[0], force)
+            self._show_entry(entries[0], force, quiet=quiet)
         elif len(entries) > 1:
             self._show_many(entries, force)
         else:
             folder = getattr(tab, "current_folder", None) if tab is not None else None
             if folder and not folder.startswith(("computer://", "device://")):
-                self._show_entry(self._folder_entry(folder), force, this_folder=True)
+                self._show_entry(self._folder_entry(folder), force, this_folder=True, quiet=quiet)
             else:
                 self._show_nothing(force)
 
@@ -366,6 +372,7 @@ class InfoPanel(QWidget):
         if not self._begin(("nothing",), force):
             return
         self._entry, self._entries, self._info = None, [], None
+        self._drawn = None
         self.preview.set_image(None)
         self.icon.clear()
         self.name.setText("Nothing selected")
@@ -375,8 +382,12 @@ class InfoPanel(QWidget):
         self._release_font()
         self._set_actions(False, False)
 
-    def _show_entry(self, e: FileEntry, force: bool, this_folder: bool = False) -> None:
+    def _show_entry(self, e: FileEntry, force: bool, this_folder: bool = False, quiet: bool = False) -> None:
         key = self._key_for(e) + (this_folder,)
+        # Already showing this item (files changed around it, e.g. a copy into this folder):
+        # keep the picture and details on screen until the new ones arrive. Blanking them
+        # and drawing them again on every change made the panel flicker during copies.
+        keep = quiet and self._drawn == (e.path, this_folder)
         if not self._begin(key, force):
             return
         from ..services.metadata import general
@@ -394,10 +405,11 @@ class InfoPanel(QWidget):
             self._draw_info(e, cached, this_folder)
             self._show_preview(key, cached)
         else:
-            from ..services.metadata.base import Info
-            basic = Info(kind=e.type_label, sections=[general.basic(e)])
-            self._draw_info(e, basic, this_folder, loading=deep)
-            self.preview.set_image(None)
+            if not keep:
+                from ..services.metadata.base import Info
+                basic = Info(kind=e.type_label, sections=[general.basic(e)])
+                self._draw_info(e, basic, this_folder, loading=deep)
+                self.preview.set_image(None)
             self._pending = (key, e, fs, deep, this_folder)
             self._details_timer.start(0 if force else DETAILS_DELAY_MS)
         if not deep:
@@ -425,7 +437,12 @@ class InfoPanel(QWidget):
             self._cache.popitem(last=False)
         if key != self._key or token.cancelled:
             return
-        self._draw_info(e, info, this_folder)
+        old = self._info
+        unchanged = (old is not None and self._drawn == (e.path, this_folder) and
+                     (old.kind, old.sections, old.note, old.extra) == (info.kind, info.sections, info.note, info.extra))
+        if not unchanged:                        # (redrawing identical details only makes the panel blink)
+            self._draw_info(e, info, this_folder)
+        self._info = info
         self._show_preview(key, info, token)
 
     def _details_failed(self, key, exc: BaseException) -> None:
@@ -460,6 +477,7 @@ class InfoPanel(QWidget):
             return
         from ..services.metadata.base import Info, Section
         self._entry, self._entries = None, entries
+        self._drawn = None
         self.preview.set_image(None)
         self._release_font()
         self.icon.setPixmap(self.ctx.icons.for_entry(entries[0]).pixmap(36, 36))
@@ -503,6 +521,7 @@ class InfoPanel(QWidget):
     # ======================================================================
     def _draw_info(self, e: FileEntry, info, this_folder: bool, loading: bool = False) -> None:
         self._info = info
+        self._drawn = (e.path, this_folder)
         kind = info.kind or e.type_label
         if this_folder:
             kind = f"This folder · {kind}" if kind != "Folder" else "This folder"

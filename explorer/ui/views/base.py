@@ -635,9 +635,8 @@ class ViewBehaviour:
         if message and self.model() is not None and self.model().rowCount() == 0:
             p = QPainter(self.viewport())
             p.setPen(QColor(self.ctx.theme.palette.get("fg_dim", "#888888")))
-            rect = self.viewport().rect().adjusted(20, 48, -20, -20)
-            p.drawText(rect, int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
-                       message)
+            rect = self.viewport().rect().adjusted(20, 20, -20, -20)      # in the middle of the view
+            p.drawText(rect, int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap), message)
             p.end()
 
     # ======================================================================

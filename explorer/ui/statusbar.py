@@ -2,6 +2,10 @@
 StatusBar - item/selection counts on the left, background jobs (progress +
 cancel) in the middle, free space and a zoom slider on the right.
 It only listens to events; nothing calls it directly.
+
+The job area keeps one width while a job runs (its text is shortened to fit), so
+the bar doesn't jump about as file names and sizes change during a copy. A click
+on it opens the Activity tab, which lists every operation running.
 """
 from __future__ import annotations
 
@@ -11,6 +15,21 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSlider, QStatu
 from ..core.events import Topics
 from ..core.formatting import human_size
 from .views.registry import view_class
+
+
+class _JobBox(QWidget):
+    """The job area: clicking it (not its Cancel button) opens the Activity tab."""
+
+    def __init__(self, on_click, parent=None) -> None:
+        super().__init__(parent)
+        self._on_click = on_click
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to see every operation that is running (Activity)")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_click()
+        super().mousePressEvent(event)
 
 
 class StatusBar(QStatusBar):
@@ -24,10 +43,11 @@ class StatusBar(QStatusBar):
         self.message = QLabel("", self, objectName="Dim")
         self.addWidget(self.message, 1)
 
-        self.job_box = QWidget(self)
+        self.job_box = _JobBox(lambda: ctx.commands.open_activity(), self)
         jrow = QHBoxLayout(self.job_box)
         jrow.setContentsMargins(0, 0, 0, 0)
         self.job_label = QLabel("", self.job_box)
+        self.job_label.setFixedWidth(self.job_label.fontMetrics().averageCharWidth() * 46)
         self.job_bar = QProgressBar(self.job_box, minimum=0, maximum=1000, textVisible=False)
         self.job_bar.setFixedWidth(160)
         self.job_cancel = QToolButton(self.job_box, text="Cancel", autoRaise=True)
@@ -57,9 +77,14 @@ class StatusBar(QStatusBar):
             bus.subscribe(Topics.ZOOM_CHANGED, lambda mode, level: self.sync_zoom()),
             bus.subscribe(Topics.VIEW_MODE_CHANGED, lambda mode: self.sync_zoom()),
             bus.subscribe(Topics.FORMAT_CHANGED, lambda **_: self._on_location(self._space_for or "")),
+            bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.apply_font()),
         ]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
         self.sync_zoom()
+
+    def apply_font(self) -> None:
+        """The interface font changed: the job text keeps room for about 46 characters."""
+        self.job_label.setFixedWidth(self.job_label.fontMetrics().averageCharWidth() * 46)
 
     # -- selection / location ------------------------------------------------
     def _on_selection(self, tab=None) -> None:
@@ -85,19 +110,24 @@ class StatusBar(QStatusBar):
         self._message_timer.start()
 
     # -- jobs ------------------------------------------------------------------
-    def _on_job(self, job) -> None:
-        running = [j for j in self.ctx.jobs.jobs.values() if not j.finished]
+    def _on_job(self, job=None) -> None:
+        running = self.ctx.jobs.running()
         if not running:
             self._job = None
             self.job_box.hide()
-            if job.finished:
-                failed = job.error and job.error != "Cancelled by user"
-                self.show_message(f"{job.title}: {job.error}" if job.error else f"{job.title} — done",
-                                  "error" if failed else "info")
+            if job is not None and job.finished:
+                if job.cancelled:
+                    self.show_message(f"{job.title} — cancelled")
+                elif job.error:
+                    self.show_message(f"{job.title}: {job.error}", "error")
+                else:
+                    self.show_message(f"{job.title} — done")
             return
         self._job = j = running[-1]
         extra = f" (+{len(running) - 1} more)" if len(running) > 1 else ""
-        self.job_label.setText(f"{j.title}{extra}: {j.detail}"[:90])
+        text = f"{j.title}{extra}: {j.detail}"
+        label = self.job_label
+        label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, label.width()))
         if j.progress is None:
             self.job_bar.setRange(0, 0)             # "busy" animation
         else:

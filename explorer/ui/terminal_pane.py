@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QStyle, QToolButton, QVBoxLayout, QWidget
 
 from ..core.events import Topics
@@ -30,6 +30,7 @@ class TerminalPane(QWidget):
         self.cwd: Optional[str] = None
         self.shown = False
         self._pending_cd: Optional[str] = None
+        self._start_queued = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -70,17 +71,30 @@ class TerminalPane(QWidget):
         if folder and self._is_local(folder):
             self._pending_cd = folder
         if self.backend is None:
-            self.start(self._pending_cd or self.cwd)
-        elif self._pending_cd and self._pending_cd != self.cwd:
-            self._cd(self._pending_cd)
-        self._pending_cd = None
+            if not self._start_queued:
+                # Start once the pane has its real size: the window lays the dock out after
+                # this returns. A shell started at a guessed size and resized straight away
+                # (Windows' console host especially) drew its prompt and cursor out of place.
+                self._start_queued = True
+                QTimer.singleShot(0, self._start_queued_shell)
+        else:
+            if self._pending_cd and self._pending_cd != self.cwd:
+                self._cd(self._pending_cd)
+            self._pending_cd = None
         self.term.setFocus()
+
+    def _start_queued_shell(self) -> None:
+        self._start_queued = False
+        if self.backend is None and self.shown:
+            cwd, self._pending_cd = self._pending_cd or self.cwd, None
+            self.start(cwd)
 
     def on_hidden(self) -> None:
         self.shown = False
 
     def start(self, cwd: Optional[str]) -> None:
         cwd = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")
+        self.term.sync_size()                   # the shell starts at the pane's real rows x columns
         post = self.ctx.dispatcher.post
         self.backend = create_backend(lambda text: post(self._output, text),
                                       lambda code: post(self._exited, code),

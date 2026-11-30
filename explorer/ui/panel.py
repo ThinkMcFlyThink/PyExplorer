@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import QEvent, QMimeData, QPointF, QRect, Qt
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QDrag, QMouseEvent, QPainter
-from PySide6.QtWidgets import QFrame, QMenu, QTabBar, QToolButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBoxLayout, QWidget
 
 from ..core.events import Topics
 from ..core.platform_info import home
@@ -27,6 +27,32 @@ from .tab_container import TabContainer
 
 MAX_CLOSED = 25
 TAB_MIME = "application/x-pyexplorer-tab"
+
+
+class _MovingTabOverlay(QObject):
+    """Paints a dragged tab's tint and accent line onto Qt's floating picture of it.
+
+    Qt draws that picture once, when the drag starts, with the style only - without
+    the extras TabBar.paintEvent adds - so without this the accent line stayed behind
+    in the tab's empty place while the tab itself moved with the mouse."""
+
+    def __init__(self, bar: "TabBar") -> None:
+        super().__init__(bar)
+        self.bar = bar
+
+    def eventFilter(self, obj, event) -> bool:       # noqa: N802
+        if event.type() != QEvent.Type.Paint:
+            return False
+        bar = self.bar
+        index = bar.panel.tab_widget.indexOf(bar._pressed_page) if bar._pressed_page is not None else -1
+        if index < 0:
+            return False
+        obj.event(event)                              # Qt draws the tab's picture first...
+        overlap = bar.style().pixelMetric(QStyle.PixelMetric.PM_TabBarTabOverlap, None, bar)
+        painter = QPainter(obj)                       # ...then our extras on top
+        bar.paint_extras(painter, index, obj.rect().adjusted(overlap, 0, -overlap, 0))
+        painter.end()
+        return True
 
 
 class TabBar(QTabBar):
@@ -41,6 +67,9 @@ class TabBar(QTabBar):
         self.setUsesScrollButtons(True)
         self.setAcceptDrops(True)
         self._press_pos = None
+        self._pressed_page = None          # the tab (its page) a left press started on: the one dragged
+        self._moving_hooked = None         # Qt's floating copy of a dragged tab, once we paint on it too
+        self._moving_overlay = _MovingTabOverlay(self)
 
     ACTIVE_LINE = 2           # px: the accent line along the top of the current tab
 
@@ -50,36 +79,60 @@ class TabBar(QTabBar):
         * the current tab of the active panel - folder or utility alike - gets an accent
           line along its top. Drawn here rather than by the style sheet: a style sheet rule
           that depends on the panel's "active" property only applied after something
-          happened to re-polish the tab bar, so the line came and went."""
+          happened to re-polish the tab bar, so the line came and went.
+        While a tab is dragged sideways, its place in the bar is empty and Qt draws the tab
+        as a floating picture that follows the mouse: its tint and line go with that picture
+        (_MovingTabOverlay), not into the empty place."""
         super().paintEvent(event)
+        dragged = self.dragged_index()
+        painter = QPainter(self)
+        for i in range(self.count()):
+            if i != dragged:
+                self.paint_extras(painter, i, self.tabRect(i))
+        painter.end()
+
+    def paint_extras(self, painter: QPainter, index: int, rect: QRect) -> None:
+        """Our additions to tab ``index``, drawn in ``rect``: utility tint (and progress
+        shading), and the accent line if it is the current tab of the active panel."""
         panel = self.panel
-        tabs = panel.tab_widget
+        page = panel.tab_widget.widget(index)
         theme = panel.ctx.theme
         accent = QColor(theme.palette.get("accent", "#3d8ee8"))
-        painter = QPainter(self)
-        current = self.currentIndex()
-        for i in range(self.count()):
-            if not getattr(tabs.widget(i), "is_utility", False):
-                continue
-            rect = self.tabRect(i)
+        current = index == self.currentIndex()
+        if getattr(page, "is_utility", False):
             tint = QColor(accent)
-            tint.setAlphaF(0.22 if i == current else 0.13)
+            tint.setAlphaF(0.22 if current else 0.13)
             painter.fillRect(rect.adjusted(0, 0, -1, 0), tint)
-            progress = getattr(tabs.widget(i), "progress", None)       # e.g. the Transfers tab while copying
+            progress = getattr(page, "progress", None)       # e.g. the Transfers tab while copying
             if progress is not None:
                 done = QColor(accent)
                 done.setAlphaF(0.38)
                 painter.fillRect(QRect(rect.left(), rect.top(), int((rect.width() - 1) * progress), rect.height()), done)
         # The "system" theme marks the active side of a split differently (a line along the panel's top).
-        if current >= 0 and theme.name != "system" and panel.property("active"):     # see set_highlight
-            rect = self.tabRect(current)
+        if current and theme.name != "system" and panel.property("active"):     # see set_highlight
             painter.fillRect(QRect(rect.left(), rect.top(), rect.width() - 1, self.ACTIVE_LINE), accent)
-        painter.end()
+
+    # -- dragging a tab sideways ------------------------------------------------------
+    def moving_tab(self):
+        """Qt's floating picture of the tab being dragged, while a drag is on, else None.
+        It is a plain QWidget child of the bar, private to Qt (the only one: the scroll
+        arrows are QToolButtons, the close buttons QAbstractButtons)."""
+        for child in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if type(child) is QWidget and child.isVisible():
+                return child
+        return None
+
+    def dragged_index(self) -> int:
+        """Index of the tab being dragged sideways, or -1."""
+        if self._pressed_page is None or self.moving_tab() is None:
+            return -1
+        return self.panel.tab_widget.indexOf(self._pressed_page)
 
     def mousePressEvent(self, event) -> None:
         self.panel.set_active_panel()
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_pos = event.position().toPoint()
+            self._pressed_page = self.panel.tab_widget.widget(self.tabAt(self._press_pos))
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -113,6 +166,10 @@ class TabBar(QTabBar):
                     self._drag_tab(index)
                 return
         super().mouseMoveEvent(event)
+        moving = self.moving_tab()              # (Qt creates it once a sideways drag really starts)
+        if moving is not None and moving is not self._moving_hooked:
+            moving.installEventFilter(self._moving_overlay)
+            self._moving_hooked = moving
 
     def _drag_tab(self, index: int) -> None:
         mime = QMimeData()

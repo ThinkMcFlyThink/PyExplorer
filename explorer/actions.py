@@ -209,6 +209,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tools.rename", "Bulk rename…", lambda: c.open_rename(), "Ctrl+F2", i("rename", force=True))
     reg.add("tools.transfers", "Transfers…", c.open_transfers, "Ctrl+J", i("transfer", force=True))
     reg.add("tools.history", "History…", c.open_history, "Ctrl+H", i("history", force=True))
+    reg.add("tools.activity", "Activity…", c.open_activity, "Ctrl+Shift+J", i("activity", force=True))
     reg.add("edit.copy_other", "Copy to other panel", lambda: c.transfer_to_other_panel(move=False), "Shift+F5",
             i("copy"), files_only=True)
     reg.add("edit.move_other", "Move to other panel", lambda: c.transfer_to_other_panel(move=True), "Shift+F6",

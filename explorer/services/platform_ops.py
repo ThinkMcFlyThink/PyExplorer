@@ -38,9 +38,54 @@ def _spawn(args, cwd: Optional[str] = None) -> None:
     subprocess.Popen(args, **kwargs)
 
 
+# -- Windows: the Photos app -------------------------------------------------------------
+# Photos only lets you step to the next / previous picture (arrow keys) when Explorer
+# opened the file: started by any other program it sees that one file alone. Opened
+# through its own "ms-photos:viewer" address instead, it browses the whole folder (the
+# way Total Commander does it). Only used when Photos IS the default app for the type.
+_ASSOCSTR_APPID = 21                     # shlwapi ASSOCSTR_APPID: the default app's "app user model ID"
+_PHOTOS_APP_ID = "microsoft.windows.photos_"
+_photos_default: dict = {}               # ".jpg" -> True / False, asked once per extension
+
+
+def default_app_id(ext: str) -> str:
+    """Windows: the app ID of the default app for ``ext`` (".jpg"), or "" (none / a classic program)."""
+    import ctypes
+    from ctypes import wintypes
+    size = wintypes.DWORD(512)
+    buf = ctypes.create_unicode_buffer(size.value)
+    result = ctypes.windll.shlwapi.AssocQueryStringW(0, _ASSOCSTR_APPID, ext, None, buf, ctypes.byref(size))
+    return buf.value if result == 0 else ""
+
+
+def opens_in_windows_photos(path: str) -> bool:
+    ext = os.path.splitext(path)[1].lower()
+    if not ext:
+        return False
+    known = _photos_default.get(ext)
+    if known is None:
+        try:
+            known = default_app_id(ext).lower().startswith(_PHOTOS_APP_ID)
+        except (AttributeError, OSError, ValueError):
+            known = False
+        _photos_default[ext] = known
+    return known
+
+
+def photos_viewer_uri(path: str) -> str:
+    """The address that opens ``path`` in Photos with the rest of its folder to browse."""
+    return "ms-photos:viewer?fileName=" + quote(path, safe="")
+
+
 def open_path(path: str) -> None:
     """Open a file or folder with the operating system's default application."""
     if IS_WINDOWS:
+        if opens_in_windows_photos(path):
+            try:
+                os.startfile(photos_viewer_uri(path))     # noqa: S606 - Photos, with next / previous
+                return
+            except OSError:
+                pass                                       # an old Photos without the address: plain open
         os.startfile(path)                 # noqa: S606 - this is exactly what we want
     elif IS_MAC:
         _spawn(["open", path])

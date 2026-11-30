@@ -91,6 +91,7 @@ class BrowserTab(ViewHost, QWidget):
         self._incoming: List[FileEntry] = []
         self._first_batch = True
         self._soft = False
+        self._quiet = False                    # this re-read is because files changed: don't say "loading"
         self._loading = False
         self._flush_pending = False
         self._flush_cost = 0.0
@@ -234,14 +235,18 @@ class BrowserTab(ViewHost, QWidget):
 
     @property
     def icon(self) -> QIcon:
+        icons = self.ctx.icons
         if self.path.startswith("computer://"):
-            return self.ctx.icons.special("computer")
+            return icons.special("computer")
         if self.ctx.vfs.is_remote(self.path) and self.ctx.vfs.resolve(self.path).parent(self.path) is None:
-            return self.ctx.icons.special("network")
+            return icons.special("network")                 # a server's top level: already says "network"
         root = self.ctx.cloud.root_at(self.path)
         if root is not None:
-            return self.ctx.icons.cloud_app(root)
-        return self.ctx.icons.folder_for(self.path)
+            return icons.cloud_app(root)
+        icon = icons.folder_for(self.path)
+        if self.ctx.commands.is_network_location(self.path):
+            icon = icons.with_network_badge(icon)            # on a server or network share: a small globe
+        return icon
 
     @property
     def current_folder(self) -> Optional[str]:
@@ -257,7 +262,10 @@ class BrowserTab(ViewHost, QWidget):
         return self.view.selected_entries() if self.view else []
 
     def summary(self) -> str:
-        if self._loading and self.listing.total == 0:
+        # Files changed here (a copy into this folder...): the folder is re-read behind the
+        # list already shown. That is not "loading", and saying so made the text flicker.
+        loading = self._loading and not self._quiet
+        if loading and self.listing.total == 0:
             return "Loading…"
         count = self.listing.total if self.listing.needs_filter else len(self.listing.visible)
         text = items_label(count)
@@ -267,7 +275,7 @@ class BrowserTab(ViewHost, QWidget):
         if sel:
             size = sum(e.size for e in sel if not e.is_dir)
             text += f"  ·  {len(sel):,} selected" + (f" ({human_size(size)})" if size else "")
-        if self._loading:
+        if loading:
             text += "  ·  loading…"
         if self.status_note:
             text += "  ·  " + self.status_note
@@ -344,8 +352,9 @@ class BrowserTab(ViewHost, QWidget):
         if index >= 0:
             self.panel.tab_widget.setTabIcon(index, self.icon)
 
-    def refresh(self, soft: bool = True) -> None:
-        self._start_scan(soft=soft)
+    def refresh(self, soft: bool = True, quiet: bool = False) -> None:
+        """Read the folder again. ``quiet``: because files changed in it (not F5)."""
+        self._start_scan(soft=soft, quiet=quiet)
         self.qmodel.reload_children()
 
     def on_folder_changed(self, folder: str) -> None:
@@ -354,7 +363,7 @@ class BrowserTab(ViewHost, QWidget):
             if self._loading:
                 self._refresh_again = True       # re-check once the current load finishes
             else:
-                self.refresh(soft=True)
+                self.refresh(soft=True, quiet=True)
         elif folder in self.qmodel.loaded_folders():
             self.qmodel.reload_children(folder)
 
@@ -369,13 +378,14 @@ class BrowserTab(ViewHost, QWidget):
     # ======================================================================
     # Loading (streaming)
     # ======================================================================
-    def _start_scan(self, soft: bool = False, new_folder: bool = False) -> None:
+    def _start_scan(self, soft: bool = False, new_folder: bool = False, quiet: bool = False) -> None:
         if self._scan_token:
             self._scan_token.cancel()
         self._update_nav_buttons()
         self._scan_id += 1
         scan_id = self._scan_id
         self._soft = soft
+        self._quiet = soft and quiet
         self._first_batch = True
         self._incoming = []
         self._loading = True
@@ -449,7 +459,7 @@ class BrowserTab(ViewHost, QWidget):
         self._publish_selection()
         if self._refresh_again:
             self._refresh_again = False
-            self.refresh(soft=True)
+            self.refresh(soft=True, quiet=True)
 
     def _on_scan_error(self, exc: BaseException) -> None:
         self._loading = False
