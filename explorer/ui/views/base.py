@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLineEdit, QStyle, QStyledItemDelegate,
                                QStyleOptionViewItem, QToolTip)
 
+from ...core import gestures
 from ...core.fileinfo import FileEntry
 from .. import eject_button
 from ..models.file_model import INTERNAL_MIME, paths_from_mime
@@ -482,8 +483,13 @@ class ViewBehaviour:
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if self._eject_at(event.position().toPoint()):
+        pos = event.position().toPoint()
+        if self._eject_at(pos):
             event.accept()                       # a quick second click on the button: not "open"
+            return
+        if event.button() == Qt.MouseButton.LeftButton and not self.indexAt(pos).isValid() \
+                and gestures.run(self.ctx, gestures.EMPTY_DOUBLE_CLICK, host=self.host):
+            event.accept()                       # e.g. "double-click empty space to go up" (Settings -> Gestures)
             return
         super().mouseDoubleClickEvent(event)
 

@@ -18,6 +18,7 @@ from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QDrag, QMouseEvent, QPainter
 from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBoxLayout, QWidget
 
+from ..core import gestures
 from ..core.events import Topics
 from ..core.platform_info import home
 from .models.file_model import INTERNAL_MIME
@@ -145,9 +146,13 @@ class TabBar(QTabBar):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
-        if self.tabAt(event.position().toPoint()) < 0:
+        index = self.tabAt(event.position().toPoint())
+        if index < 0:
             self.panel.open_tab(None, activate=True)
             return
+        if event.button() == Qt.MouseButton.LeftButton and \
+                gestures.run(self.panel.ctx, gestures.TAB_DOUBLE_CLICK, panel=self.panel, index=index):
+            return                               # e.g. "double-click a tab to close it" (Settings -> Gestures)
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event) -> None:

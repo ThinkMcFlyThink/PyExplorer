@@ -614,14 +614,16 @@ class Commands:
         from .services.desktop_apps import DesktopApp
         self.open_file(path, DesktopApp("custom", cmd, cmd + " %U"))   # treat it like an app that takes URLs
 
-    def open_external_terminal(self, path: Optional[str] = None) -> None:
+    def open_external_terminal(self, path: Optional[str] = None, program: str = "") -> None:
+        """A terminal window in ``path`` (default: the current folder). ``program`` (Windows):
+        "cmd", "powershell", "pwsh" or "wt" instead of the usual terminal."""
         tab = self.active_tab()
         path = path or (tab.current_folder if tab else None) or home()
         if not self.ctx.vfs.resolve(path).is_local:
             self.status("The terminal can only open local folders", "error")
             return
         try:
-            platform_ops.open_external_terminal(path, self.ctx.settings.get("terminal.external", ""))
+            platform_ops.open_external_terminal(path, self.ctx.settings.get("terminal.external", ""), program)
         except OSError as exc:
             self.status(str(exc), "error")
 

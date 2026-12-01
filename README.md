@@ -66,6 +66,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Session** | Tabs (including Search, Rename and History tabs with their settings), panels, split, per-tab history, scroll position, selection, expanded tree folders, window/dock layout and terminal state are all restored on the next start, and autosaved every 20 s. |
 | **Toolbar** | Buttons for what you do most: *New ▾*, cut/copy/paste, rename, trash, *Sort ▾*, the view modes as one switch, hidden files, sidebar/split/terminal, the utility tabs and a search box. **Customizable**: right-click it, or *Settings → Toolbar* to add, remove and reorder buttons. See [The toolbar](#the-toolbar). |
 | **Settings (Ctrl+,)** | A **Settings tab** with every option, applied as you change it, a search box that finds any setting, ↺ to put one back, editable **keyboard shortcuts** (F1), export / import / reset. See [Settings](#settings-ctrl). |
+| **Gestures** | Optional extra shortcuts, each off until you switch it on in *Settings → Gestures*: double-click empty space to go up a folder, type `cmd` in the address bar to open a terminal there, double-click a tab to close it. See [Gestures](#gestures). |
 | **Other** | Back/forward/up (also mouse back/forward buttons), show hidden (Ctrl+Shift+H or Alt+.), sort by name/size/type/date with folders first, auto-refresh when folders change on disk, **50 colour themes** (see [Themes](#themes)), a "Computer" view of drives + connections, and the current folder's name in the window title. |
 
 ### Name search syntax
@@ -298,6 +299,12 @@ so they stay sharp at any size and screen scaling (125 %, 150 %, 200 %…). Chec
 show a check mark in menus, so you always see whether they are on. *Settings → Appearance →
 Toolbar and menu icons* can switch to your desktop's icon theme instead.
 
+Icons that come from your desktop (drives, the Computer view, file types, and the toolbar
+with your desktop's icon theme) follow the desktop's light or dark mode, not PyExplorer's
+theme. A one-colour ("symbolic") icon that would be hard to see, such as KDE's dark grey
+icons or Windows 11's black glyphs on a dark theme, is drawn in the theme's text colour
+instead. Colourful icons are left exactly as they are.
+
 ## The toolbar
 
     [+ New v] | cut copy paste rename trash | [Sort v] [icons|list|details|tree] hidden |
@@ -317,8 +324,8 @@ or *Move up/down*), add separators or a flexible space, or *Reset*. Changes show
 ## Settings (Ctrl+,)
 
 *Tools → Settings…* (Ctrl+,, or ⚙ on the toolbar) opens the **Settings tab**: every option
-PyExplorer has, on twelve pages: Appearance, Toolbar, Views, Behaviour, Sidebar, Terminal,
-Network, Search, Transfers, History, Keyboard and Advanced.
+PyExplorer has, on thirteen pages: Appearance, Toolbar, Views, Behaviour, Gestures, Sidebar,
+Terminal, Network, Search, Transfers, History, Keyboard and Advanced.
 
 - **Changes apply straight away.** There is no OK button: switch a theme, a font, the view
   mode, the date format… and you see it.
@@ -343,6 +350,20 @@ Each theme is a dozen key colours in `ui/themes.py`. The rest (borders, hover, r
 inputs, scroll bars, terminal colours) is derived by the same rules for every theme. Those
 rules also check WCAG contrast: text must be readable and lines and selections visible. A
 colour that falls short is nudged just enough to pass, so every theme keeps its character.
+
+## Gestures
+
+*Settings → Gestures* has optional mouse and typing shortcuts, as found in other file managers.
+**Each one is off** until you switch it on:
+
+| Gesture | What it does |
+|---|---|
+| Double-click empty space | Goes up to the folder above, as in Directory Opus and XYplorer. Double-clicking a file or folder still opens it. |
+| Type `cmd` in the address bar | Click the address bar (or Ctrl+L), type `cmd` or `terminal`, press Enter: a terminal window opens in the current folder, as in Windows Explorer. On Windows, `cmd` opens the Command Prompt, and `powershell`, `pwsh` or `wt` open those. Other terminals come from *Settings → Terminal → External terminal command*. |
+| Double-click a tab | Closes it, as in Total Commander. Middle-click closes a tab whether this is on or not. |
+
+Each gesture is one small function in `core/gestures.py`. See
+[Extending it](#extending-it-recipes).
 
 ## The Info panel (Alt+P)
 
@@ -531,6 +552,7 @@ explorer/
     tasks.py               thread/process pools, cancel tokens, UI-thread dispatcher, jobs
     settings.py            all settings + defaults          storage.py   atomic JSON files
     settings_schema.py     the Settings tab as data: pages -> groups -> settings (kind, help, apply)
+    gestures.py            optional gestures (Settings -> Gestures): one decorated function each
     fileinfo.py            FileEntry (one file/folder)      query.py     search/filter language
     search_spec.py         what a search asks for (locations, name, contents, filters)
     rename_rules.py        the Rename tab's rules + conflict checks (pure functions)
@@ -619,6 +641,7 @@ Qt view draws only the visible rows.
 | A new location type (WebDAV, S3, zip…) | Implement `vfs/base.FileSystem` and call `ctx.vfs.register_scheme("webdav", YourClass)`. Copy/paste, search and the views work with it automatically. |
 | A new command + shortcut | Add a method to `commands.py`, then one `reg.add(...)` line in `actions.register_all` (with a line icon). Add the id to `ui/menubar.py` to show it in a menu. It can be put on the toolbar and given other keys in Settings automatically. |
 | A new setting | Add it to `DEFAULTS` in `core/settings.py`, plus one `Setting(...)` line in `core/settings_schema.py` to show it in the Settings tab (pick its `kind`; name an `apply` command if it must take effect at once). `tests/test_settings.py` checks that every setting is listed. |
+| A new gesture | One function decorated with `@gesture(id, trigger, group, label, help)` in `core/gestures.py`. It gets the trigger's details and returns True when it handled the event. Its switch on the Settings page and its default (off) come from that list. The triggers are a double-click on empty space in a view, Enter in the address bar, and a double-click on a tab. A new trigger is one `gestures.run(ctx, TRIGGER, ...)` call where the interface sees the event. `tests/test_gestures.py` tests each gesture switched off and on. |
 | A new icon | One small function decorated with `@shape("name")` in `ui/symbols.py`, drawn on a 16 × 16 grid; then `ctx.icons.symbol("name")` anywhere. |
 | A new toolbar widget | A factory in `WIDGETS` in `ui/toolbar.py` (like the search box); it appears in *Settings → Toolbar*. |
 | A new Settings page | A `Page(...)` in `core/settings_schema.py`; for more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). |
@@ -639,8 +662,9 @@ python tests/test_smb.py           # SMB against a real server (see the top of t
 python tests/test_open_remote.py   # streaming, mounting, Open With; plays a video in mpv if installed
 python tests/test_saved_logins.py  # remembered logins (keyring + fallback file, migration, SMB)
 python tests/test_devices.py       # live drives/mounts/cloud; does real rclone + disk-image mounts
-python tests/test_themes.py        # contrast rules for every theme, no Qt warnings; font choices apply everywhere
+python tests/test_themes.py        # contrast rules for every theme, no Qt warnings, readable desktop icons, tab dragging; fonts
 python tests/test_settings.py      # Settings tab (every setting listed, search, apply, ↺), toolbar, icons, formats
+python tests/test_gestures.py      # each gesture off (nothing happens) and on, in every view mode
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed
 python tests/test_rename.py        # every rename rule, conflict checks, swaps/chains/undo on disk
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)

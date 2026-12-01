@@ -136,8 +136,25 @@ def _linux_terminals(directory: str) -> List[List[str]]:
     ]
 
 
-def open_external_terminal(directory: str, preferred: str = "") -> None:
-    """Open the system's terminal window in ``directory``."""
+# Windows programs that "open_external_terminal(program=...)" can start, as Explorer does when
+# you type their name in its address bar: (command, opens its own console window).
+_WINDOWS_SHELLS = {"cmd": (["cmd.exe", "/K"], True), "powershell": (["powershell.exe", "-NoExit"], True),
+                   "pwsh": (["pwsh.exe", "-NoExit"], True), "wt": (["wt", "-d", "{dir}"], False)}
+
+
+def open_external_terminal(directory: str, preferred: str = "", program: str = "") -> None:
+    """Open the system's terminal window in ``directory``.
+    ``program`` (Windows): start that shell instead - "cmd", "powershell", "pwsh" or "wt"."""
+    if program and IS_WINDOWS:
+        argv, console = _WINDOWS_SHELLS[program]
+        if not shutil.which(argv[0]):
+            raise OSError(f"Program not found: {argv[0]}")
+        argv = [a.replace("{dir}", directory) for a in argv]
+        if console:
+            subprocess.Popen(argv, cwd=directory, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10))
+        else:
+            _spawn(argv, cwd=directory)
+        return
     if preferred:
         _spawn(shlex.split(preferred, posix=not IS_WINDOWS), cwd=directory)
         return

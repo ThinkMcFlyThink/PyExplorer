@@ -19,6 +19,7 @@ from PySide6.QtGui import QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QCompleter, QFileSystemModel, QLineEdit, QMenu, QSizePolicy, QStackedWidget,
                                QWidget)
 
+from ..core import gestures
 from ..core.events import Topics
 from .models.file_model import INTERNAL_MIME, paths_from_mime
 
@@ -288,5 +289,7 @@ class BreadcrumbBar(QStackedWidget):
     def _commit(self) -> None:
         text = self.edit.text().strip()
         self.stop_edit()
+        if text and gestures.run(self.ctx, gestures.ADDRESS_ENTER, text=text, folder=self.path):
+            return                               # e.g. "cmd" opened a terminal here (Settings -> Gestures)
         if text:
             self.on_navigate(text, False)

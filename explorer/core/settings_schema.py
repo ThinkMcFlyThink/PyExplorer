@@ -24,6 +24,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterator, List, Optional, Tuple
 
+from . import gestures
+
 KINDS = ("bool", "int", "choice", "text", "font", "monofont", "theme", "paths", "columns", "action")
 
 
@@ -74,6 +76,16 @@ def _platform() -> str:
 
 S = Setting
 G = Group
+
+
+def _gesture_groups() -> Tuple[Group, ...]:
+    """The Gestures page: one switch per gesture in core/gestures.py, under its heading."""
+    groups: dict = {}
+    for g in gestures.catalogue():
+        groups.setdefault(g.group, []).append(S(g.key, g.label, g.help, keywords=g.keywords,
+                                                platforms=g.platforms))
+    return tuple(G(title, tuple(items)) for title, items in groups.items())
+
 
 PAGES: List[Page] = [
     Page("appearance", "Appearance", "appearance", "Colours, fonts and icons.", groups=(
@@ -172,6 +184,8 @@ PAGES: List[Page] = [
               "lighter on network shares.", kind="int", minimum=250, maximum=10000, step=250, suffix=" ms"),
         )),
     )),
+    Page("gestures", "Gestures", "gesture", "Extra mouse and typing shortcuts. Each one is off until you "
+         "switch it on.", groups=_gesture_groups(), keywords="mouse click shortcut"),
     Page("sidebar", "Sidebar", "sidebar", "Your places, drives, network and cloud storage. Right-click the "
          "sidebar to add, rename and arrange them.", groups=(
             G("Sidebar", (

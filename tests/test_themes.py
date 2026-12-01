@@ -115,6 +115,95 @@ check(ctx.settings.get("appearance.theme") == "dracula", "the chosen theme is sa
 icon = ctx.icons.symbol("back", "go-previous")
 check(not icon.pixmap(16, 16).isNull(), "the nav bar's line icons draw in a colour theme")
 
+print("desktop icons stay visible on the theme's colours")
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QIcon, QImage, QMouseEvent, QPainter, QPixmap  # noqa: E402
+from explorer.ui.icons import single_colour  # noqa: E402
+
+
+def icon_of(*colours, size=32):
+    """An icon with a stripe per colour on a transparent background (corners stay clear)."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    width = (size - 8) // len(colours)
+    for i, colour in enumerate(colours):
+        p.fillRect(4 + i * width, 4, width, size - 8, QColor(colour))
+    p.end()
+    return QIcon(pm)
+
+
+def colour_at(icon, x=16, y=16, mode=QIcon.Mode.Normal):
+    return icon.pixmap(32, 32, mode).toImage().pixelColor(x, y)
+
+
+BREEZE_GREY = "#232629"                          # KDE Breeze's (light desktop) icon colour
+check(single_colour(icon_of(BREEZE_GREY).pixmap(32, 32).toImage()) == BREEZE_GREY, "a one-colour icon is recognised")
+check(single_colour(icon_of("#d03030", "#3060d0").pixmap(32, 32).toImage()) is None, "a colourful one is not")
+blank = QImage(16, 16, QImage.Format.Format_ARGB32)
+blank.fill(Qt.GlobalColor.transparent)
+check(single_colour(blank) is None, "an empty one is not")
+ctx.theme.apply("andromeda")
+pal = ctx.theme.palette
+dark_icon = ctx.icons.readable(icon_of(BREEZE_GREY))
+check(colour_at(dark_icon).name() == pal["fg"], "Andromeda: a dark one-colour desktop icon is drawn in the text colour")
+check(colour_at(dark_icon, 1, 1).alpha() == 0, "...keeping its shape")
+check(colour_at(dark_icon, mode=QIcon.Mode.Selected).name() == pal["select_fg"], "...and on a selected row, "
+      "in the selection's text colour")
+colourful = ctx.icons.readable(icon_of("#202020", "#f0c040"))
+check(colour_at(colourful, 8, 16).name() == "#202020", "a colourful desktop icon is left as it is")
+light_icon = ctx.icons.readable(icon_of("#eff0f1"))
+check(colour_at(light_icon).name() == "#eff0f1", "a one-colour icon that already stands out is left as it is")
+ctx.theme.apply("github_light")
+check(colour_at(dark_icon).name() == BREEZE_GREY, "in a light theme the dark icon is left as it is")
+# The real path: drive icons come from the desktop's icon theme, whatever the icon setting.
+theme_dir = tempfile.mkdtemp(prefix="pyx-icons-")
+os.makedirs(os.path.join(theme_dir, "pyxdark", "32x32", "devices"))
+with open(os.path.join(theme_dir, "pyxdark", "index.theme"), "w") as fh:
+    fh.write("[Icon Theme]\nName=pyxdark\nDirectories=32x32/devices\n\n[32x32/devices]\nSize=32\nType=Fixed\n")
+icon_of(BREEZE_GREY).pixmap(32, 32).save(os.path.join(theme_dir, "pyxdark", "32x32", "devices", "drive-harddisk.png"))
+old_paths, old_theme = QIcon.themeSearchPaths(), QIcon.themeName()
+QIcon.setThemeSearchPaths([theme_dir] + old_paths)
+QIcon.setThemeName("pyxdark")
+ctx.theme.apply("andromeda")
+ctx.icons.clear()
+check(colour_at(ctx.icons.special("drive")).name() == ctx.theme.palette["fg"],
+      "a dark desktop drive icon is readable in Andromeda (sidebar, Computer view)")
+QIcon.setThemeName(old_theme)
+QIcon.setThemeSearchPaths(old_paths)
+ctx.icons.clear()
+
+print("dragging a tab past others")
+panel = ctx.main.panel_area.panels[0]
+bar = panel.tab_bar
+for folder in ("/", os.path.expanduser("~"), tempfile.gettempdir()):
+    panel.open_tab(folder, activate=False)
+spin(0.3)
+
+
+def send(kind, pos, buttons):
+    QApplication.sendEvent(bar, QMouseEvent(kind, QPointF(pos), QPointF(bar.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
+                                            buttons, Qt.KeyboardModifier.NoModifier))
+
+
+apart = []
+first = bar.tabRect(0)
+x, y = first.center().x(), first.center().y()
+send(QEvent.Type.MouseButtonPress, QPoint(x, y), Qt.MouseButton.LeftButton)
+for _step in range(60):                          # drag the first tab right, past all the others
+    x += 6
+    send(QEvent.Type.MouseMove, QPoint(x, y), Qt.MouseButton.LeftButton)
+    spin(0.02)
+    dragged = bar.dragged_index()
+    for i in range(bar.count()):
+        button = bar.tabButton(i, bar.ButtonPosition.RightSide) or bar.tabButton(i, bar.ButtonPosition.LeftSide)
+        if i != dragged and button is not None and not bar.tabRect(i).contains(button.geometry()):
+            apart.append((bar.tabText(i), bar.tabRect(i), button.geometry()))
+send(QEvent.Type.MouseButtonRelease, QPoint(x, y), Qt.MouseButton.NoButton)
+spin(0.2)
+check(not apart, "a tab that is passed keeps its close button with its name" + ("" if not apart else f": {apart[:2]}"))
+ctx.theme.apply("dracula")
+
 print("theme menu and the Settings tab")
 from explorer.ui.menubar import _theme_items  # noqa: E402
 

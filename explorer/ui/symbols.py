@@ -636,6 +636,17 @@ def _pointer(c: Canvas) -> None:
     c.poly((4, 2), (4, 13), (6.75, 10.4), (8.75, 14.1), (10.6, 13.2), (8.6, 9.5), (12.5, 9.5))
 
 
+@shape("gesture", "gestures")
+def _gesture(c: Canvas) -> None:
+    # the pointer, clicking: short rays around its tip
+    c.poly((6, 6), (6, 13.7), (7.95, 11.85), (9.35, 14.45), (10.65, 13.8), (9.25, 11.25), (12, 11.25))
+    c.line((6, 3.5), (6, 1.75))
+    c.line((4.25, 4.25), (3, 3))
+    c.line((3.5, 6), (1.75, 6))
+    c.line((7.75, 4.25), (9, 3))
+    c.line((4.25, 7.75), (3, 9))
+
+
 @shape("warning")
 def _warning(c: Canvas) -> None:
     c.poly((8, 2.25), (14.5, 13.5), (1.5, 13.5))

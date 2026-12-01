@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Optional
 
+from . import gestures
 from .events import EventBus, Topics
 from .storage import JsonStore
 
@@ -119,6 +120,8 @@ DEFAULTS: Dict[str, Any] = {
         # within a size budget (see core/file_history.py); False = forget it all on close.
         "keep": True,
     },
+    # Optional mouse and typing shortcuts (core/gestures.py), one switch each - all off.
+    "gestures": gestures.defaults(),
     "window": {
         # Qt's own saved window geometry and dock/toolbar layout (base64 text).
         "geometry": "",

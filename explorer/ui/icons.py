@@ -19,8 +19,8 @@ import os
 from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import QFileInfo, QMimeDatabase, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import (QColor, QFont, QIcon, QIconEngine, QLinearGradient, QPainter, QPainterPath,
-                           QPen, QPixmap)
+from PySide6.QtGui import (QColor, QFont, QIcon, QIconEngine, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QStyle
 
 from ..core import cloud
@@ -28,6 +28,7 @@ from ..core.fileinfo import FileEntry
 from ..core.platform_info import IS_LINUX
 from . import symbols
 from .theme import shade
+from .themes import contrast
 
 CATEGORY_COLORS = {
     "image": "#4caf50", "video": "#ab47bc", "audio": "#ff9800", "archive": "#a1785c",
@@ -256,6 +257,118 @@ class SymbolIconEngine(QIconEngine):
         _blit_cached(self, painter, rect, mode, state)
 
 
+def single_colour(image: QImage) -> Optional[str]:
+    """The colour of a one-colour ("symbolic") icon, as "#rrggbb", or None if the
+    picture has several colours (a normal, colourful icon) or is empty.
+
+    Looks at the solid pixels only (edges of a one-colour icon are the same
+    colour, just more transparent), sampling about 1,600 of them at any size."""
+    img = image.convertToFormat(QImage.Format.Format_RGBA8888)      # bytes R, G, B, A on every platform
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0:
+        return None
+    data = img.constBits()
+    data = data.tobytes() if hasattr(data, "tobytes") else bytes(data)
+    stride = img.bytesPerLine()
+    step = max(1, int((w * h / 1600) ** 0.5))
+    rs, gs, bs = [], [], []
+    for y in range(0, h, step):
+        row = y * stride
+        for x in range(0, w, step):
+            i = row + 4 * x
+            if data[i + 3] >= 128:
+                rs.append(data[i])
+                gs.append(data[i + 1])
+                bs.append(data[i + 2])
+    n = len(rs)
+    if n < 4:
+        return None
+    means = [sum(c) / n for c in (rs, gs, bs)]
+    # One colour: (nearly) every solid pixel is within a small distance of the average.
+    far = sum(1 for r, g, b in zip(rs, gs, bs)
+              if abs(r - means[0]) + abs(g - means[1]) + abs(b - means[2]) > 60)
+    if far > n * 0.08:
+        return None
+    return "#{:02x}{:02x}{:02x}".format(*(round(v) for v in means))
+
+
+class ReadableIconEngine(QIconEngine):
+    """A desktop icon (icon theme, Windows, macOS), kept visible on the theme's colours.
+
+    The desktop's icons follow the DESKTOP's light or dark mode, not PyExplorer's
+    theme. One-colour ("symbolic") icons - KDE's Breeze, GNOME's symbolic set, the
+    Segoe Fluent glyphs Qt uses on Windows 11 - are drawn in a colour meant for the
+    desktop's background: dark grey on a light desktop, which is black on black in
+    a dark theme. On Windows, Qt draws its glyphs (drive, computer, trash...) in
+    the palette's text colour but caches them by size only, so after switching
+    from a light theme to a dark one they stay black. Such an icon is redrawn in
+    the theme's text colour when it would be hard to see (as KDE itself does with
+    its symbolic icons). Colourful icons and one-colour icons that already stand
+    out are shown exactly as they are.
+    """
+
+    MIN_CONTRAST = 2.5          # WCAG asks 3:1 for icons; a little below so only real problems change
+
+    def __init__(self, ctx, base: QIcon) -> None:
+        super().__init__()
+        self.ctx = ctx
+        self.base = base
+        self._cache: Dict[tuple, QPixmap] = {}
+        self._verdict: Dict[tuple, Optional[str]] = {}    # (w, h) -> the icon's single colour, or None
+
+    def clone(self):
+        return ReadableIconEngine(self.ctx, self.base)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return self.base.actualSize(size, mode, state)
+
+    def availableSizes(self, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
+        return self.base.availableSizes(mode, state)
+
+    def _recolour_to(self, size: QSize, mode) -> Optional[QColor]:
+        """The colour to draw the icon in, or None to leave it as it is."""
+        key = (size.width(), size.height())
+        if key not in self._verdict:
+            normal = self.base.pixmap(size, QIcon.Mode.Normal, QIcon.State.Off)
+            self._verdict[key] = single_colour(normal.toImage()) if not normal.isNull() else None
+        colour = self._verdict[key]
+        if colour is None:
+            return None
+        pal = self.ctx.theme.palette
+        if mode == QIcon.Mode.Selected:
+            backgrounds, ink = (pal.get("select", "#3d8ee8"),), pal.get("select_fg", "#ffffff")
+        else:
+            backgrounds = (pal.get("bg", "#ffffff"), pal.get("surface", "#ffffff"))
+            ink = pal.get("fg", "#000000")
+        if min(contrast(colour, b) for b in backgrounds) >= self.MIN_CONTRAST:
+            return None
+        if mode == QIcon.Mode.Disabled:
+            dim = QColor(pal.get("fg_dim", "#888888"))
+            dim.setAlphaF(0.45)
+            return dim
+        return QColor(ink)
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        ink = self._recolour_to(size, mode)
+        if ink is None:
+            return self.base.pixmap(size, mode, state)
+        key = (size.width(), size.height(), _mode_key(mode), _mode_key(state), ink.rgba())
+        pm = self._cache.get(key)
+        if pm is None:
+            if len(self._cache) > 32:
+                self._cache.clear()
+            pm = QPixmap(self.base.pixmap(size, QIcon.Mode.Normal, state))
+            p = QPainter(pm)
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)   # keep the shape
+            p.fillRect(pm.rect(), ink)
+            p.end()
+            self._cache[key] = pm
+        return pm
+
+    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, painter, rect, mode, state)
+
+
 class CloudBadgeEngine(_PaintedEngine):
     """A plain cloud shape: the badge used when the sync app's own icon is not available."""
 
@@ -414,6 +527,10 @@ class IconProvider:
         self._special.clear()
         self._badged.clear()
 
+    def readable(self, icon: QIcon) -> QIcon:
+        """A desktop icon, kept visible on the theme's colours (see ReadableIconEngine)."""
+        return icon if icon.isNull() else QIcon(ReadableIconEngine(self.ctx, icon))
+
     def with_network_badge(self, base: QIcon) -> QIcon:
         """``base`` with a small globe in its corner: a place on another computer (tabs)."""
         pal = self.ctx.theme.palette
@@ -466,7 +583,7 @@ class IconProvider:
             icon = QIcon.fromTheme(theme_name)
             if icon.isNull():
                 icon = self._os.icon(fallback)
-            self._special[kind] = icon
+            icon = self._special[kind] = self.readable(icon)
         return icon
 
     def for_kind(self, kind: str, path: str = "") -> QIcon:
@@ -494,7 +611,7 @@ class IconProvider:
                 if not icon.isNull():
                     break
                 if QIcon.hasThemeIcon(name):
-                    icon = QIcon.fromTheme(name)
+                    icon = self.readable(QIcon.fromTheme(name))
             if icon.isNull():
                 icon = QIcon(CloudBadgeEngine())
             self._apps[key] = icon
@@ -553,8 +670,7 @@ class IconProvider:
                     icon = QIcon.fromTheme(mime.genericIconName())
             elif local:
                 icon = self._os.icon(QFileInfo(entry.path))   # first file of this type
-            if icon.isNull():
-                icon = self._painted_file(entry)
+            icon = self._painted_file(entry) if icon.isNull() else self.readable(icon)
             self._files[key] = icon
         return icon
 
@@ -595,5 +711,5 @@ class IconProvider:
             icon = QIcon.fromTheme(theme_name)
             if icon.isNull() and fallback is not None:
                 icon = QApplication.style().standardIcon(fallback)
-            self._special[key] = icon
+            icon = self._special[key] = self.readable(icon)
         return icon

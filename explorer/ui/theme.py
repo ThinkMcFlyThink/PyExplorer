@@ -365,7 +365,10 @@ class ThemeManager:
 
         /* ---- tabs: VS Code style -------------------------------------------- */
         QWidget#TabStrip {{ background: {p['surface']}; border-bottom: {line}; }}
-        QTabBar {{ qproperty-drawBase: 0; background: transparent; }}
+        /* No sliding while a tab is dragged past others: with these ::tab rules, Qt draws a passed
+           tab's name and icon at its new place at once while its close button slides there, so
+           they came apart. The passed tab now steps over in one piece. */
+        QTabBar {{ qproperty-drawBase: 0; background: transparent; widget-animation-duration: 0; }}
         QTabBar::tab {{ background: {p['surface']}; color: {p['fg_dim']}; padding: 6px 8px 6px 10px;
                         border: none; border-right: {line}; border-bottom: {line};
                         border-top: 2px solid transparent; }}
