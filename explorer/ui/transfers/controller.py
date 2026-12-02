@@ -182,7 +182,7 @@ class TransferUI:
         if self.window is not None:
             self.window.set_progress_title(progress)
         if self.tab is not None:
-            self.tab.panel.tab_updated(self.tab)
+            self.tab.panel.refresh_tab_label(self.tab)      # not tab_updated(): see there
             self.tab.panel.tab_bar.update()
         if progress is None and self.timer.isActive():
             self.timer.stop()

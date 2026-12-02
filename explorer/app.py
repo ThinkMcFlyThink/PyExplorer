@@ -211,12 +211,16 @@ def build_context(app) -> AppContext:
     ctx.icons = IconProvider(ctx)
     ctx.thumbnails = ThumbnailProvider(ctx.runner)
     ctx.commands = Commands(ctx)
+    from .ui.archive_ops import ArchiveOps
+    ctx.archive_ops = ArchiveOps(ctx)
     main = MainWindow(ctx)                     # sets ctx.main
     ctx.actions = ActionRegistry(main, ctx.settings, ctx.commands.focus_in_files)
     register_all(ctx.actions, ctx)
     main.build_chrome()
     from .ui.transfers.controller import TransferUI
     ctx.transfer_ui = TransferUI(ctx)
+    from .ui.compress.controller import CompressUI
+    ctx.compress_ui = CompressUI(ctx)
     main.confirm_close = ctx.transfer_ui.confirm_quit
 
     # -- reactions that span several parts -------------------------------------------

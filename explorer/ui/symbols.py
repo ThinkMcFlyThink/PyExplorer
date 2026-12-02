@@ -636,6 +636,71 @@ def _pointer(c: Canvas) -> None:
     c.poly((4, 2), (4, 13), (6.75, 10.4), (8.75, 14.1), (10.6, 13.2), (8.6, 9.5), (12.5, 9.5))
 
 
+@shape("split-down")
+def _split_down(c: Canvas) -> None:
+    c.rect(2, 2.5, 12, 11, 1.5)
+    c.line((2, 8), (14, 8))
+
+
+def _panes(c: Canvas, *lines) -> None:
+    """A window divided into panels: the outline, then each dividing line."""
+    c.rect(1.75, 2.5, 12.5, 11, 1.5)
+    for line in lines:
+        c.line(*line)
+
+
+@shape("layout-single")
+def _layout_single(c: Canvas) -> None:
+    _panes(c)
+
+
+@shape("layout-columns2")
+def _layout_columns2(c: Canvas) -> None:
+    _panes(c, ((8, 2.5), (8, 13.5)))
+
+
+@shape("layout-rows2")
+def _layout_rows2(c: Canvas) -> None:
+    _panes(c, ((1.75, 8), (14.25, 8)))
+
+
+@shape("layout-columns3")
+def _layout_columns3(c: Canvas) -> None:
+    _panes(c, ((6, 2.5), (6, 13.5)), ((10, 2.5), (10, 13.5)))
+
+
+@shape("layout-grid4")
+def _layout_grid4(c: Canvas) -> None:
+    _panes(c, ((8, 2.5), (8, 13.5)), ((1.75, 8), (14.25, 8)))
+
+
+@shape("layout-main_side2")
+def _layout_main_side2(c: Canvas) -> None:
+    _panes(c, ((8, 2.5), (8, 13.5)), ((8, 8), (14.25, 8)))
+
+
+@shape("view-columns")
+def _view_columns(c: Canvas) -> None:
+    c.rect(1.75, 2.75, 12.5, 10.5, 1.5)
+    c.line((5.75, 2.75), (5.75, 13.25))
+    c.line((9.75, 2.75), (9.75, 13.25))
+    c.line((7, 6.5), (8.5, 8), (7, 9.5))         # "go into": the way through the columns
+
+
+@shape("archive", "compress")
+def _archive(c: Canvas) -> None:
+    c.rect(1.75, 2.5, 12.5, 3.25, 1)            # the lid
+    c.rect(2.75, 5.75, 10.5, 7.75, 1)           # the box
+    c.line((6.5, 8.75), (9.5, 8.75))            # its handle
+
+
+@shape("extract", "unarchive")
+def _extract(c: Canvas) -> None:
+    c.line((2.75, 8.5), (2.75, 12.5), (3.75, 13.5), (12.25, 13.5), (13.25, 12.5), (13.25, 8.5))   # an open box
+    c.line((8, 11), (8, 2.25))                  # and what comes out of it
+    c.line((5, 5.25), (8, 2.25), (11, 5.25))
+
+
 @shape("gesture", "gestures")
 def _gesture(c: Canvas) -> None:
     # the pointer, clicking: short rays around its tip

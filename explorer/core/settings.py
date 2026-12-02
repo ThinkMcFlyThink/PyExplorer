@@ -120,6 +120,15 @@ DEFAULTS: Dict[str, Any] = {
         # within a size budget (see core/file_history.py); False = forget it all on close.
         "keep": True,
     },
+    "archives": {
+        # Zip, 7z, tar... (services/archives.py, vfs/archive.py, ui/compress/).
+        "double_click": "browse",  # browse (open like a folder) | app (open in its app)
+        "conflicts": "ask",        # extracting over existing files: ask | replace | skip | rename
+        "format": "zip",           # for "Compress to ..." and the Compress panel: zip | 7z | tar.gz | tar.xz ...
+        "level": 5,                # 0 store, 1 fastest ... 9 ultra
+        "compress_in": "window",   # the Compress panel: window | tab
+        "window_geometry": "",
+    },
     # Optional mouse and typing shortcuts (core/gestures.py), one switch each - all off.
     "gestures": gestures.defaults(),
     "window": {

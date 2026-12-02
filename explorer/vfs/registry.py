@@ -18,6 +18,7 @@ from typing import Callable, Dict
 
 from ..core.connections import DEFAULT_PORTS, make_prefix, split_uri
 from ..core.platform_info import IS_WINDOWS
+from .archive import PREFIX as ARCHIVE_PREFIX, ArchiveFileSystem, from_typed_path
 from .base import FileSystem
 from .computer import ROOT as COMPUTER_ROOT, ComputerFileSystem
 from .ftp import FTPFileSystem
@@ -37,6 +38,7 @@ class VfsRegistry:
         self._credentials = credentials
         self.local = LocalFileSystem()
         self.computer = ComputerFileSystem(connections)
+        self.archive = ArchiveFileSystem(self.local)        # archive:// - a zip, 7z, tar... as a folder
         self._factories: Dict[str, Callable] = {
             "sftp": SFTPFileSystem, "ftp": FTPFileSystem, "ftps": FTPFileSystem, "smb": SMBFileSystem,
         }
@@ -55,6 +57,8 @@ class VfsRegistry:
         text = text.strip()
         if not IS_WINDOWS and text.startswith("\\\\") and len(text) > 2:
             return "smb://" + text.lstrip("\\/").replace("\\", "/")
+        if text and "://" not in text:
+            return from_typed_path(text) or text           # /home/me/x.zip/docs -> inside the archive
         return text
 
     def is_remote(self, path: str) -> bool:
@@ -66,6 +70,8 @@ class VfsRegistry:
             return self.local
         if path.startswith(COMPUTER_ROOT) or scheme == "device":   # device:// = a drive not mounted yet
             return self.computer
+        if path.startswith(ARCHIVE_PREFIX):
+            return self.archive
         factory = self._factories.get(scheme)
         if factory is None:
             raise OSError(f"Unsupported location type: {scheme}://")

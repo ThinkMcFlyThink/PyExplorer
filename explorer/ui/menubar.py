@@ -12,16 +12,18 @@ from PySide6.QtWidgets import QMenu, QMenuBar
 
 MENUS = [
     ("&File", ["tab.new", "tab.duplicate", "tab.reopen", "tab.close", "-", "file.new_folder", "file.new_file",
-               "-", "net.new", "-", "file.properties", "-", "app.quit"]),
+               "-", "file.extract", "tools.compress", "-", "net.new", "-", "file.properties", "-", "app.quit"]),
     ("&Edit", ["edit.cut", "edit.copy", "edit.paste", "edit.copy_path", "-", "edit.rename", "edit.trash",
                "edit.delete", "-", "edit.select_all", "edit.invert", "-", "edit.filter", "edit.search", "-",
                "edit.copy_other", "edit.move_other"]),
-    ("&View", ["view.icons", "view.list", "view.details", "view.tree", "-", "view.zoom_in", "view.zoom_out",
+    ("&View", ["view.icons", "view.list", "view.details", "view.tree", "view.columns", "-", "view.zoom_in", "view.zoom_out",
                "view.zoom_reset", "-", "view.hidden",
                ("Sort by", ["sort.name", "sort.size", "sort.type", "sort.modified", "-", "view.sort_desc",
                             "view.folders_first"]),
                ("Theme", "@themes"),
-               "-", "window.sidebar", "view.drive_usage", "window.terminal", "window.info", "window.split", "window.toolbar",
+               "-", "window.sidebar", "view.drive_usage", "window.terminal", "window.info", "window.split",
+               ("Panels", ["window.split_right", "window.split_down", "window.close_panel", "-", "layout.*"]),
+               "window.toolbar",
                "toolbar.customize", "window.statusbar",
                "window.fullscreen", "-", "view.refresh"]),
     ("&Go", ["go.back", "go.forward", "go.up", "go.home", "go.computer", "go.location", "-",
@@ -48,7 +50,9 @@ def _fill(menu: QMenu, items, registry) -> None:
         prefix = items[:-1]
         items = [a.id for a in registry.all() if a.id.startswith(prefix)]
     for item in items:
-        if item == "-":
+        if isinstance(item, str) and item.endswith(".*"):       # every action with that prefix, here
+            _fill(menu, item, registry)
+        elif item == "-":
             menu.addSeparator()
         elif isinstance(item, tuple):
             label, sub_items = item

@@ -184,6 +184,31 @@ PAGES: List[Page] = [
               "lighter on network shares.", kind="int", minimum=250, maximum=10000, step=250, suffix=" ms"),
         )),
     )),
+    Page("archives", "Archives", "archive", "Zip, 7z, tar and other archives: opening, extracting and making "
+         "them. Right-click an archive to extract it, or files to compress them.", groups=(
+        G("Opening", (
+            S("archives.double_click", "Double-clicking an archive", "Zip, 7z, RAR and tar archives. Either way, "
+              "the right-click menu offers the other.", kind="choice",
+              options=(("browse", "Opens it like a folder"), ("app", "Opens it in its app"))),
+        )),
+        G("Extracting", (
+            S("archives.conflicts", "Files that already exist", "What the Extract dialog starts with. Its preview "
+              "shows each one before anything happens.", kind="choice",
+              options=(("ask", "Ask each time"), ("replace", "Replace them"), ("skip", "Skip them"),
+                       ("rename", "Keep both (rename the new ones)"))),
+        )),
+        G("Compressing", (
+            S("archives.format", "Format", "For “Compress to …” and the Compress panel.", kind="choice",
+              options=(("zip", "ZIP (opens everywhere)"), ("7z", "7z (smaller; needs 7-Zip)"),
+                       ("tar.gz", "TAR + gzip"), ("tar.xz", "TAR + XZ"), ("tar.bz2", "TAR + bzip2"))),
+            S("archives.level", "Compression", "", kind="choice",
+              options=((0, "Store (no compression)"), (1, "Fastest"), (3, "Fast"), (5, "Normal"),
+                       (7, "Maximum"), (9, "Ultra"))),
+            S("archives.compress_in", "Show the Compress panel in", "Its button moves it at any time.",
+              kind="choice", options=(("window", "A window of its own"), ("tab", "A tab in the main window"))),
+         ), note="7z, RAR, ISO and other formats, passwords and split archives use 7-Zip when it is installed "
+                 "(free from 7-zip.org, or the 7zip / p7zip package on Linux). ZIP and TAR always work."),
+    ), keywords="zip 7z rar tar gz extract unzip compress unpack"),
     Page("gestures", "Gestures", "gesture", "Extra mouse and typing shortcuts. Each one is off until you "
          "switch it on.", groups=_gesture_groups(), keywords="mouse click shortcut"),
     Page("sidebar", "Sidebar", "sidebar", "Your places, drives, network and cloud storage. Right-click the "
@@ -310,7 +335,7 @@ PAGES: List[Page] = [
 INTERNAL = {
     "view.zoom", "view.columns", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
-    "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items",
+    "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry",
 }
 
 

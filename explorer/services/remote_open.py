@@ -36,6 +36,8 @@ class RemoteOpener:
         fs = self._vfs.resolve(path)
         if fs.is_local:
             return OpenTarget("path", path)
+        if getattr(fs, "open_via_temp", False):           # inside an archive: a temporary copy
+            return OpenTarget("download")
         mode = self._settings.get("network.open_files", "stream")
         if mode == "download":
             return OpenTarget("download")

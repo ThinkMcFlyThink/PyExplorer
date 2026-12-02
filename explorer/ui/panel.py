@@ -382,13 +382,20 @@ class FilePanel(QFrame):
     # -- notifications from tabs ---------------------------------------------
     def tab_updated(self, tab: BrowserTab) -> None:
         """A tab's folder/title changed."""
-        index = self.tab_widget.indexOf(tab)
-        if index >= 0:
-            self.tab_widget.setTabText(index, tab.title)
-            self.tab_widget.setTabIcon(index, tab.icon)
-            self.tab_widget.setTabToolTip(index, tab.path)
+        self.refresh_tab_label(tab)
         if tab is self.active_tab and self.is_active_panel():
             self.ctx.bus.publish(Topics.ACTIVE_LOCATION_CHANGED, path=tab.path, tab=tab)
+
+    def refresh_tab_label(self, tab) -> None:
+        """Redraw a tab's title, icon and tooltip - nothing else. For tabs that change their
+        look often (the Transfers tab while copying): tab_updated() also tells the whole
+        window the location changed, which made the status bar re-measure and flicker."""
+        index = self.tab_widget.indexOf(tab)
+        if index >= 0:
+            if self.tab_widget.tabBar().tabText(index) != tab.title:
+                self.tab_widget.setTabText(index, tab.title)
+            self.tab_widget.setTabIcon(index, tab.icon)
+            self.tab_widget.setTabToolTip(index, tab.path)
 
     def refresh_tab_icons(self) -> None:
         for i, tab in enumerate(self.tabs):

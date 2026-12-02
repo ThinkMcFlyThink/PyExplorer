@@ -50,11 +50,17 @@ class _Group:
 
 
 def paths_to_mime(paths: List[str]) -> QMimeData:
-    """Drag/clipboard data: our own list of paths + standard file URLs other apps understand."""
+    """Drag data: our own list of paths + standard file URLs other apps understand.
+
+    No plain text, as with Explorer, Finder and Dolphin: an app that is offered text
+    takes it, so an email client pasted the file's PATH into the message instead of
+    attaching the file. (Windows: the URLs become CF_HDROP, the format mail apps attach.)"""
+    if any(p.startswith("archive://") for p in paths):
+        from ..archive_mime import ArchiveMime          # inside a zip: real files, made when an app asks
+        return ArchiveMime(paths, INTERNAL_MIME)
     mime = QMimeData()
     mime.setData(INTERNAL_MIME, "\n".join(paths).encode("utf-8"))
     mime.setUrls([QUrl(p) if "://" in p else QUrl.fromLocalFile(p) for p in paths])
-    mime.setText("\n".join(paths))
     return mime
 
 

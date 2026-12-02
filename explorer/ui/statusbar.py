@@ -92,8 +92,9 @@ class StatusBar(QStatusBar):
             self.info.setText(tab.summary())
 
     def _on_location(self, path: str = "", **_) -> None:
+        if path != self._space_for:
+            self.space.setText("")                  # (same place: keep the old numbers until new ones come)
         self._space_for = path
-        self.space.setText("")
 
         def done(usage) -> None:
             if usage and self._space_for == path:

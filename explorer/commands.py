@@ -61,6 +61,17 @@ class Commands:
     def _selected_paths(self, paths: Optional[Iterable[str]] = None) -> List[str]:
         return list(paths) if paths is not None else [e.path for e in self._selection()]
 
+    def _writable(self, path: Optional[str]) -> bool:
+        """False (with a message in the status bar) inside an archive or another read-only place."""
+        from .ui.archive_ops import writable_or_explain
+        return writable_or_explain(self.ctx, path)
+
+    def _read_only(self, path: str) -> bool:
+        try:
+            return bool(getattr(self.ctx.vfs.resolve(path), "read_only", False))
+        except OSError:
+            return False
+
     def status(self, text: str, level: str = "info") -> None:
         self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=text, level=level)
 
@@ -112,8 +123,25 @@ class Commands:
         self.area.toggle_split()
         self.ctx.actions.sync_checks()
 
+    def split_panel(self, direction: str = "right") -> None:
+        """Ctrl+Shift+E / Ctrl+Shift+O: cut the current panel in two, side by side or one above the other."""
+        self.area.split_panel(self.area.active_panel, direction)
+        self.ctx.actions.sync_checks()
+
+    def close_panel(self) -> None:
+        """Ctrl+Shift+W: close the current panel (its tabs move to the panel used before it)."""
+        if not self.area.is_split:
+            self.status("This is the only panel")
+            return
+        self.area.close_panel(self.area.active_panel)
+        self.ctx.actions.sync_checks()
+
+    def set_panel_layout(self, name: str) -> None:
+        self.area.set_layout(name)
+        self.ctx.actions.sync_checks()
+
     def focus_other_panel(self) -> None:
-        other = self.area.other_panel()
+        other = self.area.next_panel()
         if other and other.active_tab:
             other.set_active_panel(force_event=True)
             other.active_tab.focus_view()
@@ -221,6 +249,9 @@ class Commands:
         if paths is None:
             paths = [e.path for e in self._selection()]
         folder = current.current_folder if current else None
+        target = paths[0] if paths else folder
+        if target and not self._writable(target):
+            return
         if len(paths) > 1 or not folder:
             if not paths:
                 self.status("Select some files to rename, or open a folder first")
@@ -346,6 +377,28 @@ class Commands:
         """Ctrl+J: show the transfer window / tab (with the list of transfers so far)."""
         if self.ctx.transfer_ui is not None:
             self.ctx.transfer_ui.show(activate=True)
+
+    def compress_selected(self, paths: Optional[List[str]] = None) -> None:
+        """The Compress window / tab with the selected items (or empty, to add some)."""
+        paths = [p for p in self._selected_paths(paths) if self.ctx.vfs.resolve(p).is_local]
+        self.ctx.archive_ops.compress_dialog(paths)
+
+    def extract_selected(self) -> None:
+        """Extract… : the selected archive (or the selected items inside an archive)."""
+        entries = self._selection()
+        ops = self.ctx.archive_ops
+        if entries and getattr(self.ctx.vfs.resolve(entries[0].path), "read_only", False):
+            ops.extract_selection(entries)
+            return
+        archive = next((e for e in entries if ops.is_archive(e)), None)
+        if archive is not None:
+            ops.extract_dialog(archive.path)
+            return
+        tab = self.active_tab()
+        if tab is not None and tab.path.startswith("archive://"):
+            ops.extract_dialog(self.ctx.vfs.archive.archive_file(tab.path))
+        else:
+            self.status("Select an archive (zip, 7z, tar…) to extract", "error")
 
     def open_history(self) -> None:
         """Ctrl+H: the History tab. There is only one - if it is open somewhere, go to it."""
@@ -635,6 +688,8 @@ class Commands:
 
     def cut(self, paths: Optional[List[str]] = None) -> None:
         paths = self._selected_paths(paths)
+        if paths and not self._writable(paths[0]):
+            return
         if paths:
             self.ctx.clipboard.set(paths, cut=True)
             system_clipboard.put_files(paths, cut=True)
@@ -671,6 +726,8 @@ class Commands:
         if not dest:
             self.status("Can't paste here", "error")
             return
+        if not self._writable(dest):
+            return
         paths, cut = self._clipboard_files()
         if not paths:
             return
@@ -695,6 +752,8 @@ class Commands:
             if len(sel) != 1:
                 return
             entry = sel[0]
+        if not self._writable(entry.path):
+            return
         tab.view.begin_rename(entry.path)
 
     def rename_to(self, tab, old: str, new_name: str) -> None:
@@ -707,7 +766,7 @@ class Commands:
 
     def delete(self, paths: Optional[List[str]] = None, permanent: bool = False) -> None:
         paths = self._selected_paths(paths)
-        if not paths:
+        if not paths or not self._writable(paths[0]):
             return
         remote = any(not self.ctx.vfs.resolve(p).is_local for p in paths)
         use_trash = self.ctx.settings.get("behaviour.use_trash", True)
@@ -726,7 +785,7 @@ class Commands:
     def new_folder(self, tab=None) -> None:
         tab = tab or self.active_tab()
         folder = tab.current_folder if tab else None
-        if not folder:
+        if not folder or not self._writable(folder):
             return
         name = dialogs.ask_string(self._window(), "New folder", "Folder name:", "New folder")
         if name and name.strip():
@@ -737,7 +796,7 @@ class Commands:
     def new_file(self, tab=None) -> None:
         tab = tab or self.active_tab()
         folder = tab.current_folder if tab else None
-        if not folder:
+        if not folder or not self._writable(folder):
             return
         name = dialogs.ask_string(self._window(), "New file", "File name:", "New file.txt", select_stem=True)
         if name and name.strip():
@@ -760,8 +819,10 @@ class Commands:
         vfs = self.ctx.vfs
         dest_fs = vfs.resolve(dest)
         paths = [p for p in paths if p != dest]
-        if not paths:
+        if not paths or not self._writable(dest):
             return
+        if any(self._read_only(p) for p in paths):
+            op = "copy"                          # out of an archive: it can only be copied
         if op == "auto":
             move = all(vfs.resolve(p) is dest_fs and dest_fs.same_volume(p, dest) for p in paths)
         else:
@@ -777,6 +838,10 @@ class Commands:
         if not target:
             self.status("Open split view (F3) and a folder on the other side first", "error")
             return
+        if not self._writable(target):
+            return
+        if paths and move and self._read_only(paths[0]):
+            move = False                         # out of an archive: copy
         if paths:
             self.start_transfer(paths, target, move=move)
 

@@ -157,6 +157,15 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tab.to_other", "Move tab to other panel", lambda: c.move_tab_to_other_panel(), "", i("transfer"))
     reg.add("window.split", "Split view", c.toggle_split, "F3", i("split", "view-split-left-right"),
             check=lambda: ctx.main.panel_area.is_split, repeat=False)
+    reg.add("window.split_right", "Split right", lambda: c.split_panel("right"), "Ctrl+Shift+E",
+            i("split", "view-split-left-right"), repeat=False)
+    reg.add("window.split_down", "Split down", lambda: c.split_panel("down"), "Ctrl+Shift+O",
+            i("split-down", "view-split-top-bottom"), repeat=False)
+    reg.add("window.close_panel", "Close panel", c.close_panel, "Ctrl+Shift+W", i("close"), repeat=False)
+    from .ui.panel_area import LAYOUTS
+    for name, (label, _spec) in LAYOUTS.items():
+        reg.add(f"layout.{name}", label, lambda n=name: c.set_panel_layout(n), "", i(f"layout-{name}"),
+                check=lambda n=name: ctx.main.panel_area.layout_name() == n)
     reg.add("window.terminal", "Terminal", c.toggle_terminal, "F4", i("terminal", "utilities-terminal"),
             check=lambda: ctx.main.terminal_visible, repeat=False)
     reg.add("window.info", "Info panel", c.toggle_info, "Alt+P", i("info", "dialog-information"),
@@ -210,6 +219,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tools.transfers", "Transfers…", c.open_transfers, "Ctrl+J", i("transfer", force=True))
     reg.add("tools.history", "History…", c.open_history, "Ctrl+H", i("history", force=True))
     reg.add("tools.activity", "Activity…", c.open_activity, "Ctrl+Shift+J", i("activity", force=True))
+    reg.add("tools.compress", "Compress…", lambda: c.compress_selected(), "", i("archive", force=True))
+    reg.add("file.extract", "Extract…", lambda: c.extract_selected(), "", i("extract"), files_only=True)
     reg.add("edit.copy_other", "Copy to other panel", lambda: c.transfer_to_other_panel(move=False), "Shift+F5",
             i("copy"), files_only=True)
     reg.add("edit.move_other", "Move to other panel", lambda: c.transfer_to_other_panel(move=True), "Shift+F6",

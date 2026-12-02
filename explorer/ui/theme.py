@@ -330,10 +330,13 @@ class ThemeManager:
         QWidget#PanelFrame[marked="false"] {{ border-top: 2px solid transparent; }}
         QFrame#FilterBar, QFrame#NavBar {{ background: {p['surface']}; }}
         QTabBar {{ qproperty-drawBase: 1; }}
+        QListView#MillerColumn {{ border: none; border-right: 1px solid palette(mid); }}
+        QListView#MillerColumn[role="preview"] {{ border-right: none; border-left: 1px solid palette(mid); }}
         """
         arrow = _svg_icon("arrow", p["fg_dim"], _ARROW_SVG)
         up = _svg_icon("up", p["fg_dim"], _UP_SVG)
         check = _svg_icon("check", p["accent_fg"], _CHECK_SVG)
+        column_line = mix(p["bg"], p["fg"], 0.14)          # between the Columns view's columns
         h = m["text"]                       # content height of every text control
         return sheet + f"""
         /* ---- window chrome ------------------------------------------------ */
@@ -403,6 +406,13 @@ class ThemeManager:
         QHeaderView::section:hover {{ background: {p['hover']}; color: {p['fg']}; }}
         QHeaderView::section:last {{ border-right: none; }}
         QTableCornerButton::section {{ background: {p['bg']}; border: none; border-bottom: {line}; }}
+
+        /* Columns view (ui/views/columns.py): the folders beside the current one */
+        QListView#MillerColumn {{ background: {p['bg']}; border: none; border-right: 1px solid {column_line};
+                                  outline: 0; }}
+        QListView#MillerColumn[role="preview"] {{ border-right: none; border-left: 1px solid {column_line}; }}
+        QListView#MillerColumn::item:selected {{ background: {p['select_inactive']}; color: {p['fg']}; }}
+        QListView#MillerColumn::item, QListView#ColumnsMain::item {{ padding-right: 20px; }}
 
         /* ---- sidebar ---------------------------------------------------------- */
         QTreeWidget#Sidebar {{ background: {p['surface']}; border: none; }}

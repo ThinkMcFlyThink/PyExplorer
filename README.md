@@ -44,11 +44,11 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 
 | | |
 |---|---|
-| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. |
+| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
 | **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. |
-| **Split view (F3)** | Commander-style two panels. The current tab moves to the right. New tabs open on the side they were opened from. Shift+F5 / Shift+F6 copy / move to the other panel. F6 switches panel. |
+| **Split view (F3)** | Commander-style two panels, or **any layout you like** (as in Terminator): split any panel right (Ctrl+Shift+E) or down (Ctrl+Shift+O), close one (Ctrl+Shift+W), or pick a ready-made layout (two side by side, two stacked, three, 2 × 2, one big + two). New tabs open on the side they were opened from. Shift+F5 / Shift+F6 copy / move to the other panel. F6 goes round the panels. See [Split view and panel layouts](#split-view-and-panel-layouts). |
 | **Info panel (Alt+P)** | Details about the selected item on the right, far beyond size and date: every stream of a video (codec, resolution, HDR, audio languages, subtitles, chapters) with a frame from it, book covers and series, page counts, camera EXIF, PDF pages, what is inside archives, fonts drawn in their own face, and more. Does nothing at all while closed. See [The Info panel](#the-info-panel-altp). |
 | **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate. Ctrl+Shift+C / Ctrl+Shift+V copy/paste. |
 | **Sidebar** | Entirely user-defined categories. Add any folder, drive or network location to any category. Rename, reorder and delete categories. Drag items between them. Drag folders in from a view (or another app). Click a category's header (▾ / ▸ at its end) to fold it away. F9 toggles it. **Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted *right now*. See [Drives, mounts and cloud storage](#drives-mounts-and-cloud-storage). |
@@ -62,9 +62,10 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Folder colours** | Right-click a folder → Folder colour (palette or custom). |
 | **Cloud files** | OneDrive, Dropbox, Google Drive and iCloud folders are detected automatically. Each file gets a small badge showing the sync app's own icon, taken from the installed program: **greyed out + faded file** = cloud only, **full colour** = on this device, **full colour + dot** = always kept on this device. The tooltip and an optional **Status** column (right-click the column header) say it in words. On Windows, right-click → *Always keep on this device* / *Free up space*. Thumbnails and checksums never download cloud-only files by accident. *Show in system file manager* opens Explorer/Finder for OneDrive extras like Share or Version history. See [Cloud files](#cloud-files) below. |
 | **Network** | **SMB/Samba** (TrueNAS, Synology, QNAP, Windows PCs), SFTP, FTP and FTPS, saved like WinSCP's site manager (Connect… button), or just typed in the address bar. Copy, paste, drag, search and the filter work like on any other folder. Shares already mounted by your system (Nemo/GVFS, `/etc/fstab`, `mount`, rclone) show up by themselves under Computer and in the sidebar's Network section. See [Network shares](#network-shares-smb--truenas). |
-| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps**, inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, conflict dialog (replace / skip / keep both), progress + cancel in the status bar, properties with folder size and SHA-256. |
+| **Archives** | Zip, 7z, RAR, tar, ISO… **open like folders** (double-click): browse, open files, copy things out. **Extract** with a preview of the result (new folders, files that already exist, what is renamed), or *Extract here*. **Compress** to zip, 7z or tar in a window or a tab, with level, password, split volumes and exclusions. See [Archives](#archives-zip-7z-tar). |
+| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, conflict dialog (replace / skip / keep both), progress + cancel in the status bar, properties with folder size and SHA-256. |
 | **Session** | Tabs (including Search, Rename and History tabs with their settings), panels, split, per-tab history, scroll position, selection, expanded tree folders, window/dock layout and terminal state are all restored on the next start, and autosaved every 20 s. |
-| **Toolbar** | Buttons for what you do most: *New ▾*, cut/copy/paste, rename, trash, *Sort ▾*, the view modes as one switch, hidden files, sidebar/split/terminal, the utility tabs and a search box. **Customizable**: right-click it, or *Settings → Toolbar* to add, remove and reorder buttons. See [The toolbar](#the-toolbar). |
+| **Toolbar** | Buttons for what you do most: *New ▾*, cut/copy/paste, rename, trash, *Sort ▾*, the view modes as one switch, hidden files, sidebar/split (with a menu of layouts)/terminal, the utility tabs (Rename, History, Transfers, Activity) and a search box. **Customizable**: right-click it, or *Settings → Toolbar* to add, remove and reorder buttons. See [The toolbar](#the-toolbar). |
 | **Settings (Ctrl+,)** | A **Settings tab** with every option, applied as you change it, a search box that finds any setting, ↺ to put one back, editable **keyboard shortcuts** (F1), export / import / reset. See [Settings](#settings-ctrl). |
 | **Gestures** | Optional extra shortcuts, each off until you switch it on in *Settings → Gestures*: double-click empty space to go up a folder, type `cmd` in the address bar to open a terminal there, double-click a tab to close it. See [Gestures](#gestures). |
 | **Other** | Back/forward/up (also mouse back/forward buttons), show hidden (Ctrl+Shift+H or Alt+.), sort by name/size/type/date with folders first, auto-refresh when folders change on disk, **50 colour themes** (see [Themes](#themes)), a "Computer" view of drives + connections, and the current folder's name in the window title. |
@@ -324,8 +325,8 @@ or *Move up/down*), add separators or a flexible space, or *Reset*. Changes show
 ## Settings (Ctrl+,)
 
 *Tools → Settings…* (Ctrl+,, or ⚙ on the toolbar) opens the **Settings tab**: every option
-PyExplorer has, on thirteen pages: Appearance, Toolbar, Views, Behaviour, Gestures, Sidebar,
-Terminal, Network, Search, Transfers, History, Keyboard and Advanced.
+PyExplorer has, on fifteen pages: Appearance, Toolbar, Views, Behaviour, Archives, Gestures,
+Sidebar, Terminal, Info panel, Network, Search, Transfers, History, Keyboard and Advanced.
 
 - **Changes apply straight away.** There is no OK button: switch a theme, a font, the view
   mode, the date format… and you see it.
@@ -350,6 +351,85 @@ Each theme is a dozen key colours in `ui/themes.py`. The rest (borders, hover, r
 inputs, scroll bars, terminal colours) is derived by the same rules for every theme. Those
 rules also check WCAG contrast: text must be readable and lines and selections visible. A
 colour that falls short is nudged just enough to pass, so every theme keeps its character.
+
+## Columns view
+
+*View → Columns* (or the last button of the view switch, Ctrl+5) shows the current folder
+with the folders above it as columns on its left, the way here highlighted in each, and the
+selected folder's contents in a column on its right, as in macOS Finder:
+
+    / ──────────┬ home ────────┬ me (current) ─────────┬ Documents ──────
+      bin       │▌ me        › │  Desktop            › │  letter.odt
+    ▌ home    › │  other     › │▌ Documents          › │  taxes        ›
+
+- The current folder is a normal file view: select, drag, rename, right-click as usual.
+- Click anything in another column to go there (the item is selected). Double-click a
+  folder to open it straight away. Middle-click opens it in a new tab.
+- **Right** (or Enter) opens the selected folder, **Left** goes back up.
+- As many columns as fit are shown on the left; the address bar always shows the whole way.
+- Files can be dropped on folders in any column.
+
+## Split view and panel layouts
+
+F3 still does what it always did: one panel becomes two (the current tab moves to the
+right), and F3 again puts every tab back into one panel. Beyond that, panels can be split
+like terminals in Terminator:
+
+| | |
+|---|---|
+| **Split right** (Ctrl+Shift+E) | Cuts the current panel in two, side by side. The new half opens the same folder. |
+| **Split down** (Ctrl+Shift+O) | The same, one above the other. Split any panel again, in either direction. |
+| **Close panel** (Ctrl+Shift+W) | Its tabs move to the panel you used before it, so nothing is lost. |
+| **Layouts** | *One panel*, *Two side by side*, *Two, one above the other*, *Three side by side*, *Four (2 × 2)*, *One big, two on the right*. Panels and tabs are kept; panels that don't fit hand their tabs over. |
+
+They are in *View → Panels* and in the drop-down of the toolbar's split button. Drag the
+lines between panels to resize them. "The other panel" (Shift+F5 / Shift+F6, *Move tab to
+other panel*) is the one you used last; F6 goes round them all. The layout, sizes and every
+panel's tabs come back next time.
+
+## Archives (zip, 7z, tar…)
+
+**Open them like folders.** Double-click a zip, 7z, RAR or tar archive and you are inside
+it: the address bar shows it as a step (`Downloads › photos.zip › 2024`), and Up leads back
+out. Typing `/home/me/photos.zip/2024` in the address bar works too. Inside you can open
+files (an app gets a temporary copy), copy or drag things out (to another folder, the
+desktop, an email…) and search. Archives are read-only here: to change one, extract it.
+Other formats 7-Zip reads (ISO, CAB, DMG, WIM, DEB…) and zip-based files (APK, EPUB, DOCX…)
+open with *Open as folder* in the right-click menu. *Settings → Archives* can make a
+double-click open archives in their app instead.
+
+**Extract.** Right-click an archive:
+- *Extract here*: an archive with one folder at its top goes right next to it; one with
+  several items goes into a new folder named after it, so nothing spills out.
+- *Extract to “name/”*: always into its own folder.
+- *Extract…*: choose where, whether to make a new folder, what to do with **files that
+  already exist** (ask, replace, skip, keep both), and a password if needed. The dialog
+  **previews the destination folder as it will look afterwards**: new folders and files in
+  green, folders that already exist in blue, files that will be replaced or asked about in
+  yellow, renamed ones (and their new name) in purple, skipped ones struck through.
+  Long lists are shortened ("… 120 more"); folders with conflicts are always opened, so
+  no conflict is hidden. It also says how much space is needed and how much is free.
+  What it shows is exactly what happens.
+
+Inside an archive, right-click selected items for *Extract…*. Extracting runs in the
+background (status bar and Activity tab, with Cancel), never writes outside the
+destination (names like `../x` are refused), and goes into the History tab: Undo removes
+what was new, never anything that was already there.
+
+**Compress.** Right-click files or folders:
+- *Compress to “name.zip”*: in one go, next to them, in the format from *Settings → Archives*.
+- *Compress…* (also *File → Compress…*): the **Compress** panel, in its own window or, with its
+  *Open as tab* button, as a tab (like Transfers). Choose the items (drop more on it), where
+  and under which name, the **format** (ZIP, 7z, TAR + gzip / XZ / bzip2, plain TAR), the
+  **level** (store … ultra), a **password** (with 7z, the file names can be hidden too),
+  **split** into parts of so many MB, what to **leave out** (`*.tmp; .git; node_modules`) and
+  whether to include hidden files. It counts what will go in before you start, lists the
+  archives made with their progress, size before → after and result, and can cancel or
+  show them. A half-made archive never stays behind.
+
+ZIP and TAR need nothing extra. 7z, RAR, ISO and the other formats, passwords and split
+archives use **7-Zip** when it is installed (free: 7-zip.org on Windows, the `7zip` or
+`p7zip` package on Linux, `brew install sevenzip` on macOS).
 
 ## Gestures
 
@@ -563,6 +643,7 @@ explorer/
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
+    archive.py             archive:///path/x.zip!/inside - a zip, 7z, tar... as a read-only folder
     local.py  computer.py  sftp.py  ftp.py   registry.py (path -> FileSystem)
     smb.py                 SMB/Samba shares (smb://)     smb_shares.py  lists a server's shares
     automount.py           mounts /etc/fstab network shares when you open them (Linux)
@@ -575,6 +656,7 @@ explorer/
     index_manager.py       which indexes exist, building, saving, background refresh, patching
     content_search.py      text inside files (memory-mapped regex; chunked for network files)
     bulk_rename.py         safe batch renaming (swaps, chains, case-only) + undo
+    archives.py            zip / tar / 7-Zip: list, read, plan + extract (safely), create
     transfer_engine.py     PyExplorer's copy/move: plan, space check, copy+checksum, verify, continue on errors
     block_devices.py       disks plugged in but not mounted (lsblk); mount / unmount / eject (udisksctl)
     drive_usage.py         how full each drive is: statvfs, rclone mounts, `rclone about` for cloud folders
@@ -592,10 +674,14 @@ explorer/
   ui/                      Qt
     qt_bridge.py           hands background results to the UI thread
     models/file_model.py   ONE Qt model used by all four views
-    views/                 base.py (shared behaviour) + details.py, grids.py; registry.py;
+    views/                 base.py (shared behaviour) + details.py, grids.py, columns.py (Finder-style); registry.py;
                            host.py (what the folder tab and the Search tab answer the views alike);
                            header.py (bold column titles + scroll bar below them, for every list with columns)
-    tab.py                 one tab (controller)          panel.py / panel_area.py  tabs + split
+    tab.py                 one tab (controller)          panel.py  a tab bar and its tabs
+    panel_area.py          the panels: any mix of splits (a tree of splitters), ready-made layouts
+    archive_ops.py         what menus do with archives: browse, extract (here / to / dialog), compress
+    extract_dialog.py      the Extract dialog and its preview     archive_mime.py  files from archives for other apps
+    compress/              the Compress panel: panel.py, controller.py (window / tab, the archives made), tab.py
     tab_container.py       tab bar + "+" button + pages (lines up on every style)
     breadcrumb.py  sidebar.py  terminal_widget.py  terminal_pane.py  statusbar.py
     main_window.py  menubar.py  context_menu.py  dialogs.py  icons.py
@@ -642,6 +728,8 @@ Qt view draws only the visible rows.
 | A new command + shortcut | Add a method to `commands.py`, then one `reg.add(...)` line in `actions.register_all` (with a line icon). Add the id to `ui/menubar.py` to show it in a menu. It can be put on the toolbar and given other keys in Settings automatically. |
 | A new setting | Add it to `DEFAULTS` in `core/settings.py`, plus one `Setting(...)` line in `core/settings_schema.py` to show it in the Settings tab (pick its `kind`; name an `apply` command if it must take effect at once). `tests/test_settings.py` checks that every setting is listed. |
 | A new gesture | One function decorated with `@gesture(id, trigger, group, label, help)` in `core/gestures.py`. It gets the trigger's details and returns True when it handled the event. Its switch on the Settings page and its default (off) come from that list. The triggers are a double-click on empty space in a view, Enter in the address bar, and a double-click on a tab. A new trigger is one `gestures.run(ctx, TRIGGER, ...)` call where the interface sees the event. `tests/test_gestures.py` tests each gesture switched off and on. |
+| A new archive format | Add a reader to `services/archives.py` (`_index_*` and a branch in `open_member` / extraction) and its extensions to `kind_of`. Browsing, copying out, Extract and the preview work from that. `tests/test_archives.py` round-trips every format. |
+| A new panel layout | One line in `LAYOUTS` in `ui/panel_area.py` (a tree of "h"/"v" splits and "P" panels) and a `layout-<name>` icon in `ui/symbols.py`. It appears in *View → Panels* and the split button's menu. |
 | A new icon | One small function decorated with `@shape("name")` in `ui/symbols.py`, drawn on a 16 × 16 grid; then `ctx.icons.symbol("name")` anywhere. |
 | A new toolbar widget | A factory in `WIDGETS` in `ui/toolbar.py` (like the search box); it appears in *Settings → Toolbar*. |
 | A new Settings page | A `Page(...)` in `core/settings_schema.py`; for more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). |
@@ -665,6 +753,8 @@ python tests/test_devices.py       # live drives/mounts/cloud; does real rclone 
 python tests/test_themes.py        # contrast rules for every theme, no Qt warnings, readable desktop icons, tab dragging; fonts
 python tests/test_settings.py      # Settings tab (every setting listed, search, apply, ↺), toolbar, icons, formats
 python tests/test_gestures.py      # each gesture off (nothing happens) and on, in every view mode
+python tests/test_archives.py      # every archive format made, listed, read back, extracted; preview = result; UI
+python tests/test_layouts.py       # Columns view, and panel layouts (split right/down, close, presets, restart)
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed
 python tests/test_rename.py        # every rename rule, conflict checks, swaps/chains/undo on disk
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)
@@ -689,6 +779,11 @@ python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshot
   Photos with next/previous, the taskbar icon) are written but not tested on those
   systems. The cloud logic is tested with simulated attributes.
 - Servers aren't discovered automatically yet: type the address once or save it with Connect….
+- Archives are read-only when browsed: files can't be added to or removed from an existing
+  archive (extract, change, compress again). Archives on network shares open in their app;
+  copy them to this computer to browse them. Archives with encrypted contents can be
+  browsed and extracted with their password; 7z archives whose file NAMES are encrypted
+  can't be opened yet.
 - Permissions/ACLs can't be viewed or edited from PyExplorer yet.
 - Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them
   through a more complex API.

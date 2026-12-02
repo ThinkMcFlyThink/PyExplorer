@@ -571,6 +571,22 @@ fake.state, fake.total_bytes, fake.done_bytes = tm.RUNNING, 100, 40
 ctx.transfer_log.add(fake)
 check(abs(tt.progress - 0.4) < 1e-6 and tt.title == "Transfers 40 %", "running: the tab is shaded as a progress bar")
 check(ctx.transfer_ui.overall()[0] == 0.4, "...and the taskbar gets the same progress")
+tt.panel.activate(tt.panel.tab_widget.indexOf(tt))
+spin(timeout=0.2)
+from explorer.core.events import Topics  # noqa: E402
+announced = []
+unsub = ctx.bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, lambda **kw: announced.append(kw))
+space_texts = []
+main.statusBar().space.setText("12 GB free of 100 GB")
+real_set_text = main.statusBar().space.setText
+main.statusBar().space.setText = lambda text: (space_texts.append(text), real_set_text(text))
+for _tick in range(4):                                    # what the timer does every 250 ms while copying
+    ctx.transfer_ui._tick()
+    spin(timeout=0.05)
+main.statusBar().space.setText = real_set_text
+unsub()
+check(not announced and "" not in space_texts and tt.title == "Transfers 40 %",
+      "while the Transfers tab is in front, progress updates don't make the status bar re-measure (no flicker)")
 dialogs_confirm = dialogs.confirm
 dialogs.confirm = lambda *a, **k: False
 check(not ctx.transfer_ui.confirm_quit(), "quitting while copying asks first")

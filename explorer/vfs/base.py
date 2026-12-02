@@ -22,6 +22,7 @@ class FileSystem:
     is_local = False       # True when paths are real OS paths (open with apps, terminal cd...)
     can_watch = False      # cheap to poll for changes?
     can_trash = False      # supports "move to recycle bin"?
+    read_only = False      # True: nothing can be created, renamed or deleted here (inside an archive)
 
     # -- listing -----------------------------------------------------------
     def list_dir(self, path: str) -> Iterator[FileEntry]:

@@ -91,7 +91,9 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     single = entries[0] if len(entries) == 1 else None
     paths = [e.path for e in entries]
     local = all(ctx.vfs.resolve(p).is_local for p in paths)
+    read_only = any(getattr(ctx.vfs.resolve(p), "read_only", False) for p in paths)   # inside an archive
     split = ctx.main.panel_area.is_split
+    ops = ctx.archive_ops
 
     _add(menu, "Open", lambda: tab.on_view_activate(entries, False))
     if dirs:
@@ -103,6 +105,14 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
             _add(menu, label, fn, icon)
     if single and not single.is_dir:
         _open_with_menu(menu, ctx, single)
+    archives_here = [e for e in entries if ops is not None and ops.is_archive(e)]
+    if single and archives_here and not ops.opens_as_folder(single):
+        _add(menu, "Open as folder", lambda: ops.browse(single.path, tab), ctx.icons.folder())
+    if archives_here:
+        _archive_items(menu, ctx, archives_here)
+    if read_only:
+        menu.addSeparator()
+        _add(menu, "Extract…", lambda: ops.extract_selection(entries), a("file.extract").icon())
     if tab.search_mode and single:
         _add(menu, "Open containing folder", lambda: tab.navigate(single.parent, select=[single.path]),
              ctx.icons.folder())
@@ -110,17 +120,23 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         _add(menu, "Open terminal here", lambda: cmds.open_external_terminal(single.path),
              a("tools.terminal_external").icon())
     menu.addSeparator()
-    _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", ctx)
+    if not read_only:
+        _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", ctx)
     _add(menu, "Copy", lambda: cmds.copy(paths), a("edit.copy").icon(), "edit.copy", ctx)
-    if single and single.is_dir:
+    if single and single.is_dir and not read_only:
         _add(menu, "Paste into folder", lambda: cmds.paste(single.path), a("edit.paste").icon(),
              enabled=cmds.can_paste())
     _add(menu, "Copy path", lambda: cmds.copy_path(paths), None, "edit.copy_path", ctx)
     if split:
         _add(menu, "Copy to other panel", lambda: cmds.transfer_to_other_panel(paths, move=False), None,
              "edit.copy_other", ctx)
-        _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None,
-             "edit.move_other", ctx)
+        if not read_only:
+            _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None,
+                 "edit.move_other", ctx)
+    if read_only:
+        menu.addSeparator()
+        _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
+        return menu
     menu.addSeparator()
     if single:
         _add(menu, "Rename", lambda: cmds.rename(tab, single), a("edit.rename").icon(), "edit.rename", ctx)
@@ -132,6 +148,11 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     _add(menu, "Delete permanently", lambda: cmds.delete(paths, permanent=True), a("edit.delete").icon(),
          "edit.delete", ctx)
     _cloud_items(menu, ctx, entries)
+    if local and ops is not None:
+        menu.addSeparator()
+        name = ops.default_archive_name(paths) + _quick_ext(ctx)
+        _add(menu, f"Compress to “{name}”", lambda: ops.quick_compress(paths), a("tools.compress").icon())
+        _add(menu, "Compress…", lambda: cmds.compress_selected(paths))
     if local and single:
         _add(menu, "Show in system file manager", lambda: cmds.reveal_in_system(single.path))
     if dirs:
@@ -146,11 +167,40 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     return menu
 
 
+def _quick_ext(ctx) -> str:
+    from ..services import archives
+    fmt = ctx.settings.get("archives.format", "zip")
+    if archives.FORMATS.get(fmt, ("", "", False))[2] and not archives.seven_zip():
+        fmt = "zip"
+    return archives.FORMATS.get(fmt, archives.FORMATS["zip"])[1]
+
+
+def _archive_items(menu: QMenu, ctx, archive_entries: List[FileEntry]) -> None:
+    """Extract here / to a folder / with the dialog, for archives on this computer."""
+    from ..services import archives
+    ops = ctx.archive_ops
+    paths = [e.path for e in archive_entries]
+    icon = ctx.actions.qaction("file.extract").icon()
+    menu.addSeparator()
+    _add(menu, "Extract here", lambda: ops.extract_here(paths), icon)
+    if len(paths) == 1:
+        _add(menu, f"Extract to “{archives.stem(archive_entries[0].name)}/”", lambda: ops.extract_to_folder(paths))
+        _add(menu, "Extract…", lambda: ops.extract_dialog(paths[0]))
+    else:
+        _add(menu, "Extract each to its own folder", lambda: ops.extract_to_folder(paths))
+
+
 def build_background_menu(ctx, tab) -> QMenu:
     cmds = ctx.commands
     a = ctx.actions.qaction
     menu = QMenu(tab)
     folder = tab.current_folder
+    if folder and getattr(ctx.vfs.resolve(folder), "read_only", False):      # inside an archive
+        archive = ctx.vfs.archive.archive_file(folder)
+        _add(menu, "Extract everything…", lambda: ctx.archive_ops.extract_dialog(archive), a("file.extract").icon())
+        _add(menu, "Extract here (next to the archive)", lambda: ctx.archive_ops.extract_here([archive]))
+        menu.addSeparator()
+        folder = None
     if folder:
         new = menu.addMenu(a("file.new_folder").icon(), "Create new")
         _add(new, "Folder…", lambda: cmds.new_folder(tab), a("file.new_folder").icon(), "file.new_folder", ctx)

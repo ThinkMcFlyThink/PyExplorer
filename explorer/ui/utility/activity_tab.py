@@ -243,6 +243,8 @@ class ActivityTab(UtilityTab):
         job = self._job(item)
         if job is not None and job.kind == "transfer":
             self.ctx.commands.open_transfers()
+        elif job is not None and job.kind == "compress":
+            self.ctx.compress_ui.show()
 
     def _update_buttons(self) -> None:
         self.cancel_btn.setEnabled(any(not j.finished for j in self.selected_jobs()))

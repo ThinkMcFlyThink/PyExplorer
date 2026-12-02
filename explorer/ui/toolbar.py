@@ -35,8 +35,8 @@ DEFAULT: List[str] = [
     "@new", SEPARATOR,
     "edit.cut", "edit.copy", "edit.paste", "edit.rename", "edit.trash", SEPARATOR,
     "@sort", "@views", "view.hidden", SEPARATOR,
-    "window.sidebar", "window.split", "window.terminal", "window.info", SEPARATOR,
-    "tools.rename", "tools.history", "tools.transfers",
+    "window.sidebar", "@split", "window.terminal", "window.info", SEPARATOR,
+    "tools.rename", "tools.history", "tools.transfers", "tools.activity",
     SPACER, "@search", "net.new", "tools.preferences",
 ]
 STYLES = [("auto", "Icons, with labels on menu buttons"), ("icons", "Icons only"),
@@ -93,6 +93,29 @@ def _sort_button(bar: "MainToolbar") -> QWidget:
         menu.addAction(a("view.folders_first"))
     return _menu_button(bar, "Sort", bar.ctx.icons.symbol("sort", "view-sort"), "Sort by name, size, type or date",
                         fill)
+
+
+def _split_button(bar: "MainToolbar") -> QWidget:
+    """Split view: click = F3 (one panel <-> two); its arrow: split right / down, close a panel,
+    and the ready-made layouts (2 side by side, 2 × 2...)."""
+    a = bar.ctx.actions.qaction
+    button = QToolButton(bar, objectName="ToolbarSplit")
+    button.setDefaultAction(a("window.split"))
+    button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+    menu = QMenu(button)
+
+    def fill() -> None:
+        from .panel_area import LAYOUTS
+        menu.clear()
+        for action_id in ("window.split_right", "window.split_down", "window.close_panel"):
+            menu.addAction(a(action_id))
+        menu.addSeparator()
+        for name in LAYOUTS:
+            menu.addAction(a(f"layout.{name}"))
+        bar.ctx.actions.sync_checks()
+    menu.aboutToShow.connect(fill)
+    button.setMenu(menu)
+    return button
 
 
 def _view_switch(bar: "MainToolbar") -> QWidget:
@@ -175,6 +198,7 @@ WIDGETS: Dict[str, Tuple[str, str, Callable[["MainToolbar"], QWidget]]] = {
     "@views": ("View modes (segmented)", "view-icons", _view_switch),
     "@search": ("Search box", "search", QuickSearch),
     "@zoom": ("Zoom slider", "zoom-in", _zoom_slider),
+    "@split": ("Split view ▾ (panels and layouts)", "split", _split_button),
 }
 
 

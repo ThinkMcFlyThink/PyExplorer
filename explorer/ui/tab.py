@@ -15,6 +15,7 @@ Loading is streamed and never blocks:
 """
 from __future__ import annotations
 
+import os
 import time
 from typing import List, Optional
 
@@ -238,6 +239,9 @@ class BrowserTab(ViewHost, QWidget):
         icons = self.ctx.icons
         if self.path.startswith("computer://"):
             return icons.special("computer")
+        if self.path.startswith("archive://"):                # inside a zip / 7z...: the archive's icon
+            archive = self.ctx.vfs.archive.archive_file(self.path)
+            return icons.file(FileEntry(os.path.basename(archive), archive, os.path.dirname(archive), False))
         if self.ctx.vfs.is_remote(self.path) and self.ctx.vfs.resolve(self.path).parent(self.path) is None:
             return icons.special("network")                 # a server's top level: already says "network"
         root = self.ctx.cloud.root_at(self.path)
@@ -333,9 +337,13 @@ class BrowserTab(ViewHost, QWidget):
             self.navigate(path, record=False)
 
     def go_up(self) -> None:
-        parent = self.ctx.vfs.resolve(self.path).parent(self.path)
+        fs = self.ctx.vfs.resolve(self.path)
+        parent = fs.parent(self.path)
         if parent:
-            self.navigate(parent, select=[self.path])     # re-select the folder we came from
+            came_from = self.path
+            if hasattr(fs, "archive_file") and fs.archive_file(self.path) and "://" not in parent:
+                came_from = fs.archive_file(self.path)     # out of an archive: select the archive file
+            self.navigate(parent, select=[came_from])     # re-select the folder we came from
 
     def _on_drive_usage(self, path: str = "", **_) -> None:
         """The Computer view shows how full each drive is: repaint when a number arrives."""
@@ -366,6 +374,8 @@ class BrowserTab(ViewHost, QWidget):
                 self.refresh(soft=True, quiet=True)
         elif folder in self.qmodel.loaded_folders():
             self.qmodel.reload_children(folder)
+        if hasattr(self.view, "on_folder_changed"):
+            self.view.on_folder_changed(folder)          # (the Columns view's other columns)
 
     def _update_nav_buttons(self) -> None:
         self.btn_back.setEnabled(self.history.can_back())
@@ -564,6 +574,15 @@ class BrowserTab(ViewHost, QWidget):
     # View host callbacks (see ui/views/base.py)
     # ======================================================================
     def on_view_activate(self, entries: List[FileEntry], new_tab: bool) -> None:
+        ops = self.ctx.archive_ops
+        browse = [e for e in entries if ops is not None and ops.opens_as_folder(e)]     # zip, 7z, tar...
+        if browse:
+            if len(browse) == 1 and len(entries) == 1 and not new_tab:
+                ops.browse(browse[0].path, self)
+                return
+            for e in browse:
+                ops.browse(e.path, self, new_tab=True)
+            entries = [e for e in entries if e not in browse]
         dirs = [e for e in entries if e.is_dir]
         files = [e for e in entries if not e.is_dir]
         if dirs:
