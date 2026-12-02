@@ -31,6 +31,7 @@ class Topics:
     ACTIVE_LOCATION_CHANGED = "location.active_changed"  # path=str, tab=obj
     SELECTION_CHANGED = "selection.changed"          # tab=obj
     FOLDER_COLORS_CHANGED = "folders.colors_changed"  # path=str|None
+    PINS_CHANGED = "folders.pins_changed"            # folders=[str] (items pinned to the top - core/pins.py)
     CATEGORIES_CHANGED = "sidebar.categories_changed"
     CONNECTIONS_CHANGED = "network.connections_changed"
     FS_CHANGED = "fs.changed"                        # paths=list[str] (folders whose contents changed)

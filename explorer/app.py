@@ -126,6 +126,8 @@ def build_context(app) -> AppContext:
     ctx.jobs = JobManager(ctx.dispatcher, ctx.bus)
     ctx.clipboard = FileClipboard(ctx.bus)
     ctx.folder_colors = FolderColors(JsonStore(config_file("folder_colors.json")), ctx.bus)
+    from .core.pins import Pins
+    ctx.pins = Pins(JsonStore(config_file("pins.json")), ctx.bus)
     # Drives, network mounts and cloud folders: one snapshot now, then kept
     # up to date in the background (started in run()).
     def on_devices_changed(old, new):           # runs on the UI thread

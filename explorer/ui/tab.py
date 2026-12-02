@@ -109,6 +109,7 @@ class BrowserTab(ViewHost, QWidget):
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting_changed),
             bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self._refresh_look()),
+            bus.subscribe(Topics.PINS_CHANGED, self._on_pins_changed),
             bus.subscribe(Topics.CLIPBOARD_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.DEVICES_CHANGED, self._on_devices_changed),
             bus.subscribe(Topics.DRIVE_USAGE_CHANGED, self._on_drive_usage),
@@ -391,6 +392,7 @@ class BrowserTab(ViewHost, QWidget):
     def _start_scan(self, soft: bool = False, new_folder: bool = False, quiet: bool = False) -> None:
         if self._scan_token:
             self._scan_token.cancel()
+        self.listing.set_pinned(self.ctx.pins.names_in(self.path))        # pinned items come first
         self._update_nav_buttons()
         self._scan_id += 1
         scan_id = self._scan_id
@@ -523,6 +525,23 @@ class BrowserTab(ViewHost, QWidget):
         self._push_to_view()
         if not self._loading:
             self._set_message(self._empty_message())
+
+    def _on_pins_changed(self, folders=(), **_) -> None:
+        """Something was pinned or unpinned: re-sort if it is here (or in an open tree folder)."""
+        from ..core.pins import folder_key
+        keys = {folder_key(f) for f in folders}
+        here = folder_key(self.path) in keys
+        inside = [p for p in self.qmodel.loaded_folders() if folder_key(p) in keys]
+        if not here and not inside:
+            if hasattr(self.view, "on_folder_changed"):
+                for f in folders:
+                    self.view.on_folder_changed(f)          # (the Columns view's other columns)
+            return
+        self.listing.set_pinned(self.ctx.pins.names_in(self.path))
+        self._push_to_view(sync=True)
+        if hasattr(self.view, "on_folder_changed"):
+            for f in folders:
+                self.view.on_folder_changed(f)
 
     def _on_sort_changed(self, key: str, reverse: bool, folders_first: bool) -> None:
         self.listing.set_sort(key, reverse, folders_first)

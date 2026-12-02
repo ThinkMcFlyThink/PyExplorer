@@ -649,6 +649,18 @@ def _panes(c: Canvas, *lines) -> None:
         c.line(*line)
 
 
+@shape("pin")
+def _pin(c: Canvas) -> None:
+    c.poly((5.5, 1.75), (10.5, 1.75), (9.6, 3.2), (9.6, 6.6), (12, 9.3), (4, 9.3), (6.4, 6.6), (6.4, 3.2))
+    c.line((8, 9.3), (8, 14.5))
+
+
+@shape("unpin")
+def _unpin(c: Canvas) -> None:
+    _pin(c)
+    c.line((2.5, 2.5), (13.5, 13.5))
+
+
 @shape("layout-single")
 def _layout_single(c: Canvas) -> None:
     _panes(c)

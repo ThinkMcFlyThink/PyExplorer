@@ -59,6 +59,9 @@ class FileDelegate(QStyledItemDelegate):
         # a Qt object doesn't have (full_row_hover on most views) is slow in PySide.
         self._view = view
         self._full_row = bool(getattr(view, "full_row_hover", False))
+        # Views with one item per row draw a line under the items pinned to the top (core/pins.py).
+        self._group_line = getattr(view, "mode", "") in ("details", "tree", "columns") and \
+            not getattr(getattr(view, "host", None), "search_mode", False)     # (search results aren't grouped)
 
     def paint(self, painter, option, index) -> None:
         # Hot path: keep it to attribute reads and one flag operation per cell.
@@ -73,6 +76,27 @@ class FileDelegate(QStyledItemDelegate):
             self._paint_drive(view, painter, option, index)
             return
         super().paint(painter, option, index)
+        if self._group_line:
+            pins = view.ctx.pins
+            if pins is not None and pins.has_any():
+                self._pinned_line(view, pins, painter, option, index)
+
+    @staticmethod
+    def _pinned_line(view, pins, painter, option, index) -> None:
+        """Under the last pinned item of a folder (when unpinned items follow): a thin accent line,
+        so the pinned ones read as a group of their own."""
+        model = index.model()
+        entry = model.entry(index)
+        if entry is None or not pins.contains(entry):
+            return
+        below = index.siblingAtRow(index.row() + 1)
+        after = model.entry(below) if below.isValid() else None
+        if after is None or pins.contains(after):
+            return
+        colour = QColor(view.ctx.theme.palette.get("accent", "#3d8ee8"))
+        colour.setAlphaF(0.55)
+        r = option.rect
+        painter.fillRect(r.left(), r.bottom(), r.width(), 1, colour)
 
     # -- Computer view: drives ------------------------------------------------------
     def _paint_drive(self, view, painter, option, index) -> None:

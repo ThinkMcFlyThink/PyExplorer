@@ -133,6 +133,15 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         if not read_only:
             _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None,
                  "edit.move_other", ctx)
+    if not any(e.parent == "computer://" for e in entries):          # (drives keep their own order)
+        pinned = [e for e in entries if ctx.pins.contains(e)]
+        menu.addSeparator()
+        if len(pinned) < len(entries):
+            _add(menu, "Pin to top", lambda: cmds.set_pinned(paths, True), ctx.icons.symbol("pin", force=True),
+                 "edit.pin", ctx)
+        if pinned:
+            _add(menu, "Unpin", lambda: cmds.set_pinned([e.path for e in pinned], False),
+                 ctx.icons.symbol("unpin", force=True))
     if read_only:
         menu.addSeparator()
         _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)

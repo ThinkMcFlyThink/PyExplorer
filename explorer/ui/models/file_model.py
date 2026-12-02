@@ -385,9 +385,12 @@ class FileModel(QAbstractItemModel):
                 key = None
             # (A drive that isn't mounted keeps its normal icon: its name is dimmed, and
             # mounted drives have an eject button instead - see ui/eject_button.py.)
-            if state == cloud.NONE:
-                return icon
-            return self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
+            if state != cloud.NONE:
+                icon = self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
+            pins = self.ctx.pins
+            if pins is not None and pins.contains(entry):
+                icon = self.ctx.icons.with_pin_badge(icon)      # pinned to the top: a pin in its corner
+            return icon
         if role == _FOREGROUND:
             if col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
                     (entry.extra and entry.extra.get("mounted") is False):
@@ -410,6 +413,8 @@ class FileModel(QAbstractItemModel):
             state, root = self.cloud_info(entry)
             if state != cloud.NONE:
                 lines.append(f"{root.provider if root else 'Cloud'} — {cloud.LABELS[state].lower()}")
+            if self.ctx.pins is not None and self.ctx.pins.contains(entry):
+                lines.append("Pinned to the top (right-click → Unpin)")
             if entry.parent == "computer://" and self.ctx.drive_usage:
                 usage = self.ctx.drive_usage.get(entry.path)
                 if usage is not None:

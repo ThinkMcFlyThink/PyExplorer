@@ -296,7 +296,9 @@ class ColumnsView(ViewBehaviour, QListView):
         sk = attrgetter("sk")
         dirs = sorted((e for e in entries if e.is_dir), key=sk, reverse=m.reverse)
         files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
-        return filter_entries(dirs, files, None, m.show_hidden, m.folders_first, m.reverse)
+        pins = self.ctx.pins
+        pinned = pins.names_in(entries[0].parent) if entries and pins is not None else frozenset()
+        return filter_entries(dirs, files, None, m.show_hidden, m.folders_first, m.reverse, pinned)
 
     # -- the column on the right: inside the selected folder ----------------------------------------
     def _previewable(self) -> Optional[str]:

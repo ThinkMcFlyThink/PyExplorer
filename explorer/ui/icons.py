@@ -509,6 +509,74 @@ class NetworkBadgeEngine(QIconEngine):
         p.restore()
 
 
+# The pin, on the 16 x 16 grid (as ui/symbols.py "pin"): a head, a collar, the point.
+PIN_HEAD = [(5.5, 1.75), (10.5, 1.75), (9.6, 3.2), (9.6, 6.6), (12, 9.3), (4, 9.3), (6.4, 6.6), (6.4, 3.2)]
+PIN_POINT = ((8, 9.3), (8, 14.5))
+
+
+class PinBadgeEngine(QIconEngine):
+    """An icon with a pin in its top-right corner: "pinned to the top of its folder" (core/pins.py).
+    The pin is filled in the accent colour, with a thin ring of the background around it so it
+    stands out on any icon."""
+
+    def __init__(self, base: QIcon, fill: str, ring: str) -> None:
+        super().__init__()
+        self.base, self.fill, self.ring = base, fill, ring
+        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+
+    def clone(self):
+        return PinBadgeEngine(self.base, self.fill, self.ring)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return size
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        key = (size.width(), size.height(), _mode_key(mode))
+        pm = self._cache.get(key)
+        if pm is None:
+            pm = QPixmap(size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
+            p.end()
+            self._cache[key] = pm
+        return pm
+
+    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+        s = min(rect.width(), rect.height())
+        b = max(10.0, min(28.0, s * 0.45))               # readable at 16 px, modest on big icons
+        x0, y0, k = rect.right() + 1 - b, rect.top(), b / 16.0
+
+        def pt(x, y):
+            return QPointF(x0 + x * k, y0 + y * k)
+        head = QPainterPath(pt(*PIN_HEAD[0]))
+        for xy in PIN_HEAD[1:]:
+            head.lineTo(pt(*xy))
+        head.closeSubpath()
+        fill = QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill)
+        halo = QPen(QColor(self.ring), max(2.0, b * 0.2))
+        halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        halo.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(halo)                                    # the ring that keeps it apart from the icon
+        p.setBrush(QColor(self.ring))
+        p.drawPath(head)
+        p.drawLine(pt(*PIN_POINT[0]), pt(*PIN_POINT[1]))
+        point = QPen(fill, max(1.0, b * 0.1))
+        point.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(point)
+        p.drawLine(pt(*PIN_POINT[0]), pt(*PIN_POINT[1]))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.drawPath(head)
+        p.restore()
+
+
 class IconProvider:
     def __init__(self, ctx) -> None:
         self.ctx = ctx
@@ -539,6 +607,18 @@ class IconProvider:
         icon = self._badged.get(key)
         if icon is None:
             icon = self._badged[key] = QIcon(NetworkBadgeEngine(base, fill, ring, mark))
+        return icon
+
+    def with_pin_badge(self, base: QIcon) -> QIcon:
+        """``base`` with a pin in its corner: an item pinned to the top (core/pins.py)."""
+        pal = self.ctx.theme.palette
+        fill, ring = pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff")
+        key = ("pin", base.cacheKey(), fill, ring)
+        icon = self._badged.get(key)
+        if icon is None:
+            if len(self._badged) > 4000:
+                self._badged.clear()
+            icon = self._badged[key] = QIcon(PinBadgeEngine(base, fill, ring))
         return icon
 
     def app_icon(self) -> QIcon:

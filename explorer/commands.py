@@ -458,6 +458,7 @@ class Commands:
                     for n, err in results.items():
                         if not err:
                             self.ctx.folder_colors.rename(items[n]["dst"], items[n]["src"])
+                            self.ctx.pins.rename(items[n]["dst"], items[n]["src"])
                 totals["ok"] += len(ok)
                 totals["failed"].extend(err for err in results.values() if err)
                 next_one()
@@ -759,10 +760,23 @@ class Commands:
     def rename_to(self, tab, old: str, new_name: str) -> None:
         def done(new_path: str) -> None:
             self.ctx.folder_colors.rename(old, new_path)
+            self.ctx.pins.rename(old, new_path)
             tab._select_after_load = [new_path]
             tab.on_folder_changed(tab.path)
         self.ctx.fileops.rename(old, new_name, on_done=done,
                                 on_error=lambda exc: self.status(f"Rename failed: {exc}", "error"))
+
+    def set_pinned(self, paths: Optional[List[str]] = None, pinned: Optional[bool] = None) -> None:
+        """Right-click -> Pin to top / Unpin (core/pins.py). ``pinned`` None: pin them unless
+        they all are pinned already, then unpin."""
+        paths = [p for p in self._selected_paths(paths) if not p.startswith(("computer://", "device://"))]
+        if not paths:
+            return
+        if pinned is None:
+            pinned = not all(self.ctx.pins.is_pinned(p) for p in paths)
+        self.ctx.pins.set_pinned(paths, pinned)
+        what = self.ctx.vfs.resolve(paths[0]).basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
+        self.status(f"{what} pinned to the top" if pinned else f"{what} unpinned")
 
     def delete(self, paths: Optional[List[str]] = None, permanent: bool = False) -> None:
         paths = self._selected_paths(paths)

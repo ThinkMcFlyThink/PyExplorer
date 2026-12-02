@@ -747,6 +747,7 @@ class RenameTab(UtilityTab):
         self.ctx.bus.publish(Topics.FS_CHANGED, paths=[p for p in parents if p])
         for old, new in result.done:
             self.ctx.folder_colors.rename(old, new)
+            self.ctx.pins.rename(old, new)
         done, failed = len(result.done), len(result.errors)
         verb = "Undone" if undo else "Renamed"
         text = f"{verb} {done:,} item{'s' if done != 1 else ''}"

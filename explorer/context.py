@@ -25,6 +25,7 @@ class AppContext:
         self.jobs: Any = None            # core.tasks.JobManager
         self.clipboard: Any = None       # core.clipboard.FileClipboard (which items are "cut")
         self.folder_colors: Any = None   # core.folder_colors.FolderColors
+        self.pins: Any = None            # core.pins.Pins (items pinned to the top of their folder)
         self.categories: Any = None      # core.categories.Categories
         self.connections: Any = None     # core.connections.Connections
         self.credentials: Any = None     # services.credential_store.CredentialStore (saved logins)

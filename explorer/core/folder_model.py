@@ -11,12 +11,14 @@ Performance notes (this is what keeps 100k-file folders snappy):
   (Timsort) spots the already-sorted part, so this is close to linear time.
 * Hidden files are always kept in the model and simply skipped in
   ``visible``, so toggling "show hidden" is instant (no re-scan).
+* Pinned items (core/pins.py) come first, in the same order among themselves:
+  one stable pass over the sorted list, only when the folder has pins.
 """
 from __future__ import annotations
 
 import heapq
 from operator import attrgetter
-from typing import Iterable, List, Optional, Sequence
+from typing import AbstractSet, Iterable, List, Optional, Sequence
 
 from .fileinfo import FileEntry
 from .query import Query
@@ -26,9 +28,10 @@ _SK = attrgetter("sk")
 
 
 def filter_entries(dirs: Sequence[FileEntry], files: Sequence[FileEntry], query: Optional[Query],
-                   show_hidden: bool, folders_first: bool, reverse: bool) -> List[FileEntry]:
-    """Pure function: combine + filter. Safe to call from a worker thread
-    because it only reads the lists it is given."""
+                   show_hidden: bool, folders_first: bool, reverse: bool,
+                   pinned: AbstractSet[str] = frozenset()) -> List[FileEntry]:
+    """Pure function: combine + filter, pinned names first. Safe to call from a worker
+    thread because it only reads the lists it is given."""
     def keep(seq: Sequence[FileEntry]) -> List[FileEntry]:
         if show_hidden and (query is None or query.is_empty):
             return list(seq)
@@ -37,8 +40,14 @@ def filter_entries(dirs: Sequence[FileEntry], files: Sequence[FileEntry], query:
 
     d, f = keep(dirs), keep(files)
     if folders_first:
-        return d + f
-    return list(heapq.merge(d, f, key=_SK, reverse=reverse))
+        out = d + f
+    else:
+        out = list(heapq.merge(d, f, key=_SK, reverse=reverse))
+    if pinned:
+        top = [e for e in out if e.name in pinned]
+        if top:
+            out = top + [e for e in out if e.name not in pinned]
+    return out
 
 
 class FolderModel:
@@ -49,6 +58,7 @@ class FolderModel:
         self.folders_first = folders_first
         self.show_hidden = show_hidden
         self.query: Optional[Query] = None
+        self.pinned: AbstractSet[str] = frozenset()     # names pinned to the top (core/pins.py)
         self._dirs: List[FileEntry] = []
         self._files: List[FileEntry] = []
         self._visible: Optional[List[FileEntry]] = None
@@ -98,6 +108,11 @@ class FolderModel:
         self.show_hidden = value
         self._changed()
 
+    def set_pinned(self, names: AbstractSet[str]) -> None:
+        if names != self.pinned:
+            self.pinned = names
+            self._changed()
+
     # -- results -------------------------------------------------------------
     @property
     def total(self) -> int:
@@ -110,7 +125,7 @@ class FolderModel:
     def snapshot(self):
         """Everything ``filter_entries`` needs, for running it in a thread."""
         return (list(self._dirs), list(self._files), self.query, self.show_hidden,
-                self.folders_first, self.reverse)
+                self.folders_first, self.reverse, self.pinned)
 
     def set_visible(self, visible: List[FileEntry], generation: int) -> bool:
         """Install a result computed in a thread. Ignored if the model changed since."""

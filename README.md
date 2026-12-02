@@ -44,7 +44,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 
 | | |
 |---|---|
-| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. |
+| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning](#pinning-items-to-the-top). |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
 | **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. |
@@ -369,6 +369,23 @@ selected folder's contents in a column on its right, as in macOS Finder:
 - As many columns as fit are shown on the left; the address bar always shows the whole way.
 - Files can be dropped on folders in any column.
 
+## Pinning items to the top
+
+Right-click files or folders → **Pin to top** (or *Edit → Pin to top / unpin*, which you can
+give a shortcut in *Settings → Keyboard*). Pinned items come first in their folder whatever the
+sort order, like a small group of their own:
+
+- among themselves they follow the sorting (by name, size, type or date, ascending or
+  descending, folders first or not), so they behave like the rest, just above it;
+- their icon gets a small **pin** in its top-right corner (and the tooltip says *Pinned to
+  the top*); in Details, Tree and Columns a thin line separates them from the rest;
+- it works in every view, inside folders opened in Tree view, in the Columns view's other
+  columns, on network shares and inside archives;
+- a pin belongs to its folder: the same name elsewhere isn't pinned. Renaming an item in
+  PyExplorer keeps its pin. Right-click → **Unpin** puts it back in its place.
+
+Pins are saved in `pins.json` (see [Where settings live](#where-settings-live)).
+
 ## Split view and panel layouts
 
 F3 still does what it always did: one panel becomes two (the current tab moves to the
@@ -612,7 +629,7 @@ states a few times over the next 30 seconds.
 ## Where settings live
 
 `%APPDATA%\PyExplorer` (Windows) · `~/Library/Application Support/PyExplorer` (macOS) · `~/.config/pyexplorer` (Linux).
-They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `connections.json`, `session.json`.
+They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `connections.json`, `session.json`.
 `saved_logins.json` lists which servers have a remembered login (no passwords; those are in
 the system keyring, or in `credentials.json` if there is no keyring).
 Set `PYEXPLORER_CONFIG_DIR` to use another folder (e.g. a portable install).
@@ -640,6 +657,7 @@ explorer/
     transfer_model.py      transfers + per-file states + the saved transfer log (no I/O)
     file_history.py        the History tab's record of renames/moves/copies/deletes, saved within a budget
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
+    pins.py                items pinned to the top of their folder (by folder; follows renames)
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
@@ -755,6 +773,7 @@ python tests/test_settings.py      # Settings tab (every setting listed, search,
 python tests/test_gestures.py      # each gesture off (nothing happens) and on, in every view mode
 python tests/test_archives.py      # every archive format made, listed, read back, extracted; preview = result; UI
 python tests/test_layouts.py       # Columns view, and panel layouts (split right/down, close, presets, restart)
+python tests/test_pins.py          # pinning: the store, pinned-first sorting, icons, Tree / Columns, renames
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed
 python tests/test_rename.py        # every rename rule, conflict checks, swaps/chains/undo on disk
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)
