@@ -10,6 +10,7 @@ If you want to add a feature, this is usually the file to start in.
 """
 from __future__ import annotations
 
+import os
 from typing import Callable, Iterable, List, Optional, Tuple
 
 from PySide6.QtGui import QColor
@@ -46,8 +47,11 @@ class Commands:
         return self.area.active_panel.active_tab
 
     def all_tabs(self):
+        """Every tab: in the panels, and utilities open in windows of their own."""
         for panel in self.area.panels:
             yield from panel.tabs
+        if self.ctx.utilities is not None:
+            yield from self.ctx.utilities.tabs()
 
     def focus_in_files(self) -> bool:
         """Is the keyboard focus in the file panels (not the sidebar/terminal)?"""
@@ -367,16 +371,115 @@ class Commands:
 
     def start_transfer(self, paths: List[str], dest: str, move: bool) -> None:
         """Every copy/move (paste, drop, to the other panel). PyExplorer's own engine with the
-        transfer window, unless Settings -> Transfers -> engine is "simple"."""
+        transfer window, unless Settings -> Transfers -> engine is "simple".
+        Into a Pod: links to the originals instead (they stay where they are)."""
+        if self.ctx.pods is not None and self.ctx.pods.is_pod(dest):
+            self.add_to_pod(dest, paths)
+            return
         if self.ctx.transfers is not None and self.ctx.settings.get("transfers.engine", "pyexplorer") != "simple":
             self.ctx.transfers.start(paths, dest, move)
         else:
             self.ctx.fileops.transfer(paths, dest, move=move)
 
+    # ======================================================================
+    # Pods (core/pods.py): folders of links
+    # ======================================================================
+    def new_pod(self, tab=None) -> None:
+        tab = tab or self.active_tab()
+        folder = tab.current_folder if tab else None
+        if not folder or not self._writable(folder):
+            return
+        if not self.ctx.vfs.resolve(folder).is_local:
+            self.status("Pods can be made on this computer's drives only", "error")
+            return
+        name = dialogs.ask_string(self._window(), "New Pod", "A Pod holds links to files and folders that stay "
+                                  "where they are.\n\nName:", "New pod")
+        if not name or not name.strip():
+            return
+        from .services.pod_links import create_pod
+        try:
+            path = create_pod(folder, name.strip())
+        except OSError as exc:
+            self.status(f"Cannot create the Pod: {exc.strerror or exc}", "error")
+            return
+        self.ctx.pods.add(path)
+        self.ctx.history.record("create", [{"src": None, "dst": path, "dir": True}], source="New Pod")
+        tab._select_after_load = [path]
+        self.ctx.bus.publish(Topics.FS_CHANGED, paths=[folder])
+        self.status(f"Pod “{name.strip()}” made: copy or drop files and folders into it to link them")
+
+    def add_to_pod(self, pod: str, paths: List[str]) -> None:
+        """Links in the Pod to ``paths`` (pasted / dropped into it): the originals don't move."""
+        from .services.pod_links import add_to_pod
+
+        def done(result) -> None:
+            self.ctx.bus.publish(Topics.FS_CHANGED, paths=[pod])
+            if result.made:
+                self.ctx.history.record("create", [{"src": None, "dst": p, "dir": False} for p in result.made],
+                                        source=f"Linked into the Pod {os.path.basename(pod)}")
+                tab = self.active_tab()
+                if tab is not None and getattr(tab, "path", None) == pod:
+                    tab._select_after_load = list(result.made)
+            text = f"Linked {len(result.made)} item{'s' if len(result.made) != 1 else ''} into the Pod " \
+                   f"(the originals stay where they are)"
+            if result.errors:
+                dialogs.show_errors(self._window(), "Some items couldn't be linked", result.errors)
+                text += f" · {len(result.errors)} couldn't be"
+            self.status(text, "error" if result.errors and not result.made else "info")
+
+        self.ctx.runner.submit(lambda: add_to_pod(pod, list(paths)), pool="ops", on_done=done,
+                               on_error=lambda exc: self.status(f"Cannot link into the Pod: {exc}", "error"))
+
+    def delete_pods(self, pods: List[str]) -> None:
+        """Delete Pods: their links go, the files and folders they link to stay."""
+        from .services.pod_links import remove_pod
+        what = f"the Pod “{os.path.basename(pods[0])}”" if len(pods) == 1 else f"{len(pods)} Pods"
+        if not dialogs.confirm(self._window(), "Delete Pod", f"Delete {what}?\n\nOnly the links in it are removed: "
+                               "the files and folders they lead to stay where they are.", "Delete Pod"):
+            return
+        kept, errors = [], []
+        for pod in pods:
+            try:
+                result = remove_pod(pod)
+            except OSError as exc:
+                errors.append(f"{pod}: {exc.strerror or exc}")
+                continue
+            kept += result.kept
+            errors += result.errors
+            if not result.kept and not result.errors:
+                self.ctx.pods.forget(pod)
+        self.ctx.bus.publish(Topics.FS_CHANGED, paths=sorted({os.path.dirname(p) for p in pods} | set(pods)))
+        if errors:
+            dialogs.show_errors(self._window(), "Some links couldn't be removed", errors)
+        elif kept:
+            self.status(f"The links are gone; {len(kept)} item(s) saved straight into the Pod were kept, with it")
+        else:
+            self.status(f"Deleted {what} (the originals are untouched)")
+
+    def show_original(self, path: str) -> None:
+        """A link (e.g. in a Pod): open the folder of what it points to, with it selected."""
+        from .vfs.local import link_target
+        target = link_target(path) or os.path.realpath(path)
+        if not os.path.isabs(target):
+            target = os.path.normpath(os.path.join(os.path.dirname(path), target))
+        tab = self.active_tab()
+        folder = os.path.dirname(target.rstrip("/\\")) or target
+        if tab is not None:
+            tab.navigate(folder, select=[target])
+
     def open_transfers(self) -> None:
         """Ctrl+J: show the transfer window / tab (with the list of transfers so far)."""
         if self.ctx.transfer_ui is not None:
             self.ctx.transfer_ui.show(activate=True)
+
+    def open_disk_usage(self, path: Optional[str] = None) -> None:
+        """Disk usage: what takes up the space under a folder (the selected folder or drive,
+        or the current folder) - a window of its own or a tab."""
+        if path is None:
+            dirs = [e for e in self._selection() if e.is_dir]
+            tab = self.active_tab()
+            path = dirs[0].path if len(dirs) == 1 else (tab.current_folder if tab else None)
+        self.area.active_panel.open_utility("usage", {"path": path or home(), "scan": True})
 
     def compress_selected(self, paths: Optional[List[str]] = None) -> None:
         """The Compress window / tab with the selected items (or empty, to add some)."""
@@ -511,6 +614,13 @@ class Commands:
         """Theme, fonts or icon style changed: redraw everything."""
         self.set_theme(self.ctx.settings.get("appearance.theme", "dark"))
 
+    def apply_docks(self) -> None:
+        self.ctx.main.apply_docks()
+
+    def apply_tabs(self) -> None:
+        for panel in self.area.panels:
+            panel.apply_tab_position()
+
     def apply_chrome(self) -> None:
         if self.ctx.main is not None:
             self.ctx.main.apply_chrome()
@@ -572,11 +682,11 @@ class Commands:
         self._publish_sort()
 
     def toggle_column(self, column: str) -> None:
-        cols = list(self.ctx.settings.get("view.visible_columns", ["name", "size", "type", "modified"]))
+        cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
         if column in cols:
             cols.remove(column)
         else:
-            order = ["name", "size", "type", "modified", "status"]
+            order = ["name", "badges", "size", "type", "modified", "status"]
             cols.append(column)
             cols.sort(key=lambda c: order.index(c) if c in order else 99)
         self.ctx.settings.set("view.visible_columns", cols)
@@ -761,6 +871,7 @@ class Commands:
         def done(new_path: str) -> None:
             self.ctx.folder_colors.rename(old, new_path)
             self.ctx.pins.rename(old, new_path)
+            self.ctx.pods.rename(old, new_path)
             tab._select_after_load = [new_path]
             tab.on_folder_changed(tab.path)
         self.ctx.fileops.rename(old, new_name, on_done=done,
@@ -782,6 +893,12 @@ class Commands:
         paths = self._selected_paths(paths)
         if not paths or not self._writable(paths[0]):
             return
+        pods = [p for p in paths if self.ctx.pods is not None and self.ctx.pods.is_pod(p)]
+        if pods:                                      # a Pod: only its links go
+            self.delete_pods(pods)
+            paths = [p for p in paths if p not in pods]
+            if not paths:
+                return
         remote = any(not self.ctx.vfs.resolve(p).is_local for p in paths)
         use_trash = self.ctx.settings.get("behaviour.use_trash", True)
         permanent = permanent or remote or not use_trash

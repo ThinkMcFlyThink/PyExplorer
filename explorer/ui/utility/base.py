@@ -28,7 +28,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
@@ -52,8 +52,8 @@ class UtilityHeader(QFrame):
         texts.setSpacing(0)
         self.title_label = QLabel(title, self, objectName="UtilityTitle")
         self.restyle()
-        self.subtitle_label = QLabel("", self, objectName="UtilitySubtitle")
-        self.subtitle_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        from ..elided_label import ElidedLabel
+        self.subtitle_label = ElidedLabel("", self, objectName="UtilitySubtitle")   # (a long path never widens it)
         texts.addWidget(self.title_label)
         texts.addWidget(self.subtitle_label)
         row.addLayout(texts, 1)
@@ -63,7 +63,6 @@ class UtilityHeader(QFrame):
 
     def set_subtitle(self, text: str) -> None:
         self.subtitle_label.setText(text)
-        self.subtitle_label.setToolTip(text)
 
     def restyle(self, icon: Optional[QIcon] = None) -> None:
         """Follow theme / font changes: a bold title a bit larger than the interface font."""
@@ -98,8 +97,20 @@ class UtilityTab(QWidget):
         self.body.setSpacing(0)
         outer.addLayout(self.body, 1)
         self.build(self.body)
+        from .window import WINDOWABLE
+        self.mode_btn = None
+        if self.KIND in WINDOWABLE:                 # move between a window of its own and a tab
+            self.mode_btn = QPushButton("Open in a window", self.header)
+            self.mode_btn.clicked.connect(lambda: ctx.utilities.toggle(self))
+            self.header.buttons.addWidget(self.mode_btn)
         self._unsubs.append(ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._on_theme()))
         self.restore(dict(state or {}))
+
+    def set_mode_label(self, in_window: bool) -> None:
+        if self.mode_btn is not None:
+            self.mode_btn.setText("Open as tab" if in_window else "Open in a window")
+            self.mode_btn.setToolTip("Move this into the main window, as a tab" if in_window
+                                     else "Move this into a window of its own")
 
     # -- for subclasses ------------------------------------------------------------
     def build(self, body: QVBoxLayout) -> None:

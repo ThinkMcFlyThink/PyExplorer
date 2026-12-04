@@ -1,55 +1,163 @@
 """
-TabContainer - a tab bar with a "+" button next to it, above the pages.
+TabContainer - a tab bar with its buttons ("+" and the split menu), above or
+beside the pages.
 
 It offers the same small set of methods as Qt's QTabWidget (count, widget,
 insertTab, removeTab, setCurrentIndex...), so FilePanel uses it the same way.
 We lay it out ourselves instead of using QTabWidget because QTabWidget lets
-each visual style position its "corner" button differently - on some (like
+each visual style position its "corner" buttons differently - on some (like
 Linux Mint's) the "+" ended up smaller than the tabs and a few pixels low.
-Here the "+" is always a square exactly as tall as the tabs.
+Here every button is a square exactly as tall as the tabs.
 
-    ┌ tab ┬ tab ┬ tab ┐┌─┐
-    │                  ││+│   <- "TabStrip": QTabBar (stretches) + square button
-    ├──────────────────┴┴─┤
-    │  current page       │   <- QStackedWidget
-    └─────────────────────┘
+Along the top (Settings -> Behaviour -> Tabs):
+
+    ┌ tab ┬ tab ┬ tab ┐┌─┐┌─┐
+    │                  ││+││◫│   <- "TabStrip": the tab bar (stretches) + square buttons
+    ├──────────────────┴┴─┴┴─┤
+    │  current page          │   <- QStackedWidget
+    └────────────────────────┘
+
+Down the left (or right) side, the tabs are a list you can make wider or narrower:
+
+    ┌──────────┬─────────────┐
+    │ [+][◫]   │             │
+    │ ▌ Docs   │ current     │
+    │   Music  │ page        │
+    └──────────┴─────────────┘
 """
 from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QHBoxLayout, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QToolButton,
+                               QVBoxLayout, QWidget)
+
+POSITIONS = ("top", "left", "right")
 
 
 class TabContainer(QWidget):
     currentChanged = Signal(int)
     tabCloseRequested = Signal(int)
+    widthChanged = Signal(int)            # vertical tabs: the user dragged the list wider / narrower
 
-    def __init__(self, tab_bar: QTabBar, plus_button: QToolButton, parent=None) -> None:
+    def __init__(self, tab_bar: QTabBar, buttons, parent=None) -> None:
         super().__init__(parent)
         self._pages: List[QWidget] = []       # in the same order as the tabs
         self._bar = tab_bar
-        self._plus = plus_button
+        self._buttons: List[QToolButton] = list(buttons) if isinstance(buttons, (list, tuple)) else [buttons]
+        self._plus = self._buttons[0]
         self._stack = QStackedWidget(self)
-        # The strip behind the tabs: themes style "QWidget#TabStrip" (background +
-        # a line along the bottom that the current tab opens into).
-        strip = QWidget(self, objectName="TabStrip")
-        strip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        top = QHBoxLayout(strip)
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(0)
-        top.addWidget(tab_bar, 1, Qt.AlignmentFlag.AlignBottom)
-        top.addWidget(plus_button, 0, Qt.AlignmentFlag.AlignBottom)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(strip)
-        layout.addWidget(self._stack, 1)
+        self._position = "top"
+        self._vertical_width = 220
+        # The strip behind the tabs: themes style "QWidget#TabStrip" (background + a line along
+        # the bottom - or the inner side - that the current tab opens into).
+        self.strip = QWidget(self, objectName="TabStrip")
+        self.strip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._button_box = QWidget(self.strip, objectName="TabButtons")
+        brow = QHBoxLayout(self._button_box)
+        brow.setContentsMargins(0, 0, 0, 0)
+        brow.setSpacing(0)
+        for button in self._buttons:
+            brow.addWidget(button, 0, Qt.AlignmentFlag.AlignBottom)
+        self._splitter: Optional[QSplitter] = None
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(0, 0, 0, 0)
+        self._outer.setSpacing(0)
+        self._save_width = QTimer(self, singleShot=True, interval=400,
+                                  timeout=lambda: self.widthChanged.emit(self._vertical_width))
+        self._arrange()
         tab_bar.currentChanged.connect(self._on_current)
         tab_bar.tabCloseRequested.connect(self.tabCloseRequested)
         tab_bar.tabMoved.connect(self._on_moved)
+
+    # -- where the tabs are --------------------------------------------------------
+    @property
+    def position(self) -> str:
+        return self._position
+
+    def set_position(self, position: str, width: Optional[int] = None) -> None:
+        """'top', 'left' or 'right' (Settings -> Behaviour -> Tabs)."""
+        position = position if position in POSITIONS else "top"
+        if width:
+            self._vertical_width = max(120, int(width))
+        if position == self._position:
+            if self._splitter is not None and width:
+                self._apply_width()
+            return
+        self._position = position
+        self._arrange()
+
+    def _arrange(self) -> None:
+        """Put the strip and the pages where ``position`` says."""
+        while self._outer.count():
+            self._outer.takeAt(0)
+        old_splitter, self._splitter = self._splitter, None
+        old_layout = self.strip.layout()
+        if old_layout is not None:
+            while old_layout.count():
+                old_layout.takeAt(0)
+            QWidget().setLayout(old_layout)            # (the only way to drop a widget's layout)
+        vertical = self._position != "top"
+        if hasattr(self._bar, "set_vertical"):
+            self._bar.set_vertical(self._position if vertical else None)
+        self.strip.setProperty("side", self._position)
+        self.strip.style().unpolish(self.strip)
+        self.strip.style().polish(self.strip)
+        P = QSizePolicy.Policy
+        self._bar.setSizePolicy(P.Preferred, P.Expanding if vertical else P.Fixed)
+        if not vertical:
+            row = QHBoxLayout(self.strip)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            row.addWidget(self._bar, 1, Qt.AlignmentFlag.AlignBottom)
+            row.addWidget(self._button_box, 0, Qt.AlignmentFlag.AlignBottom)
+            self._outer.addWidget(self.strip)
+            self._outer.addWidget(self._stack, 1)
+        else:
+            column = QVBoxLayout(self.strip)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(0)
+            column.addWidget(self._button_box, 0, Qt.AlignmentFlag.AlignLeft if self._position == "left"
+                             else Qt.AlignmentFlag.AlignRight)
+            column.addWidget(self._bar, 1, Qt.AlignmentFlag.AlignTop)
+            splitter = QSplitter(Qt.Orientation.Horizontal, self)
+            splitter.setChildrenCollapsible(False)
+            splitter.setHandleWidth(1)
+            if self._position == "left":
+                splitter.addWidget(self.strip)
+                splitter.addWidget(self._stack)
+            else:
+                splitter.addWidget(self._stack)
+                splitter.addWidget(self.strip)
+            splitter.setStretchFactor(0 if self._position == "right" else 1, 1)
+            splitter.splitterMoved.connect(self._on_splitter_moved)
+            self._splitter = splitter
+            self._outer.addWidget(splitter)
+            self.strip.show()
+            self._stack.show()
+            QTimer.singleShot(0, self._apply_width)
+        if old_splitter is not None:
+            old_splitter.setParent(None)
+            old_splitter.deleteLater()
+        self.fit_plus_button()
+        self._bar.updateGeometry()
+
+    def _apply_width(self) -> None:
+        splitter = self._splitter
+        if splitter is None:
+            return
+        total = max(splitter.width(), self._vertical_width + 200)
+        width = min(self._vertical_width, max(120, total - 160))
+        sizes = [width, total - width] if self._position == "left" else [total - width, width]
+        splitter.setSizes(sizes)
+
+    def _on_splitter_moved(self, *_args) -> None:
+        if self._splitter is None:
+            return
+        self._vertical_width = self.strip.width()
+        self._save_width.start()
 
     # -- QTabWidget-like API -------------------------------------------------
     def tabBar(self) -> QTabBar:
@@ -134,7 +242,13 @@ class TabContainer(QWidget):
         self.fit_plus_button()
 
     def fit_plus_button(self) -> None:
-        """Square, and exactly as tall as the tabs."""
-        height = self._bar.sizeHint().height()
-        if height > 0 and (self._plus.width(), self._plus.height()) != (height, height):
-            self._plus.setFixedSize(height, height)
+        """Square, and exactly as tall as the tabs (along the top), or as a list row (at a side)."""
+        if self._position == "top":
+            height = self._bar.sizeHint().height()
+        else:
+            height = self._bar.row_height() if hasattr(self._bar, "row_height") else 30
+        if height <= 0:
+            return
+        for button in self._buttons:
+            if (button.width(), button.height()) != (height, height):
+                button.setFixedSize(height, height)

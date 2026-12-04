@@ -11,7 +11,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QMenu, QMenuBar
 
 MENUS = [
-    ("&File", ["tab.new", "tab.duplicate", "tab.reopen", "tab.close", "-", "file.new_folder", "file.new_file",
+    ("&File", ["tab.new", "tab.duplicate", "tab.reopen", "tab.close", "-", "file.new_folder", "file.new_file", "file.new_pod",
                "-", "file.extract", "tools.compress", "-", "net.new", "-", "file.properties", "-", "app.quit"]),
     ("&Edit", ["edit.cut", "edit.copy", "edit.paste", "edit.copy_path", "edit.pin", "-", "edit.rename", "edit.trash",
                "edit.delete", "-", "edit.select_all", "edit.invert", "-", "edit.filter", "edit.search", "-",
@@ -28,7 +28,7 @@ MENUS = [
                "window.fullscreen", "-", "view.refresh"]),
     ("&Go", ["go.back", "go.forward", "go.up", "go.home", "go.computer", "go.location", "-",
              "tab.next", "tab.prev", "tab.to_other", "panel.switch"]),
-    ("&Tools", ["edit.search", "tools.rename", "tools.transfers", "tools.history", "tools.activity",
+    ("&Tools", ["edit.search", "tools.rename", "tools.transfers", "tools.history", "tools.activity", "tools.usage",
                 "tools.update_index", "-", "tools.terminal_external", "-",
                 "net.new", "net.logins", "-", "tools.preferences"]),
     ("&Help", ["help.shortcuts", "help.about"]),

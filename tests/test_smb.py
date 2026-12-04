@@ -149,6 +149,8 @@ logins = []
 dialogs.ask_login = lambda parent, title, message, user="", remember_where="", remember=True: (
     logins.append(title), (USER, PASS, False))[1]   # (user, password, remember)
 ctx = build_context(app)
+for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
+    ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 ctx.main.restore(None)
 ctx.dispatcher.start()
 ctx.main.resize(1200, 760)

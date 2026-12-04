@@ -23,7 +23,7 @@ from ..models.file_model import COLUMN_TITLES
 from .base import ViewBehaviour
 from .header import match_file_view_header
 
-OPTIONAL_COLUMNS = ["size", "type", "modified", "status"]
+OPTIONAL_COLUMNS = ["badges", "size", "type", "modified", "status"]
 
 
 class _ColumnsMixin:
@@ -71,7 +71,7 @@ class _ColumnsMixin:
 
     def _on_header_clicked(self, section: int) -> None:
         cols = self.columns()
-        if 0 <= section < len(cols) and cols[section] not in ("location", "status"):
+        if 0 <= section < len(cols) and cols[section] not in ("location", "status", "badges"):
             self.host.on_view_sort(cols[section])
         QTimer.singleShot(0, self.update_sort_indicator)    # undo Qt's own indicator flip
 
@@ -124,6 +124,7 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
     def configure_model(self, model) -> None:
         model.set_tree_enabled(False)
         model.thumbnail_size = 0
+        model.shows_columns = True              # a Badges column, if shown, takes the badges off the icons
         self.connect_model(model.modelReset, self.apply_column_widths)
         self.apply_column_widths()
 
@@ -171,6 +172,7 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
 
     def configure_model(self, model) -> None:
         model.thumbnail_size = 0
+        model.shows_columns = True
         model.set_tree_enabled(True)
         self.connect_model(model.modelReset, self.apply_column_widths)
         self.connect_model(model.rowsInserted, self._on_rows_inserted)

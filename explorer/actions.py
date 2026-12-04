@@ -194,6 +194,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("file.new_folder", "New folder…", lambda: c.new_folder(), "Ctrl+Shift+N",
             i("folder-new", "folder-new", SP.SP_FileDialogNewFolder))
     reg.add("file.new_file", "New empty file…", lambda: c.new_file(), "", i("file-new", "document-new", SP.SP_FileIcon))
+    reg.add("file.new_pod", "New Pod…", lambda: c.new_pod(), "", i("pod", force=True))
     reg.add("file.properties", "Properties", lambda: c.properties(), "Alt+Return",
             i("info", "document-properties", SP.SP_FileDialogInfoView))
     reg.add("file.open_with", "Open with…", lambda: c.open_with_selected(), "", i("external", "document-open"))
@@ -220,6 +221,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tools.history", "History…", c.open_history, "Ctrl+H", i("history", force=True))
     reg.add("tools.activity", "Activity…", c.open_activity, "Ctrl+Shift+J", i("activity", force=True))
     reg.add("tools.compress", "Compress…", lambda: c.compress_selected(), "", i("archive", force=True))
+    reg.add("tools.usage", "Disk usage…", lambda: c.open_disk_usage(), "", i("treemap", force=True))
     reg.add("edit.pin", "Pin to top / unpin", lambda: c.set_pinned(), "", i("pin"), files_only=True)
     reg.add("file.extract", "Extract…", lambda: c.extract_selected(), "", i("extract"), files_only=True)
     reg.add("edit.copy_other", "Copy to other panel", lambda: c.transfer_to_other_panel(move=False), "Shift+F5",

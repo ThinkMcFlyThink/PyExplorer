@@ -36,6 +36,7 @@ DEFAULTS: Dict[str, Any] = {
         "show_toolbar": True,
         "drive_usage": True,      # bars showing how full each drive is (sidebar + Computer view)
         "tinted_scrollbars": False,  # scroll bar handles in the theme's soft accent (not for "system")
+        "lock_panes": False,      # True: the sidebar, terminal and Info panel can't be dragged elsewhere
     },
     "toolbar": {
         # The main toolbar (ui/toolbar.py). items: [] = the default layout.
@@ -52,9 +53,9 @@ DEFAULTS: Dict[str, Any] = {
         "sort_key": "name",       # name | size | type | modified
         "sort_reverse": False,
         # Column widths (pixels) for details/tree views.
-        "columns": {"name": 360, "size": 90, "type": 140, "modified": 150, "status": 170, "location": 320,
+        "columns": {"name": 360, "badges": 56, "size": 90, "type": 140, "modified": 150, "status": 170, "location": 320,
                     "match": 380},
-        "visible_columns": ["name", "size", "type", "modified"],
+        "visible_columns": ["name", "badges", "size", "type", "modified"],   # "badges": pin, cloud, link marks
         "thumbnails": True,
         "list_cell_width": 240,
         "alternate_rows": True,   # striped rows in Details / Tree view
@@ -73,8 +74,20 @@ DEFAULTS: Dict[str, Any] = {
         "restore_session": True,  # reopen last time's tabs at start-up (False: start in the home folder)
         "last_open_with": "",
     },
+    "utilities": {
+        # Where each utility opens: window (its own, the default) | tab. Its button moves it any time.
+        # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
+        "search": "window", "rename": "window", "history": "window", "activity": "window",
+        "settings": "window", "usage": "window",
+        "geometry": {},           # each window's size and place
+    },
+    "tabs": {
+        "position": "top",        # top | left | right (a list down that side of each panel)
+        "vertical_width": 220,    # px, the width of a vertical tab list (drag its edge)
+    },
     "terminal": {
         "visible": False,
+        "span": "between",        # between (the sidebar and the Info panel) | full (the window's width)
         "shell": "",              # empty = automatic ($SHELL / cmd.exe)
         "external": "",           # external terminal command; empty = automatic
         "sync_cd": True,          # cd the terminal when you navigate
@@ -113,6 +126,7 @@ DEFAULTS: Dict[str, Any] = {
         "close_when_done": False, # hide the window when everything finished fine
         "keep_log": True,         # keep the list of transfers between sessions (transfers.json)
         "show_files": True,       # the per-file list under the progress
+        "plot": "smooth",         # the speed graph: smooth (curves) | lines (straight)
         "window_geometry": "",
     },
     "history": {

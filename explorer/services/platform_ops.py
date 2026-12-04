@@ -77,6 +77,18 @@ def photos_viewer_uri(path: str) -> str:
     return "ms-photos:viewer?fileName=" + quote(path, safe="")
 
 
+def _open_via_explorer(path: str) -> None:
+    """Windows: open ``path`` with its default app the way a double-click in Explorer does -
+    and started BY Explorer, not by PyExplorer. An app PyExplorer starts itself is its child
+    process, and Windows 11 then puts that app's sound (a video playing) on PyExplorer's
+    taskbar button. (The path is quoted by hand: Explorer reads commas in it as switches.)"""
+    try:
+        subprocess.Popen(f'explorer.exe "{path}"', creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        os.startfile(path)                 # noqa: S606 - no explorer.exe (unusual shells): open it ourselves
+
+
 def open_path(path: str) -> None:
     """Open a file or folder with the operating system's default application."""
     if IS_WINDOWS:
@@ -86,7 +98,10 @@ def open_path(path: str) -> None:
                 return
             except OSError:
                 pass                                       # an old Photos without the address: plain open
-        os.startfile(path)                 # noqa: S606 - this is exactly what we want
+        if "://" in path or os.path.isdir(path):
+            os.startfile(path)             # noqa: S606 - addresses and folders: as before
+        else:
+            _open_via_explorer(path)
     elif IS_MAC:
         _spawn(["open", path])
     else:

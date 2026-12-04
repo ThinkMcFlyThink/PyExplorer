@@ -33,7 +33,7 @@ ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1          # data(index, ENTRY_ROLE) -> 
 PATH_ROLE = Qt.ItemDataRole.UserRole + 2
 INTERNAL_MIME = "application/x-pyexplorer-paths"
 
-COLUMN_TITLES = {"name": "Name", "size": "Size", "type": "Type", "modified": "Modified",
+COLUMN_TITLES = {"name": "Name", "badges": "Badges", "size": "Size", "type": "Type", "modified": "Modified",
                  "status": "Status", "location": "Location", "match": "Matching line"}
 
 R = Qt.ItemDataRole
@@ -82,6 +82,7 @@ class FileModel(QAbstractItemModel):
         self.ctx = ctx
         self.columns: List[str] = ["name", "size", "type", "modified"]
         self.tree_enabled = False
+        self.shows_columns = False        # set by the view: Details / Tree show columns (see badge_overlays)
         self.thumbnail_size = 0           # >0: show image thumbnails at this size
         self.loader: Optional[Callable[[str, Callable[[List[FileEntry]], None]], None]] = None
         self.prepare: Callable[[List[FileEntry]], List[FileEntry]] = lambda entries: entries
@@ -135,6 +136,11 @@ class FileModel(QAbstractItemModel):
             self.tree_enabled = enabled
             self._reset_lookups()
             self.endResetModel()
+
+    @property
+    def badge_overlays(self) -> bool:
+        """Draw the badges (pin, cloud, link) on the icons? Not when they have a column of their own."""
+        return not (self.shows_columns and "badges" in self.columns)
 
     def top_entries(self) -> List[FileEntry]:
         return self._top
@@ -356,6 +362,8 @@ class FileModel(QAbstractItemModel):
                     return f"{human_size(usage.free)} free" if usage is not None else ""
                 return "" if entry.is_dir else human_size(entry.size)
             if col == "type":
+                if entry.is_dir and self.ctx.pods is not None and self.ctx.pods.is_pod(entry.path):
+                    return "Pod (links)"
                 return entry.type_label
             if col == "modified":
                 return human_time(entry.mtime)
@@ -373,6 +381,7 @@ class FileModel(QAbstractItemModel):
             if col != "name":
                 return None
             state, root = self.cloud_info(entry)
+            overlays = self.badge_overlays
             icon, key = None, None
             # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
             if self.thumbnail_size and not entry.is_dir and "://" not in entry.path and \
@@ -385,11 +394,15 @@ class FileModel(QAbstractItemModel):
                 key = None
             # (A drive that isn't mounted keeps its normal icon: its name is dimmed, and
             # mounted drives have an eject button instead - see ui/eject_button.py.)
+            if not overlays:
+                return icon                                     # (the Badges column shows them)
             if state != cloud.NONE:
                 icon = self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
             pins = self.ctx.pins
             if pins is not None and pins.contains(entry):
                 icon = self.ctx.icons.with_pin_badge(icon)      # pinned to the top: a pin in its corner
+            if entry.is_link:
+                icon = self.ctx.icons.with_link_badge(icon)     # a link (e.g. in a Pod): an arrow in its corner
             return icon
         if role == _FOREGROUND:
             if col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
@@ -404,6 +417,9 @@ class FileModel(QAbstractItemModel):
             return entry
         if role == PATH_ROLE:
             return entry.path
+        if role == _TOOLTIP and col == "badges":
+            from ..badges import badges_for, tooltip
+            return tooltip(badges_for(self.ctx, self, entry)) or None
         if role == _TOOLTIP and col == "name":
             lines = [entry.name]
             if not entry.is_dir:

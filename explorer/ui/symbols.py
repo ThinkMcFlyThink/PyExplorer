@@ -649,6 +649,28 @@ def _panes(c: Canvas, *lines) -> None:
         c.line(*line)
 
 
+@shape("pod")
+def _pod(c: Canvas) -> None:
+    c.rect(1.75, 4.75, 12.5, 6.5, 3.25)         # a pod with its peas: a folder of links
+    for x in (5.25, 8, 10.75):
+        c.dot(x, 8, 1.25)
+
+
+@shape("treemap", "usage")
+def _treemap(c: Canvas) -> None:
+    c.rect(1.75, 2.5, 12.5, 11, 1.5)
+    c.line((8.5, 2.5), (8.5, 13.5))
+    c.line((1.75, 9), (8.5, 9))
+    c.line((8.5, 7), (14.25, 7))
+    c.line((11.5, 7), (11.5, 13.5))
+
+
+@shape("link-arrow")
+def _link_arrow(c: Canvas) -> None:
+    c.line((4, 12), (12, 4))
+    c.line((6.5, 4), (12, 4), (12, 9.5))
+
+
 @shape("pin")
 def _pin(c: Canvas) -> None:
     c.poly((5.5, 1.75), (10.5, 1.75), (9.6, 3.2), (9.6, 6.6), (12, 9.3), (4, 9.3), (6.4, 6.6), (6.4, 3.2))

@@ -59,6 +59,8 @@ for folder, names in ((root, ["top.txt"]), (os.path.join(root, "a"), ["in_a.txt"
         open(os.path.join(folder, name), "w").close()
 
 ctx = build_context(app)
+for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
+    ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 main = ctx.main
 main.restore(None)
 ctx.dispatcher.start()
@@ -150,19 +152,31 @@ check(area.splitter.count() == 2 and all(not isinstance(area.splitter.widget(i),
       "...and the empty split folds away")
 
 print("ready-made layouts")
+
+
+def folders():
+    return {t.path for p in area.panels for t in p.tabs}
+
+
 tabs_before = sum(len(p.tabs) for p in area.panels)
+folders_before = folders()
 area.set_layout("grid4")
 check(len(area.panels) == 4 and area.layout_name() == "grid4", "2 × 2")
 check(sum(len(p.tabs) for p in area.panels) == tabs_before + 2, "the two new panels open a tab each")
 state = area.get_state()
+area.panels[3].active_tab.navigate(deep)
+spin(lambda: area.panels[3].active_tab.path == deep)
 area.set_layout("columns3")
-check(len(area.panels) == 3 and area.layout_name() == "columns3"
-      and sum(len(p.tabs) for p in area.panels) == tabs_before + 2, "3 side by side: no tab is lost")
+check(len(area.panels) == 3 and area.layout_name() == "columns3" and deep in folders()
+      and folders() >= folders_before, "3 side by side: no folder is lost")
+check(all(len(p.tabs) == len({t.path for t in p.tabs}) for p in area.panels),
+      "...and no panel shows the same folder twice")
 area.set_layout("rows2")
 check(len(area.panels) == 2 and area.splitter.orientation() == Qt.Orientation.Vertical, "2 stacked")
 area.toggle_split()
-check(len(area.panels) == 1 and sum(len(p.tabs) for p in area.panels) == tabs_before + 2,
-      "F3 with several panels: back to one, with every tab")
+check(len(area.panels) == 1 and folders() == folders_before | {deep}
+      and len(area.panels[0].tabs) == len(folders()),
+      "F3 with several panels: back to one, one tab per folder (the copies made by splitting merge)")
 area.toggle_split()
 check(len(area.panels) == 2 and area.layout_name() == "columns2", "F3 again: two side by side")
 area.set_layout("single")

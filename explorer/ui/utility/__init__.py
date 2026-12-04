@@ -21,6 +21,7 @@ _REGISTRY = {
     "activity": ("explorer.ui.utility.activity_tab", "ActivityTab"),
     "transfers": ("explorer.ui.transfers.tab", "TransfersTab"),
     "compress": ("explorer.ui.compress.tab", "CompressTab"),
+    "usage": ("explorer.ui.utility.usage_tab", "UsageTab"),
     "settings": ("explorer.ui.settings.tab", "SettingsTab"),
 }
 

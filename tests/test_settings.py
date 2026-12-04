@@ -122,6 +122,8 @@ def spin(seconds=0.2, cond=None):
 
 
 ctx = build_context(app)
+for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
+    ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 main = ctx.main
 main.restore(None)
 ctx.dispatcher.start()

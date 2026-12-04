@@ -23,6 +23,43 @@ from .automount import ensure_mounted
 from .base import FileSystem
 
 _HIDDEN_ATTR = 0x2   # FILE_ATTRIBUTE_HIDDEN on Windows
+# Windows links: symbolic links and directory junctions (what Pods use there). Checked by their
+# reparse TAG: OneDrive's placeholders are reparse points too, and must not count as links.
+_LINK_TAGS = {0xA000000C, 0xA0000003}        # IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT
+
+
+def is_link_entry(de) -> bool:
+    """A symlink - or, on Windows, a junction (os.DirEntry.is_symlink() says no to those)."""
+    if de.is_symlink():
+        return True
+    if IS_WINDOWS:
+        try:
+            return getattr(de.stat(follow_symlinks=False), "st_reparse_tag", 0) in _LINK_TAGS
+        except OSError:
+            return False
+    return False
+
+
+def is_link_path(path: str) -> bool:
+    """A symlink, or a Windows junction (os.path.islink says no to those)."""
+    if os.path.islink(path):
+        return True
+    if IS_WINDOWS:
+        isjunction = getattr(os.path, "isjunction", None)          # Python 3.12+
+        if isjunction is not None:
+            return isjunction(path)
+        try:
+            return getattr(os.lstat(path), "st_reparse_tag", 0) in _LINK_TAGS
+        except OSError:
+            return False
+    return False
+
+
+def link_target(path: str) -> str:
+    try:
+        return os.readlink(path)
+    except (OSError, ValueError):
+        return ""
 # Only Windows and macOS report cloud placeholder states (see core/cloud.py).
 _CLOUD_AWARE = IS_WINDOWS or IS_MAC
 
@@ -48,7 +85,7 @@ class LocalFileSystem(FileSystem):
         with os.scandir(path) as it:
             for de in it:
                 try:
-                    is_link = de.is_symlink()
+                    is_link = is_link_entry(de)
                     try:
                         st = de.stat()                     # follows links
                     except OSError:
@@ -58,7 +95,8 @@ class LocalFileSystem(FileSystem):
                     continue                               # vanished while listing
                 entry = FileEntry(de.name, de.path, path, is_dir,
                                   0 if is_dir else st.st_size, st.st_mtime,
-                                  is_link, _is_hidden(de.name, st))
+                                  is_link, _is_hidden(de.name, st),
+                                  {"link_target": link_target(de.path)} if is_link else None)
                 if _CLOUD_AWARE:
                     entry.cloud = state_from_stat(st)
                 yield entry
@@ -142,7 +180,15 @@ class LocalFileSystem(FileSystem):
         os.rmdir(path)
 
     def remove_tree(self, path: str, token=None) -> None:
-        if os.path.isdir(path) and not os.path.islink(path):
+        if is_link_path(path):
+            # A link (every item in a Pod is one): remove the LINK, never what it points to.
+            # (A Windows junction or folder link goes with rmdir; anything else with remove.)
+            if IS_WINDOWS and os.path.isdir(path):
+                os.rmdir(path)
+            else:
+                os.remove(path)
+            return
+        if os.path.isdir(path):
             def retry(func, p, _exc):   # clear read-only flag (Windows) and retry once
                 os.chmod(p, stat_mod.S_IWRITE)
                 func(p)

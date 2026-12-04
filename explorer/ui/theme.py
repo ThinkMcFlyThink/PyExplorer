@@ -383,8 +383,20 @@ class ThemeManager:
                                  margin: 1px; }}
         QTabBar::close-button:hover {{ image: url("{close_hover}"); background: {p['chrome_hover']}; }}
         QTabBar QToolButton {{ background: {p['surface']}; border: none; border-bottom: {line}; }}
-        QToolButton#NewTabButton {{ border: none; border-bottom: {line}; border-radius: 0; padding: 0; }}
-        QToolButton#NewTabButton:hover {{ background: {p['chrome_hover']}; }}
+        QToolButton#NewTabButton, QToolButton#SplitTabButton {{ border: none; border-bottom: {line};
+                                                                border-radius: 0; padding: 0; }}
+        QToolButton#NewTabButton:hover, QToolButton#SplitTabButton:hover {{ background: {p['chrome_hover']}; }}
+        QToolButton#SplitTabButton::menu-indicator {{ image: none; width: 0; }}
+        /* vertical tabs (a list down one side): the line is on the inner side, not below */
+        QWidget#TabStrip[side="left"] {{ border-bottom: none; border-right: {line}; }}
+        QWidget#TabStrip[side="right"] {{ border-bottom: none; border-left: {line}; }}
+        QWidget#TabStrip[side="left"] QToolButton#NewTabButton, QWidget#TabStrip[side="left"] QToolButton#SplitTabButton,
+        QWidget#TabStrip[side="right"] QToolButton#NewTabButton,
+        QWidget#TabStrip[side="right"] QToolButton#SplitTabButton {{ border-bottom: none; }}
+        /* a dock's slim title (the sidebar's "PLACES", when the panes may be moved) */
+        QWidget#DockTitle {{ background: {p['surface']}; }}
+        QLabel#DockTitleLabel {{ color: {p['line_soft']}; font-size: 7pt; }}
+        QWidget#DockTitle:hover QLabel#DockTitleLabel {{ color: {p['fg_dim']}; }}
         QTabWidget::pane {{ border: {line}; top: -1px; background: {p['bg']}; }}
         QTabWidget QTabBar::tab:selected {{ border-top: 2px solid {p['accent']}; }}
 

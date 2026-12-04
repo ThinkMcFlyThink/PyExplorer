@@ -35,7 +35,7 @@ DEFAULT: List[str] = [
     "@new", SEPARATOR,
     "edit.cut", "edit.copy", "edit.paste", "edit.rename", "edit.trash", SEPARATOR,
     "@sort", "@views", "view.hidden", SEPARATOR,
-    "window.sidebar", "@split", "window.terminal", "window.info", SEPARATOR,
+    "window.sidebar", "window.terminal", "window.info", SEPARATOR,
     "tools.rename", "tools.history", "tools.transfers", "tools.activity",
     SPACER, "@search", "net.new", "tools.preferences",
 ]
@@ -74,7 +74,7 @@ def _new_button(bar: "MainToolbar") -> QWidget:
     a = bar.ctx.actions.qaction
 
     def fill(menu: QMenu) -> None:
-        for action_id in ("file.new_folder", "file.new_file"):
+        for action_id in ("file.new_folder", "file.new_file", "file.new_pod"):
             menu.addAction(a(action_id))
         menu.addSeparator()
         menu.addAction(a("tab.new"))

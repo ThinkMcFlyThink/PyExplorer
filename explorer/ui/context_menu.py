@@ -103,6 +103,9 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     if single and single.parent == "computer://":         # Computer view: a drive -> Mount / Unmount / Eject
         for label, fn, icon in cmds.drive_actions(single.path):
             _add(menu, label, fn, icon)
+        if single.is_dir and not single.path.startswith(("device://", "computer://")) and \
+                ctx.vfs.resolve(single.path).is_local:
+            _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
     if single and not single.is_dir:
         _open_with_menu(menu, ctx, single)
     archives_here = [e for e in entries if ops is not None and ops.is_archive(e)]
@@ -113,6 +116,8 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     if read_only:
         menu.addSeparator()
         _add(menu, "Extract…", lambda: ops.extract_selection(entries), a("file.extract").icon())
+    if single and single.is_link and local:
+        _add(menu, "Show the original", lambda: cmds.show_original(single.path), ctx.icons.symbol("link-arrow"))
     if tab.search_mode and single:
         _add(menu, "Open containing folder", lambda: tab.navigate(single.parent, select=[single.path]),
              ctx.icons.folder())
@@ -171,6 +176,8 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         _category_menu(menu, ctx, dir_paths)
         _add(menu, "Search in " + ("this folder…" if single else "these folders…"),
              lambda: cmds.open_search(dir_paths), a("edit.search").icon())
+        if single and local:
+            _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
     menu.addSeparator()
     _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
     return menu
@@ -214,6 +221,8 @@ def build_background_menu(ctx, tab) -> QMenu:
         new = menu.addMenu(a("file.new_folder").icon(), "Create new")
         _add(new, "Folder…", lambda: cmds.new_folder(tab), a("file.new_folder").icon(), "file.new_folder", ctx)
         _add(new, "Empty file…", lambda: cmds.new_file(tab), a("file.new_file").icon())
+        if ctx.vfs.resolve(folder).is_local:
+            _add(new, "Pod… (a folder of links)", lambda: cmds.new_pod(tab), a("file.new_pod").icon())
         _add(menu, "Paste", lambda: cmds.paste(folder), a("edit.paste").icon(), "edit.paste", ctx,
              enabled=cmds.can_paste())
         menu.addSeparator()
@@ -240,6 +249,9 @@ def build_background_menu(ctx, tab) -> QMenu:
         _add(menu, "Search in this folder…", lambda: cmds.open_search([folder]), a("edit.search").icon(),
              "edit.search", ctx)
         _add(menu, "Bulk rename in this folder…", lambda: cmds.open_rename([]), a("tools.rename").icon())
+        if ctx.vfs.resolve(folder).is_local:
+            _add(menu, "Analyse disk usage of this folder", lambda: cmds.open_disk_usage(folder),
+                 a("tools.usage").icon())
         _add(menu, "Properties", lambda: cmds.properties_of_path(folder), a("file.properties").icon())
     ctx.actions.sync_checks()
     return menu

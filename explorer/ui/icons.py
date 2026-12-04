@@ -577,6 +577,91 @@ class PinBadgeEngine(QIconEngine):
         p.restore()
 
 
+class PodBadgeEngine(QIconEngine):
+    """A folder with a pod in its corner - a capsule in the accent colour with three peas:
+    a Pod, a folder of links (core/pods.py)."""
+
+    def __init__(self, base: QIcon, fill: str, ring: str) -> None:
+        super().__init__()
+        self.base, self.fill, self.ring = base, fill, ring
+        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+
+    def clone(self):
+        return PodBadgeEngine(self.base, self.fill, self.ring)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return size
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        key = (size.width(), size.height(), _mode_key(mode))
+        pm = self._cache.get(key)
+        if pm is None:
+            pm = QPixmap(size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRect(0, 0, size.width(), size.height())
+            self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+            s = min(rect.width(), rect.height())
+            w = max(10.0, min(34.0, s * 0.62))
+            h = w * 0.52
+            pod = QRectF(rect.right() + 1 - w, rect.bottom() + 1 - h - s * 0.04, w, h)
+            p.setPen(QPen(QColor(self.ring), max(1.5, h * 0.18)))
+            p.setBrush(QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill))
+            p.drawRoundedRect(pod, h / 2, h / 2)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.ring))
+            r = h * 0.17
+            for f in (0.27, 0.5, 0.73):
+                p.drawEllipse(QPointF(pod.left() + pod.width() * f, pod.center().y()), r, r)
+            p.end()
+            self._cache[key] = pm
+        return pm
+
+    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+
+class SymbolBadgeEngine(QIconEngine):
+    """An icon with a small line symbol on a tile in its bottom-right corner: the arrow of a link
+    (like a shortcut's arrow on Windows) - e.g. every item in a Pod."""
+
+    def __init__(self, base: QIcon, shape: str, ink: str, tile: str) -> None:
+        super().__init__()
+        self.base, self.shape, self.ink, self.tile = base, shape, ink, tile
+        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+
+    def clone(self):
+        return SymbolBadgeEngine(self.base, self.shape, self.ink, self.tile)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return size
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        key = (size.width(), size.height(), _mode_key(mode))
+        pm = self._cache.get(key)
+        if pm is None:
+            pm = QPixmap(size)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            rect = QRect(0, 0, size.width(), size.height())
+            self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+            s = min(rect.width(), rect.height())
+            b = max(8.0, min(24.0, s * 0.42))
+            tile = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self.tile))
+            p.drawRoundedRect(tile, b * 0.2, b * 0.2)
+            symbols.draw(p, tile.adjusted(b * 0.08, b * 0.08, -b * 0.08, -b * 0.08), self.shape, QColor(self.ink))
+            p.end()
+            self._cache[key] = pm
+        return pm
+
+    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+
 class IconProvider:
     def __init__(self, ctx) -> None:
         self.ctx = ctx
@@ -621,6 +706,18 @@ class IconProvider:
             icon = self._badged[key] = QIcon(PinBadgeEngine(base, fill, ring))
         return icon
 
+    def with_link_badge(self, base: QIcon) -> QIcon:
+        """``base`` with a link arrow in its corner: a link to an item kept elsewhere."""
+        pal = self.ctx.theme.palette
+        ink, tile = pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff")
+        key = ("link", base.cacheKey(), ink, tile)
+        icon = self._badged.get(key)
+        if icon is None:
+            if len(self._badged) > 4000:
+                self._badged.clear()
+            icon = self._badged[key] = QIcon(SymbolBadgeEngine(base, "link-arrow", ink, tile))
+        return icon
+
     def app_icon(self) -> QIcon:
         """PyExplorer's own icon for windows and the taskbar: the folder, as plain pictures.
         Pictures, not a painted icon engine: the operating system asks for it at odd times
@@ -644,7 +741,21 @@ class IconProvider:
         return icon
 
     def folder_for(self, path: str) -> QIcon:
+        pods = getattr(self.ctx, "pods", None)
+        if pods is not None and pods.is_pod(path):
+            return self.pod_folder(self.folder_color(path))
         return self.folder(self.folder_color(path))
+
+    def pod_folder(self, color: Optional[str] = None) -> QIcon:
+        """A Pod's icon: the folder (in its colour) with a pod in its corner."""
+        color = color or self.ctx.theme.palette.get("folder", "#e3b04b")
+        pal = self.ctx.theme.palette
+        key = ("pod", color, pal.get("accent", ""), pal.get("bg", ""))
+        icon = self._badged.get(key)
+        if icon is None:
+            icon = self._badged[key] = QIcon(PodBadgeEngine(self.folder(color), pal.get("accent", "#3d8fe0"),
+                                                            pal.get("bg", "#ffffff")))
+        return icon
 
     # -- special locations -----------------------------------------------------
     def special(self, kind: str) -> QIcon:

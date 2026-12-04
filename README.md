@@ -2,7 +2,7 @@
 
 A fast, modular, cross-platform file explorer written in Python with Qt (PySide6).
 
-![Tree view](docs/screenshots/tree.png)
+![PyExplorer on its own source folder: two panels (the active one outlined), pinned items and the Badges column, Disk usage with its treemap, the Info panel and the terminal](docs/screenshots/overview.png)
 
 Built around one idea: **every part is a separate, replaceable piece**. Views,
 file systems, search, file operations, the terminal and the sidebar each live in
@@ -44,13 +44,14 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 
 | | |
 |---|---|
-| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning](#pinning-items-to-the-top). |
+| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. Right-click the column header to choose columns. **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning and badges](#pinning-items-to-the-top-and-badges). |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
-| **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. |
+| **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. Drag a tab down and drop it on the other panel's tab bar to move it there. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. **Vertical tabs**: a list down the left or right side of each panel (*Settings → Behaviour → Tabs*). |
 | **Split view (F3)** | Commander-style two panels, or **any layout you like** (as in Terminator): split any panel right (Ctrl+Shift+E) or down (Ctrl+Shift+O), close one (Ctrl+Shift+W), or pick a ready-made layout (two side by side, two stacked, three, 2 × 2, one big + two). New tabs open on the side they were opened from. Shift+F5 / Shift+F6 copy / move to the other panel. F6 goes round the panels. See [Split view and panel layouts](#split-view-and-panel-layouts). |
 | **Info panel (Alt+P)** | Details about the selected item on the right, far beyond size and date: every stream of a video (codec, resolution, HDR, audio languages, subtitles, chapters) with a frame from it, book covers and series, page counts, camera EXIF, PDF pages, what is inside archives, fonts drawn in their own face, and more. Does nothing at all while closed. See [The Info panel](#the-info-panel-altp). |
-| **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate. Ctrl+Shift+C / Ctrl+Shift+V copy/paste. |
+| **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate. Ctrl+Shift+C / Ctrl+Shift+V copy/paste. It fits between the sidebar and the Info panel, or spans the whole width (*Settings → Terminal*). |
+| **Side panes** | The sidebar, terminal and Info panel can be dragged by their title bars to any edge of the window, or out of it (*Settings → Appearance → Lock the side panes* keeps them put). |
 | **Sidebar** | Entirely user-defined categories. Add any folder, drive or network location to any category. Rename, reorder and delete categories. Drag items between them. Drag folders in from a view (or another app). Click a category's header (▾ / ▸ at its end) to fold it away. F9 toggles it. **Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted *right now*. See [Drives, mounts and cloud storage](#drives-mounts-and-cloud-storage). |
 | **Search (Ctrl+F)** | A **Search tab**: one or many folders/drives/shares, or the whole computer. Searches names as you type, Voidtools-Everything style, from an index: milliseconds over millions of files. Also text **inside** files, size, date, type, extensions, hidden files and excluded folders. Results are a normal file list: open, drag, copy, delete, rename. See [Search tab](#the-search-tab-ctrlf). |
 | **Rename (Ctrl+F2)** | A **Rename tab** in the spirit of Bulk Rename Utility: Replace, Case, Remove, Move/Copy, Add, Numbering and Extension rules, with **Before / After** columns, conflict checks, safe renaming (swaps and chains) and Undo. F2 with several items selected opens it too. See [Rename tab](#the-rename-tab-ctrlf2). |
@@ -62,6 +63,8 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Folder colours** | Right-click a folder → Folder colour (palette or custom). |
 | **Cloud files** | OneDrive, Dropbox, Google Drive and iCloud folders are detected automatically. Each file gets a small badge showing the sync app's own icon, taken from the installed program: **greyed out + faded file** = cloud only, **full colour** = on this device, **full colour + dot** = always kept on this device. The tooltip and an optional **Status** column (right-click the column header) say it in words. On Windows, right-click → *Always keep on this device* / *Free up space*. Thumbnails and checksums never download cloud-only files by accident. *Show in system file manager* opens Explorer/Finder for OneDrive extras like Share or Version history. See [Cloud files](#cloud-files) below. |
 | **Network** | **SMB/Samba** (TrueNAS, Synology, QNAP, Windows PCs), SFTP, FTP and FTPS, saved like WinSCP's site manager (Connect… button), or just typed in the address bar. Copy, paste, drag, search and the filter work like on any other folder. Shares already mounted by your system (Nemo/GVFS, `/etc/fstab`, `mount`, rclone) show up by themselves under Computer and in the sidebar's Network section. See [Network shares](#network-shares-smb--truenas). |
+| **Disk usage** | What takes up the space, in the spirit of WizTree: a folder tree biggest first with % bars, file types, the largest files and a **treemap**. Right-click a folder or drive → *Analyse disk usage*. See [Disk usage](#disk-usage). |
+| **Pods** | Folders of **links**: copy or drop files and folders into a Pod and they appear there without moving; deleting a Pod removes only the links. See [Pods](#pods). |
 | **Archives** | Zip, 7z, RAR, tar, ISO… **open like folders** (double-click): browse, open files, copy things out. **Extract** with a preview of the result (new folders, files that already exist, what is renamed), or *Extract here*. **Compress** to zip, 7z or tar in a window or a tab, with level, password, split volumes and exclusions. See [Archives](#archives-zip-7z-tar). |
 | **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, conflict dialog (replace / skip / keep both), progress + cancel in the status bar, properties with folder size and SHA-256. |
 | **Session** | Tabs (including Search, Rename and History tabs with their settings), panels, split, per-tab history, scroll position, selection, expanded tree folders, window/dock layout and terminal state are all restored on the next start, and autosaved every 20 s. |
@@ -92,10 +95,14 @@ entry to insert it).
 
 ## Utility tabs
 
-Search, Rename, History and Activity open as **utility tabs**: they sit in the tab bar beside folder tabs,
-can be moved between the split panels, are saved with the session and reopen with
-Ctrl+Shift+T. They look different on purpose: an accent-tinted tab, and a tinted header
-band across the top.
+Search, Rename, History, Activity, Settings and Disk usage open in **a window of their own** by
+default, like Transfers and Compress. Each has a button to move it into the main window **as a
+tab** ("Open as tab") and back ("Open in a window"), and *Settings → Behaviour → Utilities open
+in* chooses where each one starts. As tabs they sit in the tab bar beside folder tabs, can be
+moved between panels, are saved with the session and reopen with Ctrl+Shift+T; they look
+different on purpose: an accent-tinted tab, and a tinted header band across the top. A
+utility in a window opens folders in the main window's current panel; Ctrl+W or Esc closes
+the window.
 
 ### The Search tab (Ctrl+F)
 
@@ -369,7 +376,7 @@ selected folder's contents in a column on its right, as in macOS Finder:
 - As many columns as fit are shown on the left; the address bar always shows the whole way.
 - Files can be dropped on folders in any column.
 
-## Pinning items to the top
+## Pinning items to the top and badges
 
 Right-click files or folders → **Pin to top** (or *Edit → Pin to top / unpin*, which you can
 give a shortcut in *Settings → Keyboard*). Pinned items come first in their folder whatever the
@@ -377,14 +384,21 @@ sort order, like a small group of their own:
 
 - among themselves they follow the sorting (by name, size, type or date, ascending or
   descending, folders first or not), so they behave like the rest, just above it;
-- their icon gets a small **pin** in its top-right corner (and the tooltip says *Pinned to
-  the top*); in Details, Tree and Columns a thin line separates them from the rest;
+- a **pin** marks them (see Badges below); in Details, Tree and Columns a thin line
+  separates them from the rest;
 - it works in every view, inside folders opened in Tree view, in the Columns view's other
   columns, on network shares and inside archives;
 - a pin belongs to its folder: the same name elsewhere isn't pinned. Renaming an item in
   PyExplorer keeps its pin. Right-click → **Unpin** puts it back in its place.
 
 Pins are saved in `pins.json` (see [Where settings live](#where-settings-live)).
+
+**Badges** are the small marks an item can carry: the pin, its cloud state (OneDrive, Dropbox…:
+faded when it is only online, a dot when it is always kept on this device) and a link arrow
+(links, like everything in a Pod). In Details and Tree they have a **Badges** column of their
+own (after Name), so the icons stay clean; point at one to see what it means. Hide that column
+(right-click the column header) - or use Icons, List or Columns - and the badges go back on the
+icons, each in its own corner.
 
 ## Split view and panel layouts
 
@@ -399,10 +413,55 @@ like terminals in Terminator:
 | **Close panel** (Ctrl+Shift+W) | Its tabs move to the panel you used before it, so nothing is lost. |
 | **Layouts** | *One panel*, *Two side by side*, *Two, one above the other*, *Three side by side*, *Four (2 × 2)*, *One big, two on the right*. Panels and tabs are kept; panels that don't fit hand their tabs over. |
 
-They are in *View → Panels* and in the drop-down of the toolbar's split button. Drag the
-lines between panels to resize them. "The other panel" (Shift+F5 / Shift+F6, *Move tab to
-other panel*) is the one you used last; F6 goes round them all. The layout, sizes and every
-panel's tabs come back next time.
+They are in *View → Panels* and in the menu of the **split button** at the right end of each
+panel's tab bar, next to "+" (it acts on that panel; *Settings → Toolbar* can also put a
+split button on the toolbar). With more than one panel, the active one has an **outline** in
+the theme's accent colour. Drag the lines between panels to resize them. "The other panel"
+(Shift+F5 / Shift+F6, *Move tab to other panel*) is the one you used last; F6 goes round them
+all. When panels are put back together (F3, fewer panels, closing one), a folder that is
+already open there isn't added twice, so splitting and joining never leaves copies of the
+same tab. The layout, sizes and every panel's tabs come back next time.
+
+**Vertical tabs.** *Settings → Behaviour → Tabs → Tab bar* puts the tabs in a list down the
+left or right side of each panel (drag its edge to make it wider): each tab is a row with its
+icon, its name and a close button, and the "+" and split buttons sit at the top.
+
+## Disk usage
+
+Right-click a folder or a drive (also in the Computer view) → **Analyse disk usage**, or *Tools →
+Disk usage…* for the current folder. It reads everything below - several folders at once, links
+not followed (nothing counts twice), staying on that drive - and shows, in the spirit of WizTree:
+
+- **the tree**, biggest first, folders and files together, each with a bar for its share of its
+  folder, its size, the space it really takes on the disk, and how many files and folders it holds;
+- **Types**: every extension with its total size, share and count. Choose one and its files light
+  up in the treemap;
+- **Largest files**: the thousand biggest, wherever they are;
+- **the treemap**: every file a block as big as the space it takes, folders as frames around their
+  files, coloured by kind of file. It shows the folder selected in the tree; click a block to select
+  it, double-click a folder to go into it, ▲ to go back up.
+
+Right-click anything to open it, show it in its folder, rescan a folder or delete it: the totals
+follow straight away. *Change folder…* and *Rescan* are at the top. It opens in a window of its own
+(or as a tab: its button).
+
+## Pods
+
+A **Pod** is a folder of links. *Right-click empty space → Create new → Pod…* (or *File → New Pod…*)
+makes one. Copy, paste or drop files and folders **into** it and PyExplorer puts a **link** there
+to each instead of a copy: every program sees them in the Pod, but they stay where they are, and
+changing one changes the original. Deleting the Pod removes **only the links** - the files and
+folders they lead to are never touched (anything saved straight into the Pod, not a link, is kept).
+Deleting an item inside a Pod removes that link only.
+
+A Pod is a normal folder otherwise: colour it, pin it, add it to the sidebar, rename or move it.
+Its icon has a small green pod in the corner, the Type column says *Pod*, and its items carry the
+link arrow; right-click one → *Show the original*. A hidden `.pyexplorer-pod` file inside marks it,
+so it stays a Pod when moved or renamed, even by other programs.
+
+Links are symbolic links on Linux and macOS. On Windows, folders become directory junctions (no
+special rights needed) and files symbolic links when Windows allows them (Developer Mode),
+otherwise hard links (which only work on the same drive).
 
 ## Archives (zip, 7z, tar…)
 
@@ -629,7 +688,7 @@ states a few times over the next 30 seconds.
 ## Where settings live
 
 `%APPDATA%\PyExplorer` (Windows) · `~/Library/Application Support/PyExplorer` (macOS) · `~/.config/pyexplorer` (Linux).
-They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `connections.json`, `session.json`.
+They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `connections.json`, `session.json`.
 `saved_logins.json` lists which servers have a remembered login (no passwords; those are in
 the system keyring, or in `credentials.json` if there is no keyring).
 Set `PYEXPLORER_CONFIG_DIR` to use another folder (e.g. a portable install).
@@ -658,6 +717,7 @@ explorer/
     file_history.py        the History tab's record of renames/moves/copies/deletes, saved within a budget
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
     pins.py                items pinned to the top of their folder (by folder; follows renames)
+    pods.py                Pods: folders of links (the list of Pods + the marker file)
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
@@ -675,6 +735,8 @@ explorer/
     content_search.py      text inside files (memory-mapped regex; chunked for network files)
     bulk_rename.py         safe batch renaming (swaps, chains, case-only) + undo
     archives.py            zip / tar / 7-Zip: list, read, plan + extract (safely), create
+    disk_usage.py          Disk usage: the parallel scan, totals per folder, types, largest files
+    pod_links.py           the links in a Pod (symlinks; junctions / hard links on Windows)
     transfer_engine.py     PyExplorer's copy/move: plan, space check, copy+checksum, verify, continue on errors
     block_devices.py       disks plugged in but not mounted (lsblk); mount / unmount / eject (udisksctl)
     drive_usage.py         how full each drive is: statvfs, rclone mounts, `rclone about` for cloud folders
@@ -697,6 +759,9 @@ explorer/
                            header.py (bold column titles + scroll bar below them, for every list with columns)
     tab.py                 one tab (controller)          panel.py  a tab bar and its tabs
     panel_area.py          the panels: any mix of splits (a tree of splitters), ready-made layouts
+    tab_container.py       tab bar (top, or a list down a side) + "+" and split buttons + pages
+    badges.py              pin / cloud / link marks: on the icons, or in the Badges column
+    elided_label.py        labels that shorten their text instead of widening their bar
     archive_ops.py         what menus do with archives: browse, extract (here / to / dialog), compress
     extract_dialog.py      the Extract dialog and its preview     archive_mime.py  files from archives for other apps
     compress/              the Compress panel: panel.py, controller.py (window / tab, the archives made), tab.py
@@ -710,7 +775,8 @@ explorer/
                            keyboard.py, toolbar_page.py, logins.py (the pages that are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
     utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
-                           activity_tab.py (+ the registry that also lists the Transfers and Settings tabs)
+                           activity_tab.py, usage_tab.py (Disk usage + its treemap), window.py (any of them in a
+                           window of its own) (+ the registry that also lists the Transfers and Settings tabs)
     transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, window.py, tab.py, controller.py
     taskbar.py             taskbar / dock progress (Windows, Unity launcher API, XApp)
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
@@ -774,6 +840,9 @@ python tests/test_gestures.py      # each gesture off (nothing happens) and on, 
 python tests/test_archives.py      # every archive format made, listed, read back, extracted; preview = result; UI
 python tests/test_layouts.py       # Columns view, and panel layouts (split right/down, close, presets, restart)
 python tests/test_pins.py          # pinning: the store, pinned-first sorting, icons, Tree / Columns, renames
+python tests/test_pods.py          # Pods: links not copies, deleting never touches the originals, the UI
+python tests/test_usage.py         # Disk usage: totals, links not followed, rescans, treemap layout, the UI
+python tests/test_chrome.py        # utility windows, vertical tabs, split button, outline, panes, badges, graph
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed
 python tests/test_rename.py        # every rename rule, conflict checks, swaps/chains/undo on disk
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)
@@ -795,8 +864,9 @@ python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshot
 - **No undo** for file operations yet.
 - Tested on Linux. Windows- and macOS-specific code paths (drive list, recycle
   bin, Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
-  Photos with next/previous, the taskbar icon) are written but not tested on those
-  systems. The cloud logic is tested with simulated attributes.
+  Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
+  opened through Explorer) are written but not tested on those systems. The cloud logic
+  is tested with simulated attributes.
 - Servers aren't discovered automatically yet: type the address once or save it with Connect….
 - Archives are read-only when browsed: files can't be added to or removed from an existing
   archive (extract, change, compress again). Archives on network shares open in their app;
@@ -804,5 +874,9 @@ python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshot
   browsed and extracted with their password; 7z archives whose file NAMES are encrypted
   can't be opened yet.
 - Permissions/ACLs can't be viewed or edited from PyExplorer yet.
+- Disk usage reads folders one by one (as fast as several threads allow - about a million
+  files in 20 s on an SSD); it can't read the NTFS master file table the way WizTree does.
+- Utility windows (Search, Rename… in a window of their own) are not reopened at start-up;
+  as tabs they are.
 - Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them
   through a more complex API.

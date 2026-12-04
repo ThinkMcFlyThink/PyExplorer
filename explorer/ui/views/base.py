@@ -76,10 +76,21 @@ class FileDelegate(QStyledItemDelegate):
             self._paint_drive(view, painter, option, index)
             return
         super().paint(painter, option, index)
+        if index.column() and index.model().columns[index.column()] == "badges":
+            self._paint_badges(view, painter, option, index)
         if self._group_line:
             pins = view.ctx.pins
             if pins is not None and pins.has_any():
                 self._pinned_line(view, pins, painter, option, index)
+
+    @staticmethod
+    def _paint_badges(view, painter, option, index) -> None:
+        """The Badges column: pin, cloud state, link... side by side (ui/badges.py)."""
+        from .. import badges
+        entry = index.model().entry(index)
+        if entry is not None:
+            badges.paint(painter, option.rect, badges.badges_for(view.ctx, index.model(), entry),
+                         view.ctx.theme.palette)
 
     @staticmethod
     def _pinned_line(view, pins, painter, option, index) -> None:

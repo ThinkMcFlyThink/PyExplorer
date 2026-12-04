@@ -109,6 +109,7 @@ class BrowserTab(ViewHost, QWidget):
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting_changed),
             bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self._refresh_look()),
+            bus.subscribe(Topics.PODS_CHANGED, lambda **_: (self._refresh_look(), self.panel.refresh_tab_label(self))),
             bus.subscribe(Topics.PINS_CHANGED, self._on_pins_changed),
             bus.subscribe(Topics.CLIPBOARD_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.DEVICES_CHANGED, self._on_devices_changed),
@@ -217,7 +218,8 @@ class BrowserTab(ViewHost, QWidget):
             self.view.setFocus()
 
     def _update_columns(self) -> None:
-        cols = ["name"] + [c for c in self.ctx.settings.get("view.visible_columns", ["name", "size", "type", "modified"])
+        visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+        cols = ["name"] + (["badges"] if "badges" in visible else []) + [c for c in visible
                            if c in ("size", "type", "modified", "status")]
         self.qmodel.set_columns(cols)
 
@@ -240,6 +242,8 @@ class BrowserTab(ViewHost, QWidget):
         icons = self.ctx.icons
         if self.path.startswith("computer://"):
             return icons.special("computer")
+        if self.ctx.pods is not None and self.ctx.pods.is_pod(self.path):
+            return icons.folder_for(self.path)                 # a Pod: its own icon
         if self.path.startswith("archive://"):                # inside a zip / 7z...: the archive's icon
             archive = self.ctx.vfs.archive.archive_file(self.path)
             return icons.file(FileEntry(os.path.basename(archive), archive, os.path.dirname(archive), False))
@@ -450,6 +454,10 @@ class BrowserTab(ViewHost, QWidget):
     def _on_scan_done(self, count: int) -> None:
         self._loading = False
         batch, self._incoming = self._incoming, []
+        if self.ctx.pods is not None and self.ctx.vfs.resolve(self.path).is_local:
+            # A Pod made elsewhere, or moved: its marker says so (core/pods.py).
+            self.ctx.pods.notice(self.path, [e.name for e in batch] if (self._soft or self._first_batch)
+                                 else [e.name for e in self.listing.all_entries] + [e.name for e in batch])
         if self._soft or self._first_batch:
             self.listing.reset(batch)
         elif batch:

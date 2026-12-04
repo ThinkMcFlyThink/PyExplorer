@@ -42,6 +42,7 @@ class _GridBase(ViewBehaviour, QListView):
 
     def configure_model(self, model) -> None:
         model.set_tree_enabled(False)
+        model.shows_columns = False             # no columns: badges go on the icons
         self.configure_thumbnails()
 
     def cell_size(self) -> QSize:

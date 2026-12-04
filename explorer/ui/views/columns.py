@@ -212,6 +212,7 @@ class ColumnsView(ViewBehaviour, QListView):
     def configure_model(self, model) -> None:
         model.set_tree_enabled(False)
         model.thumbnail_size = 0
+        model.shows_columns = False             # badges go on the icons
         self.connect_model(model.modelReset, self._on_model_reset)
 
     # ==================================================================

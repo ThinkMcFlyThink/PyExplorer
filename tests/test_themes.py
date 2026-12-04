@@ -80,6 +80,8 @@ from explorer.app import build_context  # noqa: E402
 
 app = QApplication([])
 ctx = build_context(app)
+for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
+    ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 ctx.main.restore(None)
 ctx.dispatcher.start()
 ctx.main.resize(1000, 650)

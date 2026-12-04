@@ -8,7 +8,11 @@ MainWindow - lays out the pieces:
     └ status bar ──────────────────────────────────────────────────────────┘
 
 The sidebar, terminal and info panel are QDockWidgets: they can be resized,
-moved to another edge or floated, and Qt remembers their layout between sessions.
+moved to another edge or floated (drag them by their title: "Places", the
+terminal's bar, the Info bar), and Qt remembers their layout between sessions.
+Settings -> Appearance -> "Lock the side panes" keeps them where they are.
+The terminal fits between the sidebar and the Info panel, or spans the whole
+width (Settings -> Terminal).
 
 This class owns very little logic: showing/hiding things, and saving the
 window + session on exit. The toolbar is its own piece (toolbar.py).
@@ -19,7 +23,7 @@ import base64
 import logging
 
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtWidgets import QDockWidget, QMainWindow, QWidget
+from PySide6.QtWidgets import QDockWidget, QHBoxLayout, QLabel, QMainWindow, QWidget
 
 from .. import APP_NAME
 from ..core.events import Topics
@@ -45,6 +49,23 @@ def _unb64(text: str) -> QByteArray:
         return QByteArray()
 
 
+class _DockTitle(QWidget):
+    """A slim grip along the top of a dock that has no bar of its own (the sidebar): drag it
+    to move the dock, double-click it to float it (QDockWidget does both: we ignore the mouse)."""
+
+    def __init__(self, what: str, parent=None) -> None:
+        super().__init__(parent, objectName="DockTitle")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        grip = QLabel("⠶⠶⠶", self, objectName="DockTitleLabel")
+        grip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(grip, 1)
+        self.setFixedHeight(10)
+        self.setToolTip(f"Drag to move the {what} to another side of the window, or out of it")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, ctx) -> None:
         super().__init__()
@@ -63,17 +84,17 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(ctx)
         self.sidebar_dock = QDockWidget("Places", self, objectName="SidebarDock")
         self.sidebar_dock.setWidget(self.sidebar)
-        self.sidebar_dock.setTitleBarWidget(QWidget())          # no title bar: cleaner look
-        self.sidebar_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable)
+        self._sidebar_title = _DockTitle("sidebar")              # (when the panes may be moved)
+        self._no_title = QWidget()                               # (when they are locked: cleaner)
+        self.sidebar_dock.setTitleBarWidget(self._no_title)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.sidebar_dock)
         self.resizeDocks([self.sidebar_dock], [230], Qt.Orientation.Horizontal)
 
         self.terminal = TerminalPane(ctx)
         self.terminal_dock = QDockWidget("Terminal", self, objectName="TerminalDock")
         self.terminal_dock.setWidget(self.terminal)
-        self.terminal_dock.setTitleBarWidget(QWidget())
-        self.terminal_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable |
-                                       QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.terminal.layout().removeWidget(self.terminal.bar)
+        self.terminal_dock.setTitleBarWidget(self.terminal.bar)  # its own bar is its title: drag it
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.terminal_dock)
         self.resizeDocks([self.terminal_dock], [240], Qt.Orientation.Vertical)
         self.terminal_dock.hide()
@@ -81,14 +102,14 @@ class MainWindow(QMainWindow):
         self.info = InfoPanel(ctx)
         self.info_dock = QDockWidget("Info", self, objectName="InfoDock")
         self.info_dock.setWidget(self.info)
-        self.info_dock.setTitleBarWidget(QWidget())
-        self.info_dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable |
-                                   QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self.info.layout().removeWidget(self.info.bar)
+        self.info_dock.setTitleBarWidget(self.info.bar)          # its own bar is its title: drag it
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
         self.resizeDocks([self.info_dock], [310], Qt.Orientation.Horizontal)
         self.info_dock.hide()
 
         self.setStatusBar(StatusBar(ctx, self))
+        self.apply_docks()
         self._unsubs = [ctx.bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, self._on_location)]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
 
@@ -108,6 +129,22 @@ class MainWindow(QMainWindow):
         if self.isVisible():                            # (before the first show, restore() decides)
             self.sidebar_dock.setVisible(bool(s.get("appearance.show_sidebar", True)))
         self.ctx.actions.sync_checks()
+
+    def apply_docks(self) -> None:
+        """The side panes: movable or locked, and how wide the terminal is (settings)."""
+        s = self.ctx.settings
+        D, F = Qt.DockWidgetArea, QDockWidget.DockWidgetFeature
+        full = s.get("terminal.span", "between") == "full"
+        self.setCorner(Qt.Corner.BottomLeftCorner, D.BottomDockWidgetArea if full else D.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, D.BottomDockWidgetArea if full else D.RightDockWidgetArea)
+        locked = bool(s.get("appearance.lock_panes", False))
+        features = F.NoDockWidgetFeatures if locked else F.DockWidgetMovable | F.DockWidgetFloatable
+        for dock in (self.sidebar_dock, self.terminal_dock, self.info_dock):
+            dock.setFeatures(features)
+            dock.setAllowedAreas(D.AllDockWidgetAreas)
+        wanted = self._no_title if locked else self._sidebar_title
+        if self.sidebar_dock.titleBarWidget() is not wanted:
+            self.sidebar_dock.setTitleBarWidget(wanted)
 
     def createPopupMenu(self):                          # noqa: N802 - right-click on the toolbar or a bar
         return self.toolbar.context_menu(self)

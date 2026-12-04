@@ -26,6 +26,7 @@ class AppContext:
         self.clipboard: Any = None       # core.clipboard.FileClipboard (which items are "cut")
         self.folder_colors: Any = None   # core.folder_colors.FolderColors
         self.pins: Any = None            # core.pins.Pins (items pinned to the top of their folder)
+        self.pods: Any = None            # core.pods.Pods (folders of links)
         self.categories: Any = None      # core.categories.Categories
         self.connections: Any = None     # core.connections.Connections
         self.credentials: Any = None     # services.credential_store.CredentialStore (saved logins)
@@ -43,6 +44,7 @@ class AppContext:
         self.transfer_ui: Any = None     # ui.transfers.controller.TransferUI (window / tab, taskbar progress)
         self.archive_ops: Any = None     # ui.archive_ops.ArchiveOps (browse / extract / compress archives)
         self.compress_ui: Any = None     # ui.compress.controller.CompressUI (the Compress window / tab)
+        self.utilities: Any = None       # ui.utility.window.UtilityWindows (utilities in windows of their own)
         self.drive_usage: Any = None     # services.drive_usage.DriveUsage (how full each drive is)
         self.watcher: Any = None         # services.watcher.FolderWatcher
         self.desktop_apps: Any = None    # services.desktop_apps.DesktopApps (Linux only, else None)

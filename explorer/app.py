@@ -128,6 +128,8 @@ def build_context(app) -> AppContext:
     ctx.folder_colors = FolderColors(JsonStore(config_file("folder_colors.json")), ctx.bus)
     from .core.pins import Pins
     ctx.pins = Pins(JsonStore(config_file("pins.json")), ctx.bus)
+    from .core.pods import Pods
+    ctx.pods = Pods(JsonStore(config_file("pods.json")), ctx.bus)
     # Drives, network mounts and cloud folders: one snapshot now, then kept
     # up to date in the background (started in run()).
     def on_devices_changed(old, new):           # runs on the UI thread
@@ -216,6 +218,8 @@ def build_context(app) -> AppContext:
     from .ui.archive_ops import ArchiveOps
     ctx.archive_ops = ArchiveOps(ctx)
     main = MainWindow(ctx)                     # sets ctx.main
+    from .ui.utility.window import UtilityWindows
+    ctx.utilities = UtilityWindows(ctx)
     ctx.actions = ActionRegistry(main, ctx.settings, ctx.commands.focus_in_files)
     register_all(ctx.actions, ctx)
     main.build_chrome()

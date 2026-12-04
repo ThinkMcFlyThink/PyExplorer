@@ -146,10 +146,18 @@ row = model.index_for_path(z.path)
 plain = model.index_for_path(os.path.join(root, "a.txt"))
 from PySide6.QtCore import Qt  # noqa: E402
 check("Pinned" in model.data(row, Qt.ItemDataRole.ToolTipRole), "the tooltip says it is pinned")
+from explorer.ui.badges import badges_for  # noqa: E402
+check([b.kind for b in badges_for(ctx, model, z)] == ["pin"] and
+      "Pinned" in model.data(row.siblingAtColumn(model.columns.index("badges")), Qt.ItemDataRole.ToolTipRole),
+      "Details: a pin in its Badges column")
+ctx.commands.set_view_mode("icons")
+spin(timeout=0.2)
 check(model.data(row, Qt.ItemDataRole.DecorationRole).cacheKey()
-      != ctx.icons.for_entry(z).cacheKey(), "its icon carries a pin")
+      != ctx.icons.for_entry(z).cacheKey(), "Icons view: its icon carries a pin")
 check(model.data(plain, Qt.ItemDataRole.DecorationRole).cacheKey()
       == ctx.icons.for_entry(tab.listing.visible[4]).cacheKey(), "others don't")
+ctx.commands.set_view_mode("details")
+spin(timeout=0.2)
 ctx.commands.toggle_sort_reverse()
 check(spin(lambda: names()[:2] == ["Zeta", "z.txt"] and names()[2:] == ["Beta", "Alpha", "m.txt", "a.txt"]),
       "Z to A: the pinned ones stay on top")

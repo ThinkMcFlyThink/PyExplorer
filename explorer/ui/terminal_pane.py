@@ -35,7 +35,8 @@ class TerminalPane(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        bar = QWidget(self, objectName="TerminalBar")       # themes draw it like a tab strip
+        self.bar = bar = QWidget(self, objectName="TerminalBar")   # themes draw it like a tab strip
+        # (MainWindow makes it the dock's title bar: drag it to move the terminal)
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row = QHBoxLayout(bar)
         row.setContentsMargins(8, 2, 4, 2)

@@ -15,7 +15,11 @@ way, in its place. Closing a panel collapses splitters left with one child.
 "The other panel" (Copy to other panel, F5-style commands, "Move tab to other
 panel") is the panel you used last before this one; F6 goes round them all.
 The active panel is whichever contains the keyboard focus; with more than one
-panel it gets an accent line.
+panel it has an outline in the theme's accent.
+
+When panels are put together (closing one, fewer panels, back to one), their
+tabs move along - and a folder tab whose folder is already open there is not
+added twice.
 
 Saved with the session as a tree: {"o": "h"|"v", "sizes": [...], "children": [... | {"panel": n}]}.
 """
@@ -90,6 +94,48 @@ class PanelArea(QWidget):
         self._recent = [p for p in self._recent if p in found]
         for p in found:
             p.set_highlight(p is self.active_panel, self.is_split)
+        if getattr(self.ctx, "actions", None) is not None:
+            self.ctx.actions.sync_checks()            # (Split view's tick follows the number of panels)
+
+    @staticmethod
+    def _folder_of(tab) -> str:
+        return "" if getattr(tab, "is_utility", False) else getattr(tab, "path", "")
+
+    def _merge_tabs(self, source: FilePanel, heir: FilePanel, current=None) -> None:
+        """Move every tab of ``source`` to ``heir``. A folder tab whose folder ``heir`` already
+        shows is closed instead (the one already there is kept, and selected if ``current``)."""
+        open_folders = {self._folder_of(t): t for t in heir.tabs if self._folder_of(t)}
+        for tab in list(source.tabs):
+            source.take_tab(tab)
+            folder = self._folder_of(tab)
+            twin = open_folders.get(folder) if folder else None
+            if twin is not None:
+                tab.shutdown()
+                tab.deleteLater()
+                if tab is current:
+                    heir.activate(heir.tab_widget.indexOf(twin), focus=False)
+                continue
+            heir.add_existing(tab, activate=tab is current)
+            if folder:
+                open_folders[folder] = tab
+
+    def merge_duplicates(self, panel: FilePanel) -> None:
+        """Close the folder tabs of ``panel`` that show a folder an earlier tab already shows."""
+        seen = {}
+        current = panel.active_tab
+        for tab in list(panel.tabs):
+            folder = self._folder_of(tab)
+            if not folder:
+                continue
+            if folder in seen:
+                keep = seen[folder]
+                panel.take_tab(tab)
+                tab.shutdown()
+                tab.deleteLater()
+                if tab is current:
+                    panel.activate(panel.tab_widget.indexOf(keep), focus=False)
+            else:
+                seen[folder] = tab
 
     @property
     def is_split(self) -> bool:
@@ -180,9 +226,7 @@ class PanelArea(QWidget):
             return
         heir = self.other_panel(panel)
         was_active = panel is self.active_panel
-        for tab in list(panel.tabs):
-            panel.take_tab(tab)
-            heir.add_existing(tab, activate=False)
+        self._merge_tabs(panel, heir, panel.active_tab if was_active else None)
         self._detach(panel)
         panel.deleteLater()
         self._reindex()
@@ -236,12 +280,8 @@ class PanelArea(QWidget):
         folder = {"path": tab.path} if tab is not None and not getattr(tab, "is_utility", False) else None
         keep = list(self.panels[:wanted])
         heir = keep[-1]
-        if active in self.panels[wanted:]:
-            heir = keep[-1]
         for extra in self.panels[wanted:]:
-            for t in list(extra.tabs):
-                extra.take_tab(t)
-                heir.add_existing(t, activate=t is tab)
+            self._merge_tabs(extra, heir, tab)
         for extra in self.panels[wanted:]:
             extra.hide()
             extra.setParent(None)
@@ -279,6 +319,8 @@ class PanelArea(QWidget):
         old_root.deleteLater()
         self.splitter = root
         self._reindex()
+        if wanted == 1:
+            self.merge_duplicates(self.panels[0])     # back to one: one tab per folder
         target = active if active in self.panels else heir if heir in self.panels else self.panels[0]
         self.active_panel = None
         self._focus(target)
@@ -331,6 +373,7 @@ class PanelArea(QWidget):
         current = self.active_panel.active_tab if self.active_panel else None
         self.set_layout("single")
         first = self.panels[0]
+        self.merge_duplicates(first)                  # (splitting made copies of the same folder)
         if current is not None and first.tab_widget.indexOf(current) >= 0:
             first.activate(first.tab_widget.indexOf(current))
 

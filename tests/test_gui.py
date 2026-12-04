@@ -76,6 +76,8 @@ os.mkdir(os.path.join(f1, "deeper"))
 open(os.path.join(f1, "deeper", "leaf.txt"), "w").close()
 
 ctx = build_context(app)
+for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
+    ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 main = ctx.main
 main.restore(None)
 ctx.dispatcher.start()
@@ -290,7 +292,8 @@ spin(timeout=0.2)
 check([len(p.tabs) for p in area.panels] == [2, 1], "move tab to other panel")
 ctx.commands.toggle_split()
 spin(timeout=0.2)
-check(not area.is_split and len(area.panels[0].tabs) == 3, "F3 again merges tabs back")
+check(not area.is_split and len(area.panels[0].tabs) == 2 and
+      len({t.path for t in area.panels[0].tabs}) == 2, "F3 again merges tabs back (one tab per folder)")
 
 print("rename, new folder, delete")
 tab = ctx.commands.active_tab()

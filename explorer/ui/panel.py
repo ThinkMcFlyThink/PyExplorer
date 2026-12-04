@@ -9,20 +9,28 @@ TabBar extras: middle-click closes, double-click on empty space opens a new
 tab, drag a tab sideways to reorder, drag it down/away and drop it on the
 other panel's tab bar to move it there. While dragging files, hovering over
 a tab switches to it so you can drop into that folder.
+
+Tabs can also run down the left or right side (Settings -> Behaviour -> Tabs):
+then the bar draws each tab itself, as a row with its icon, name and a close
+button (Qt's own vertical tabs turn the text sideways).
+
+With more than one panel, the active one has an outline in the theme's accent.
 """
 from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, Qt
-from PySide6.QtGui import QColor, QDrag, QMouseEvent, QPainter
+from typing import Optional as _Optional
+
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QDrag, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBoxLayout, QWidget
 
 from ..core import gestures
 from ..core.events import Topics
 from ..core.platform_info import home
 from .models.file_model import INTERNAL_MIME
-from . import utility
+from . import symbols, utility
 from .tab import BrowserTab
 from .tab_container import TabContainer
 
@@ -48,6 +56,11 @@ class _MovingTabOverlay(QObject):
         index = bar.panel.tab_widget.indexOf(bar._pressed_page) if bar._pressed_page is not None else -1
         if index < 0:
             return False
+        if bar.vertical:                              # tabs down a side: we draw the whole tab
+            painter = QPainter(obj)
+            bar.paint_vertical_tab(painter, index, QRect(obj.rect()), floating=True)
+            painter.end()
+            return True
         obj.event(event)                              # Qt draws the tab's picture first...
         overlap = bar.style().pixelMetric(QStyle.PixelMetric.PM_TabBarTabOverlap, None, bar)
         painter = QPainter(obj)                       # ...then our extras on top
@@ -71,8 +84,116 @@ class TabBar(QTabBar):
         self._pressed_page = None          # the tab (its page) a left press started on: the one dragged
         self._moving_hooked = None         # Qt's floating copy of a dragged tab, once we paint on it too
         self._moving_overlay = _MovingTabOverlay(self)
+        self.vertical: _Optional[str] = None    # None (along the top) | "left" | "right"
+        self._hover = -1                   # vertical tabs: the row under the mouse
+        self._close_pressed = -1           # ...and a press on its close button
 
     ACTIVE_LINE = 2           # px: the accent line along the top of the current tab
+
+    # -- tabs down the left / right side ----------------------------------------------
+    def set_vertical(self, side: _Optional[str]) -> None:
+        """None: along the top. "left" / "right": a list down that side of the panel."""
+        self.vertical = side if side in ("left", "right") else None
+        if self.vertical is None:
+            self.setShape(QTabBar.Shape.RoundedNorth)
+            self.setTabsClosable(True)
+        else:
+            self.setShape(QTabBar.Shape.RoundedWest if self.vertical == "left" else QTabBar.Shape.RoundedEast)
+            self.setTabsClosable(False)            # (we draw our own: Qt centres them in a vertical tab)
+        self.setMouseTracking(self.vertical is not None)
+        self._hover = -1
+        self.updateGeometry()
+        self.update()
+
+    def row_height(self) -> int:
+        return max(28, self.fontMetrics().height() + 14)
+
+    def tabSizeHint(self, index: int) -> QSize:          # noqa: N802
+        if self.vertical is None:
+            return super().tabSizeHint(index)
+        return QSize(max(120, self.width()), self.row_height())
+
+    def minimumTabSizeHint(self, index: int) -> QSize:   # noqa: N802
+        if self.vertical is None:
+            return super().minimumTabSizeHint(index)
+        return QSize(120, self.row_height())
+
+    def sizeHint(self) -> QSize:                          # noqa: N802
+        if self.vertical is None:
+            return super().sizeHint()
+        return QSize(220, self.row_height() * max(1, self.count()))
+
+    def minimumSizeHint(self) -> QSize:                   # noqa: N802
+        if self.vertical is None:
+            return super().minimumSizeHint()
+        return QSize(120, self.row_height())
+
+    def _close_rect(self, rect: QRect) -> QRect:
+        side = 16
+        return QRect(rect.right() - side - 8, rect.top() + (rect.height() - side) // 2, side, side)
+
+    def paint_vertical_tab(self, painter: QPainter, index: int, rect: QRect, floating: bool = False) -> None:
+        """One tab as a row: background, utility tint / progress, accent bar on the current tab,
+        icon, name (shortened to fit) and, on the current or hovered row, a close button."""
+        panel = self.panel
+        pal = panel.ctx.theme.palette
+        page = panel.tab_widget.widget(index)
+        current = index == self.currentIndex()
+        hovered = index == self._hover and not floating
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if current or floating:
+            painter.fillRect(rect, QColor(pal.get("bg", "#202020")))
+        elif hovered:
+            painter.fillRect(rect, QColor(pal.get("chrome_hover", "#303030")))
+        accent = QColor(pal.get("accent", "#3d8ee8"))
+        if getattr(page, "is_utility", False):
+            tint = QColor(accent)
+            tint.setAlphaF(0.22 if current else 0.13)
+            painter.fillRect(rect, tint)
+            progress = getattr(page, "progress", None)
+            if progress is not None:
+                done = QColor(accent)
+                done.setAlphaF(0.38)
+                painter.fillRect(QRect(rect.left(), rect.top(), int(rect.width() * progress), rect.height()), done)
+        if current and panel.property("active"):    # the marker on the side facing the page
+            bar = 3
+            x = rect.right() - bar + 1 if self.vertical != "right" else rect.left()
+            painter.fillRect(QRect(x, rect.top(), bar, rect.height()), accent)
+        icon = self.tabIcon(index)
+        size = self.iconSize().width() or 16
+        x = rect.left() + 12
+        if not icon.isNull():
+            icon.paint(painter, QRect(x, rect.top() + (rect.height() - size) // 2, size, size))
+        x += size + 8
+        show_close = (current or hovered) and not floating
+        right = (self._close_rect(rect).left() - 6) if show_close else rect.right() - 8
+        text_colour = QColor(pal.get("fg" if (current or hovered or floating) else "fg_dim", "#cccccc"))
+        painter.setPen(text_colour)
+        text = self.fontMetrics().elidedText(self.tabText(index), Qt.TextElideMode.ElideRight, max(10, right - x))
+        painter.drawText(QRect(x, rect.top(), max(10, right - x), rect.height()),
+                         int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text)
+        if show_close:
+            box = self._close_rect(rect)
+            symbols.draw(painter, QRectF(box).adjusted(2, 2, -2, -2), "close",
+                         QColor(pal.get("fg" if hovered else "fg_dim", "#cccccc")))
+        painter.restore()
+
+    def _paint_vertical(self) -> None:
+        painter = QPainter(self)
+        pal = self.panel.ctx.theme.palette
+        painter.setPen(QPen(QColor(pal.get("line_soft", pal.get("border", "#444444"))), 1))
+        dragged = self.dragged_index()
+        for i in range(self.count()):
+            if i != dragged:
+                self.paint_vertical_tab(painter, i, self.tabRect(i))
+        painter.end()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        if self._hover != -1:
+            self._hover = -1
+            self.update()
 
     def paintEvent(self, event) -> None:
         """Tabs as the theme draws them, plus:
@@ -84,6 +205,9 @@ class TabBar(QTabBar):
         While a tab is dragged sideways, its place in the bar is empty and Qt draws the tab
         as a floating picture that follows the mouse: its tint and line go with that picture
         (_MovingTabOverlay), not into the empty place."""
+        if self.vertical is not None:
+            self._paint_vertical()
+            return
         super().paintEvent(event)
         dragged = self.dragged_index()
         painter = QPainter(self)
@@ -132,11 +256,24 @@ class TabBar(QTabBar):
     def mousePressEvent(self, event) -> None:
         self.panel.set_active_panel()
         if event.button() == Qt.MouseButton.LeftButton:
-            self._press_pos = event.position().toPoint()
-            self._pressed_page = self.panel.tab_widget.widget(self.tabAt(self._press_pos))
+            pos = event.position().toPoint()
+            index = self.tabAt(pos)
+            if self.vertical is not None and index >= 0 and \
+                    (index == self.currentIndex() or index == self._hover) and \
+                    self._close_rect(self.tabRect(index)).contains(pos):
+                self._close_pressed = index           # our close button: closes on release
+                event.accept()
+                return
+            self._press_pos = pos
+            self._pressed_page = self.panel.tab_widget.widget(index)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._close_pressed >= 0 and event.button() == Qt.MouseButton.LeftButton:
+            index, self._close_pressed = self._close_pressed, -1
+            if self._close_rect(self.tabRect(index)).contains(event.position().toPoint()):
+                self.panel.close_tab(index)
+            return
         self._press_pos = None
         if event.button() == Qt.MouseButton.MiddleButton:
             index = self.tabAt(event.position().toPoint())
@@ -156,10 +293,19 @@ class TabBar(QTabBar):
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        # Dragged far below/above the bar: turn it into a "move tab to other panel" drag.
+        if self.vertical is not None and not event.buttons():
+            hover = self.tabAt(event.position().toPoint())
+            if hover != self._hover:
+                self._hover = hover
+                self.update()
+        # Dragged far out of the bar (below / above it, or beside a vertical one):
+        # turn it into a "move tab to other panel" drag.
         if self._press_pos is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            y = event.position().y()
-            if y < -30 or y > self.height() + 30:
+            if self.vertical is None:
+                pos, limit = event.position().y(), self.height()
+            else:
+                pos, limit = event.position().x(), self.width()
+            if pos < -30 or pos > limit + 30:
                 index = self.tabAt(self._press_pos)
                 self._press_pos = None
                 # End Qt's own "reorder" drag cleanly before starting ours.
@@ -233,6 +379,26 @@ class TabBar(QTabBar):
         menu.exec(event.globalPos())
 
 
+class _ActiveOutline(QWidget):
+    """The outline around the active panel (with more than one panel): drawn on top of the
+    panel's contents, letting every click through, so nothing moves when it comes and goes."""
+
+    def __init__(self, panel: "FilePanel") -> None:
+        super().__init__(panel)
+        self.panel = panel
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.hide()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        colour = QColor(self.panel.ctx.theme.palette.get("accent", "#3d8ee8"))
+        painter.setPen(QPen(colour, 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+        painter.end()
+
+
 class FilePanel(QFrame):
     def __init__(self, ctx, area) -> None:
         super().__init__()
@@ -248,13 +414,49 @@ class FilePanel(QFrame):
         plus.setObjectName("NewTabButton")
         plus.setIcon(ctx.icons.symbol("plus", "list-add"))
         plus.clicked.connect(lambda: self.open_tab(None, activate=True))
-        self.tab_widget = TabContainer(self.tab_bar, plus, self)
+        # The split menu, right of "+": split this panel, close it, or pick a layout.
+        self.split_button = split = QToolButton(self, autoRaise=True, toolTip="Split view and panel layouts")
+        split.setObjectName("SplitTabButton")
+        split.setIcon(ctx.icons.symbol("split", "view-split-left-right"))
+        split.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        split_menu = QMenu(split)
+        split_menu.aboutToShow.connect(lambda: self._fill_split_menu(split_menu))
+        split.setMenu(split_menu)
+        self.tab_widget = TabContainer(self.tab_bar, [plus, split], self)
         self.tab_widget.tabCloseRequested.connect(self.close_tab)
         self.tab_widget.currentChanged.connect(self._on_current_changed)
+        self.tab_widget.widthChanged.connect(lambda w: ctx.settings.set("tabs.vertical_width", int(w)))
         layout.addWidget(self.tab_widget)
         self._plus = plus
-        unsub = ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.tab_widget.fit_plus_button())
+        self._outline = _ActiveOutline(self)
+        self.apply_tab_position()
+        unsub = ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: (self.tab_widget.fit_plus_button(),
+                                                                     self._outline.update()))
         self.destroyed.connect(lambda *_: unsub())
+
+    def apply_tab_position(self) -> None:
+        """Tabs along the top, or down the left / right side (Settings -> Behaviour -> Tabs)."""
+        s = self.ctx.settings
+        self.tab_widget.set_position(s.get("tabs.position", "top"), int(s.get("tabs.vertical_width", 220) or 220))
+
+    def _fill_split_menu(self, menu: QMenu) -> None:
+        from .panel_area import LAYOUTS
+        self.set_active_panel()                       # the commands act on the active panel: this one
+        a = self.ctx.actions.qaction
+        menu.clear()
+        menu.addAction(a("window.split"))
+        menu.addSeparator()
+        for action_id in ("window.split_right", "window.split_down", "window.close_panel"):
+            menu.addAction(a(action_id))
+        menu.addSeparator()
+        for name in LAYOUTS:
+            menu.addAction(a(f"layout.{name}"))
+        self.ctx.actions.sync_checks()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._outline.setGeometry(self.rect())
+        self._outline.raise_()
 
     # -- queries --------------------------------------------------------------
     @property
@@ -282,6 +484,10 @@ class FilePanel(QFrame):
             self.style().unpolish(self)
             self.style().polish(self)
             self.tab_bar.update()
+        self._outline.setGeometry(self.rect())
+        self._outline.setVisible(marked)              # several panels: an outline round the active one
+        if marked:
+            self._outline.raise_()
 
     # -- tab management --------------------------------------------------------
     def open_tab(self, path: Optional[str] = None, state: Optional[dict] = None,
@@ -299,8 +505,13 @@ class FilePanel(QFrame):
         self._insert(tab, index, activate)
         return tab
 
-    def open_utility(self, kind: str, state: Optional[dict] = None, activate: bool = True):
-        """Open a utility tab (Search, Rename...) right after the current tab."""
+    def open_utility(self, kind: str, state: Optional[dict] = None, activate: bool = True,
+                     as_tab: bool = False):
+        """Open a utility (Search, Rename...): in a window of its own, or as a tab right after the
+        current tab - as Settings -> Behaviour -> Utilities says (``as_tab``: a tab whatever it says)."""
+        utilities = self.ctx.utilities
+        if not as_tab and utilities is not None and utilities.wants_window(kind):
+            return utilities.open_window(kind, state, activate)
         return self.open_tab(state=dict(state or {}, utility=kind), activate=activate)
 
     def _insert(self, tab: BrowserTab, index: Optional[int], activate: bool) -> None:

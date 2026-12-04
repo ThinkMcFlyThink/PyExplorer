@@ -76,6 +76,7 @@ def _platform() -> str:
 
 S = Setting
 G = Group
+_WINDOW_OR_TAB = (("window", "A window of its own"), ("tab", "A tab in the main window"))
 
 
 def _gesture_groups() -> Tuple[Group, ...]:
@@ -114,6 +115,9 @@ PAGES: List[Page] = [
               apply="apply_chrome"),
             S("appearance.show_statusbar", "Status bar", "Item counts, free space and the zoom slider at the bottom.",
               apply="apply_chrome"),
+            S("appearance.lock_panes", "Lock the side panes", "Off: drag the sidebar (by “Places”), the terminal "
+              "and the Info panel by their title bar to another side of the window, or out of it.",
+              apply="apply_docks", keywords="dock move drag sidebar terminal info"),
         )),
     )),
     Page("toolbar", "Toolbar", "toolbar", "Choose what the toolbar shows, and how.", groups=(
@@ -165,6 +169,10 @@ PAGES: List[Page] = [
               "what matches. Off: typing jumps to the first match.", keywords="instant filter"),
         )),
         G("Tabs", (
+            S("tabs.position", "Tab bar", "Along the top, or a list down one side of each panel (drag its edge "
+              "to make it wider).", kind="choice", apply="apply_tabs",
+              options=(("top", "Along the top"), ("left", "Down the left side (vertical tabs)"),
+                       ("right", "Down the right side (vertical tabs)")), keywords="vertical tabs side"),
             S("behaviour.new_tab_position", "New tabs open", "", kind="choice",
               options=(("next", "Next to the current tab"), ("end", "At the end"))),
             S("behaviour.new_tab_folder", "A new tab shows", "", kind="choice",
@@ -172,6 +180,16 @@ PAGES: List[Page] = [
             S("behaviour.restore_session", "Reopen your tabs at start-up", "Off: PyExplorer starts in your home "
               "folder (last time's tabs can still be reopened with Ctrl+Shift+T).", keywords="session startup"),
         )),
+        G("Utilities open in", (
+            S("utilities.search", "Search (Ctrl+F)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.rename", "Bulk rename (Ctrl+F2)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.history", "History (Ctrl+H)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.activity", "Activity (Ctrl+Shift+J)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.usage", "Disk usage", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.settings", "Settings (Ctrl+,)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("transfers.show_in", "Transfers (Ctrl+J)", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("archives.compress_in", "Compress", "", kind="choice", options=_WINDOW_OR_TAB),
+         ), note="Each one's “Open as tab” / “Open in a window” button moves it at any time."),
         G("Deleting", (
             S("behaviour.use_trash", "Delete moves to the trash", "Off: Delete removes files for good. Network files "
               "are always deleted for good.", keywords="recycle bin"),
@@ -204,8 +222,6 @@ PAGES: List[Page] = [
             S("archives.level", "Compression", "", kind="choice",
               options=((0, "Store (no compression)"), (1, "Fastest"), (3, "Fast"), (5, "Normal"),
                        (7, "Maximum"), (9, "Ultra"))),
-            S("archives.compress_in", "Show the Compress panel in", "Its button moves it at any time.",
-              kind="choice", options=(("window", "A window of its own"), ("tab", "A tab in the main window"))),
          ), note="7z, RAR, ISO and other formats, passwords and split archives use 7-Zip when it is installed "
                  "(free from 7-zip.org, or the 7zip / p7zip package on Linux). ZIP and TAR always work."),
     ), keywords="zip 7z rar tar gz extract unzip compress unpack"),
@@ -222,6 +238,9 @@ PAGES: List[Page] = [
     Page("terminal", "Terminal", "terminal", "The terminal at the bottom of the window (F4).", groups=(
         G("Terminal", (
             S("terminal.sync_cd", "Follow the current folder", "The terminal changes to each folder you open."),
+            S("terminal.span", "Width", "With the terminal at the bottom.", kind="choice", apply="apply_docks",
+              options=(("between", "Between the sidebar and the Info panel"),
+                       ("full", "The whole width of the window"))),
             S("appearance.terminal_font", "Font", "Only fixed-width fonts are listed.", kind="monofont",
               apply="apply_theme"),
             S("terminal.scrollback", "Scroll-back", "Lines you can scroll back to.", kind="int", minimum=100,
@@ -296,10 +315,10 @@ PAGES: List[Page] = [
               "faulty drives (local drives only)."),
         )),
         G("Transfer window", (
-            S("transfers.show_in", "Show transfers in", "", kind="choice",
-              options=(("window", "A window of their own"), ("tab", "A tab in the main window"))),
             S("transfers.close_when_done", "Close the window when everything went fine", ""),
             S("transfers.show_files", "List every file", "With a ✓ or ✗ for each."),
+            S("transfers.plot", "Speed graph", "", kind="choice",
+              options=(("smooth", "Smooth curve"), ("lines", "Straight lines")), keywords="plot chart"),
             S("transfers.keep_log", "Keep the list of transfers after closing", "Saved in transfers.json."),
         )),
     )),
@@ -335,7 +354,7 @@ PAGES: List[Page] = [
 INTERNAL = {
     "view.zoom", "view.columns", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
-    "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry",
+    "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",
 }
 
 

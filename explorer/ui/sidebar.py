@@ -174,6 +174,7 @@ class Sidebar(QTreeWidget):
         self._unsubs = [bus.subscribe(Topics.CATEGORIES_CHANGED, self.rebuild),
                         bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.rebuild()),
                         bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self.rebuild()),
+                        bus.subscribe(Topics.PODS_CHANGED, lambda **_: self.rebuild()),
                         bus.subscribe(Topics.DEVICES_CHANGED, lambda **_: self.rebuild()),
                         bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, self._highlight),
                         # a bar appeared or went: drive rows change height

@@ -10,10 +10,12 @@ on it opens the Activity tab, which lists every operation running.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QSlider, QStatusBar, QToolButton, QWidget
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QProgressBar, QSizePolicy, QSlider, QStatusBar, QToolButton,
+                               QWidget)
 
 from ..core.events import Topics
 from ..core.formatting import human_size
+from .elided_label import ElidedLabel as _ElidedLabel
 from .views.registry import view_class
 
 
@@ -38,9 +40,10 @@ class StatusBar(QStatusBar):
         self.ctx = ctx
         self.setSizeGripEnabled(True)
         self.setContentsMargins(6, 0, 2, 0)          # text lines up with the sidebar's, not the window edge
-        self.info = QLabel("", self)
+        self.info = _ElidedLabel("", self)
+        self.info.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.addWidget(self.info)
-        self.message = QLabel("", self, objectName="Dim")
+        self.message = _ElidedLabel("", self, objectName="Dim")         # (long messages never widen the window)
         self.addWidget(self.message, 1)
 
         self.job_box = _JobBox(lambda: ctx.commands.open_activity(), self)

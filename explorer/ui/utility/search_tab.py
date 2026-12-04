@@ -822,9 +822,9 @@ class SearchTab(ViewHost, UtilityTab):
         self._set_message(getattr(self, "_message", ""))
 
     def _update_columns(self, spec: SearchSpec) -> None:
-        cols = ["name", "location"] + [c for c in self.ctx.settings.get("view.visible_columns",
-                                                                        ["name", "size", "type", "modified"])
-                                       if c in ("size", "type", "modified", "status")]
+        visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+        cols = ["name"] + (["badges"] if "badges" in visible else []) + ["location"] + \
+            [c for c in visible if c in ("size", "type", "modified", "status")]
         if spec.content:
             cols.insert(2, "match")
         if cols != getattr(self.qmodel, "columns", None):
