@@ -218,9 +218,10 @@ class BrowserTab(ViewHost, QWidget):
             self.view.setFocus()
 
     def _update_columns(self) -> None:
+        """The columns, in the order chosen (Settings, a header dragged, the header's right-click)."""
+        from .views.details import OPTIONAL_COLUMNS
         visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
-        cols = ["name"] + (["badges"] if "badges" in visible else []) + [c for c in visible
-                           if c in ("size", "type", "modified", "status")]
+        cols = ["name"] + [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS]
         self.qmodel.set_columns(cols)
 
     def focus_view(self) -> None:
@@ -370,6 +371,20 @@ class BrowserTab(ViewHost, QWidget):
         self._start_scan(soft=soft, quiet=quiet)
         self.qmodel.reload_children()
 
+    def select_when_listed(self, paths: List[str]) -> None:
+        """Select ``paths`` (just pasted, moved here...): now if they are listed already,
+        else as soon as the folder has been read again."""
+        paths = list(paths)
+        if not paths:
+            return
+        if self.view is not None and not self._loading and \
+                all(self.qmodel.index_for_path(p).isValid() for p in paths):
+            self.view.select_paths(paths)
+            return
+        self._select_after_load = paths
+        if not self._loading:
+            self.refresh(soft=True, quiet=True)
+
     def on_folder_changed(self, folder: str) -> None:
         """Something changed inside ``folder`` (file operation or watcher)."""
         if folder == self.path:
@@ -473,8 +488,11 @@ class BrowserTab(ViewHost, QWidget):
             if restore.get("top"):
                 self.view.scroll_to_path(restore["top"])
         if self._select_after_load and self.view is not None:
-            self.view.select_paths(self._select_after_load)
-            self._select_after_load = None
+            wanted = self._select_after_load
+            self.view.select_paths(wanted)
+            # (read again straight after - files were still arriving: wait for them)
+            if not (self._refresh_again and not all(self.qmodel.index_for_path(p).isValid() for p in wanted)):
+                self._select_after_load = None
         self.ctx.watcher.forget(self.path)
         self._publish_selection()
         if self._refresh_again:

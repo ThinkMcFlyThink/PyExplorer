@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
 from ...core.folder_model import FolderModel
-from ...core.formatting import human_time
+from ...core.formatting import ago
 from ...core.paths import is_inside
 from ...core.platform_info import home
 from ...core.query import QUERY_HELP, QueryError
@@ -720,7 +720,7 @@ class SearchTab(ViewHost, UtilityTab):
         if roots and all(indexes):
             count = sum({id(i): i.count for i in indexes}.values())
             oldest = min(i.built_at for i in indexes)
-            note = f"index: {count:,} items, updated {_ago(oldest)}"
+            note = f"index: {count:,} items, updated {ago(oldest)}"
         elif roots:
             note = "not indexed yet - the first search reads the disk"
         else:
@@ -822,11 +822,13 @@ class SearchTab(ViewHost, UtilityTab):
         self._set_message(getattr(self, "_message", ""))
 
     def _update_columns(self, spec: SearchSpec) -> None:
+        from ..views.details import OPTIONAL_COLUMNS
         visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
-        cols = ["name"] + (["badges"] if "badges" in visible else []) + ["location"] + \
-            [c for c in visible if c in ("size", "type", "modified", "status")]
+        cols = ["name"] + [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS]   # in the order chosen
+        at = 2 if cols[1:2] == ["badges"] else 1                 # Location: right after the name (and its badges)
+        cols.insert(at, "location")
         if spec.content:
-            cols.insert(2, "match")
+            cols.insert(at + 1, "match")
         if cols != getattr(self.qmodel, "columns", None):
             self.qmodel.set_columns(cols)
         self._match_delegate_for(cols)
@@ -915,15 +917,3 @@ class SearchTab(ViewHost, UtilityTab):
 
 def _day_start(qdate: QDate) -> float:
     return QDateTime(qdate, QTime(0, 0)).toSecsSinceEpoch()
-
-
-def _ago(stamp: float) -> str:
-    seconds = max(0, time.time() - stamp)
-    if seconds < 90:
-        return "just now"
-    if seconds < 3600:
-        return f"{int(seconds // 60)} min ago"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)} h ago"
-    return human_time(stamp)
-

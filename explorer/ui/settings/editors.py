@@ -18,7 +18,7 @@ from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QLineEdit, QPlainTextEdit,
                                QPushButton, QSizePolicy, QSpinBox, QWidget)
 
 from ...core import formatting
@@ -263,25 +263,16 @@ def _paths(s: Setting, ctx, on_change) -> Editor:
 
 
 def _columns(s: Setting, ctx, on_change) -> Editor:
-    from ..models.file_model import COLUMN_TITLES
-    from ..views.details import OPTIONAL_COLUMNS
-    box = QWidget()
-    row = QHBoxLayout(box)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(14)
-    boxes = {}
-    for col in OPTIONAL_COLUMNS:
-        cb = QCheckBox(COLUMN_TITLES[col], box)
-        cb.toggled.connect(lambda _on: on_change(value()))
-        boxes[col] = cb
-        row.addWidget(cb)
-
-    def value() -> list:
-        return ["name"] + [c for c in OPTIONAL_COLUMNS if boxes[c].isChecked()]
+    """Tick the columns to show; drag a row up or down to move its column (ui/column_list.py)."""
+    from ..column_list import ColumnChecklist
+    w = ColumnChecklist(ctx)
+    w.setMinimumWidth(EDITOR_WIDTH)
+    w.changed.connect(on_change)
 
     def set_(v) -> None:
-        _quiet(list(boxes.values()), lambda: [cb.setChecked(c in (v or [])) for c, cb in boxes.items()])
-    return Editor(box, value, set_)
+        if list(v or []) != w.value():
+            w.set_value(list(v or []))
+    return Editor(w, w.value, set_)
 
 
 def _action(s: Setting, ctx, on_change) -> Editor:

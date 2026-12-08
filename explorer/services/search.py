@@ -17,7 +17,8 @@ Steps for every location in the spec:
 Results are streamed to ``on_batch`` (UI thread) as they are found; the
 search stops after ``spec.max_results``. A stale index still answers at once,
 and a fresh one is built in the background (open Search tabs re-run when it
-is ready - see IndexManager.on_updated).
+is ready - see IndexManager.on_updated). The indexes are shared with Disk
+usage: a folder it has read is searched without reading the disk again.
 """
 from __future__ import annotations
 
@@ -145,8 +146,8 @@ class SearchService:
                 name = os.path.basename(loc.rstrip("/\\")) or loc
                 progress(f"Indexing {name}…")
                 try:
-                    idx = self.indexes.build(loc, token,
-                                             lambda n, name=name: progress(f"Indexing {name}… {n:,} items"))
+                    idx = self.indexes.build(
+                        loc, token, lambda st, name=name: progress(f"Indexing {name}… {st.entries:,} items"))
                 except Cancelled:
                     return SearchStats(0, time.monotonic() - start, 0, 0, built_now, False)
             elif self.indexes.is_stale(idx):

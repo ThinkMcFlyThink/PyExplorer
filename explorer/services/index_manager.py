@@ -4,6 +4,7 @@ new ones, saving them to disk, and keeping them up to date.
 
     manager.index_for("/home/me/Photos")   # an index that covers this folder, or None
     manager.build("/home/me", token)       # read it from disk (blocking, worker thread)
+    manager.announce("/home/me")           # tell open Search tabs a new index is there
     manager.computer_roots()               # what "whole computer" means here
     manager.folder_changed("/home/me/x")   # something changed there: patch the index soon
 
@@ -17,6 +18,11 @@ Freshness, without a background service:
     a fresh one is built in the background and swapped in. ``on_updated(root)``
     is then called so open Search tabs can quietly re-run.
 
+Shared: Disk usage reads folders through here too (its scans are index builds,
+and it builds its tree from an index that is fresh enough), so a folder read for
+one is not read again for the other. Two builds of the same folder at once
+become one: the second waits for the first, showing its progress.
+
 Plain Python - the app passes in a ``post`` function to hand ``on_updated``
 calls to the UI thread.
 """
@@ -28,12 +34,13 @@ import os
 import pickle
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from ..core.paths import is_inside
 from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
 from ..core.tasks import CancelToken
-from .file_index import DIR, HIDDEN, LINK, Cancelled, FileIndex, build_from_entries, build_local, seconds
+from .file_index import (DIR, HIDDEN, LINK, BuildStatus, Cancelled, FileIndex, build_from_entries, build_local,
+                         seconds)
 from .walker import auto_workers, parallel_walk
 
 log = logging.getLogger(__name__)
@@ -57,7 +64,7 @@ class IndexManager:
         self._on_updated = on_updated
         self._indexes: Dict[str, FileIndex] = {}
         self._used: Dict[str, float] = {}             # root -> last used (to drop old ones when memory is tight)
-        self._building: Dict[str, threading.Event] = {}
+        self._building: Dict[str, Tuple[threading.Event, BuildStatus]] = {}
         self._refreshing: set = set()
         self._lock = threading.RLock()
         self._dirty: Dict[str, set] = {}              # root -> folders to patch
@@ -113,43 +120,62 @@ class IndexManager:
         return [s for s in skip if s != root]
 
     # -- building ---------------------------------------------------------------------------
-    def build(self, root: str, token: CancelToken, progress: Callable[[int], None] = lambda n: None) -> FileIndex:
-        """Read ``root`` completely (blocking; worker thread). If another thread is
-        already building it, wait for that one instead of doing it twice."""
+    def build(self, root: str, token: CancelToken,
+              progress: Callable[[BuildStatus], None] = lambda status: None) -> FileIndex:
+        """Read ``root`` completely (blocking; worker thread). ``progress(status)`` is
+        called a few times a second. If another thread is already building it (Search
+        and Disk usage at once), wait for that one instead of doing it twice."""
+        started = time.time()
         with self._lock:
             waiting = self._building.get(root)
             if waiting is None:
-                self._building[root] = threading.Event()
+                status = BuildStatus()
+                self._building[root] = (threading.Event(), status)
         if waiting is not None:
-            while not waiting.wait(0.2):
+            done, status = waiting
+            while not done.wait(0.25):
                 if token.cancelled:
                     raise Cancelled()
+                progress(status)
             idx = self.index_for(root)
-            if idx is not None:
+            if idx is not None and idx.built_at >= started and idx.folder_id(root) is not None:
                 return idx
-            return self.build(root, token, progress)
+            return self.build(root, token, progress)   # that one was cancelled (or went wrong)
         try:
-            idx = self._read(root, token, progress)
+            idx = self._read(root, token, progress, status)
             idx.hidden_dirs()                      # work it out now, not during the first search
             self._store(idx)
             self._save_soon(idx, force=True)
             return idx
         finally:
             with self._lock:
-                self._building.pop(root).set()
+                self._building.pop(root)[0].set()
 
-    def _read(self, root: str, token: CancelToken, progress: Callable[[int], None]) -> FileIndex:
+    def building(self, root: str) -> bool:
+        """Is ``root`` being read right now (by Search or Disk usage)?"""
+        with self._lock:
+            return root in self._building
+
+    def announce(self, root: str) -> None:
+        """A new index of ``root`` was built outside a search (e.g. by Disk usage):
+        open Search tabs bring themselves up to date."""
+        self._notify(root)
+
+    def _read(self, root: str, token: CancelToken, progress: Callable[[BuildStatus], None],
+              status: BuildStatus) -> FileIndex:
         fs = self._vfs.resolve(root)
         if fs.is_local:
-            return build_local(root, skip=self.skip_for(root), token=token, progress=progress)
+            return build_local(root, skip=self.skip_for(root), token=token, progress=progress, status=status)
         sep = "\\" if "\\" in root and "/" not in root else "/"
-        seen = [0]
 
         def walk(emit):
             def counted(batch):
                 emit(batch)
-                seen[0] += len(batch)
-                progress(seen[0])
+                status.entries += len(batch)
+                status.folders += sum(1 for e in batch if e.is_dir)
+                status.bytes += sum(int(e.size or 0) for e in batch if not e.is_dir)
+                status.current = batch[-1].parent if batch else status.current
+                progress(status)
             parallel_walk(fs, root, token, counted, workers=auto_workers(fs, int(self._settings.get("search.workers", 0) or 0)))
         idx = build_from_entries(root, sep, walk)
         if token.cancelled:
@@ -330,12 +356,13 @@ def _remove(path: str) -> None:
 
 
 def _vfs_lister(fs) -> Callable[[str], list]:
-    """FileIndex.patched wants [(name, flags, size, mtime)]; read it through a VFS."""
+    """FileIndex.patched wants [(name, flags, size, mtime, bytes on disk, device)] (see
+    file_index._list_local); read it through a VFS (which doesn't know the last two)."""
     def lister(folder: str):
         out = []
         for e in fs.list_dir(folder):
             f = (DIR if e.is_dir else 0) | (LINK if e.is_link else 0) | (HIDDEN if e.hidden or e.name.startswith(".") else 0)
-            out.append((e.name, f, 0 if e.is_dir else max(0, int(e.size or 0)), seconds(e.mtime or 0)))
+            out.append((e.name, f, 0 if e.is_dir else max(0, int(e.size or 0)), seconds(e.mtime or 0), 0, 0))
         return out
     return lister
 

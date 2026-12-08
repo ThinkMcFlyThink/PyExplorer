@@ -10,7 +10,7 @@ box... chosen by ``kind``:
     choice      a drop-down of ``options``   text      a text field (saved when you leave it)
     font        installed fonts              monofont  installed fixed-width fonts
     theme       the colour themes            paths     a list of folders, one per line
-    columns     tick boxes for the Details view's columns
+    columns     the Details view's columns: ticks to show them, rows to drag into order
     action      a button that runs a command (``apply``) - no value of its own
 
 ``apply`` names a method of ``commands.Commands`` that makes a value take
@@ -134,8 +134,9 @@ PAGES: List[Page] = [
         G("Layout", (
             S("view.mode", "View", "Used by every tab. Ctrl+1 … Ctrl+4 switch it.", kind="choice", source="view_modes",
               apply="apply_view_mode"),
-            S("view.visible_columns", "Columns", "In the Details and Tree views. Right-click a column header to "
-              "change them there.", kind="columns"),
+            S("view.visible_columns", "Columns", "In the Details and Tree views: tick the ones to show, drag a "
+              "row up or down to move its column. In a view, drag a column's header, or right-click it.",
+              kind="columns", keywords="order arrange reorder"),
             S("view.alternate_rows", "Striped rows", "Every other row in the Details and Tree views is slightly "
               "darker, to help your eye follow a row.", keywords="alternating zebra"),
             S("view.list_cell_width", "Column width in List view", "", kind="int", minimum=120, maximum=600, step=10,
@@ -169,10 +170,14 @@ PAGES: List[Page] = [
               "what matches. Off: typing jumps to the first match.", keywords="instant filter"),
         )),
         G("Tabs", (
-            S("tabs.position", "Tab bar", "Along the top, or a list down one side of each panel (drag its edge "
-              "to make it wider).", kind="choice", apply="apply_tabs",
+            S("tabs.position", "Tab bar", "Along the top; down one side of each panel, the same tabs turned on "
+              "their side; or a list down one side, with a row for each tab (drag its edge to make it wider).",
+              kind="choice", apply="apply_tabs",
               options=(("top", "Along the top"), ("left", "Down the left side (vertical tabs)"),
-                       ("right", "Down the right side (vertical tabs)")), keywords="vertical tabs side"),
+                       ("right", "Down the right side (vertical tabs)"),
+                       ("list_left", "A list on the left (a row for each tab)"),
+                       ("list_right", "A list on the right (a row for each tab)")),
+              keywords="vertical tabs side rotated list"),
             S("behaviour.new_tab_position", "New tabs open", "", kind="choice",
               options=(("next", "Next to the current tab"), ("end", "At the end"))),
             S("behaviour.new_tab_folder", "A new tab shows", "", kind="choice",
@@ -252,7 +257,7 @@ PAGES: List[Page] = [
             S("terminal.external", "External terminal command", "For “Open terminal here” (Ctrl+Alt+T). Empty: found "
               "automatically. The folder is passed as the working directory.", kind="text"),
         )),
-    )),
+    ), custom="terminal_colours", keywords="colours colors palette ansi background"),
     Page("info", "Info panel", "info", "Details about the selected item, on the right of the window (Alt+P).",
          keywords="properties metadata details preview cover exif mediainfo ffprobe", groups=(
         G("Info panel", (
@@ -276,16 +281,16 @@ PAGES: List[Page] = [
                   "files with a normal path, as with Nemo or Nautilus.", platforms=("linux",)),
             )),
          ), custom="logins", keywords="password keyring smb sftp ftp"),
-    Page("search", "Search", "search", "The Search tab (Ctrl+F) and its index.", groups=(
+    Page("search", "Search", "search", "The Search tab (Ctrl+F) and its index, which Disk usage shares.", groups=(
         G("Searching", (
             S("search.live", "Search as you type", "Off: press Enter to search."),
             S("search.max_results", "Show at most", "A search stops listing results after this many.", kind="int",
               minimum=1000, maximum=5_000_000, step=10_000, suffix=" results"),
         )),
         G("Index", (
-            S("search.refresh_minutes", "Re-read the disk after", "An older index still answers straight away and is "
-              "brought up to date in the background.", kind="int", minimum=0, maximum=1440, step=5, suffix=" min",
-              special="Never"),
+            S("search.refresh_minutes", "Re-read the disk after", "An older index still answers straight away "
+              "(in Search and Disk usage) and is brought up to date in the background.", kind="int", minimum=0,
+              maximum=1440, step=5, suffix=" min", special="Never"),
             S("search.index_network", "Include network and cloud drives in “Whole computer”", "They can be slow "
               "to read."),
             S("search.skip_folders", "Never index", "Folders to leave out, one per line.", kind="paths",
@@ -293,12 +298,18 @@ PAGES: List[Page] = [
             S("search.workers", "Parallel readers for network folders", "", kind="int", minimum=0, maximum=32,
               special="Automatic"),
             S("search.load_at_start", "Load the index when PyExplorer starts", "On: the first search is instant. "
-              "Off: the index takes no memory until you search (about 70 MB per million files); the first "
+              "Off: the index takes no memory until you search (about 80 MB per million files); the first "
               "search then waits a moment while it loads.", restart=True, keywords="memory ram lazy"),
-            S("search.max_index_entries", "Index size limit", "About 70 bytes of memory per item.", kind="int",
+            S("search.max_index_entries", "Index size limit", "About 80 bytes of memory per item.", kind="int",
               minimum=100_000, maximum=50_000_000, step=100_000, suffix=" items"),
             S("", "Update the index", "Re-read every indexed place now, in the background.", kind="action",
               button="Update now", apply="update_all_search_indexes"),
+        )),
+        G("Disk usage", (
+            S("usage.share_index", "Share what is read with Disk usage", "A folder Search has indexed opens in "
+              "Disk usage at once, and one Disk usage has read can be searched at once - the disk is read once "
+              "for both. Off: Disk usage reads the disk itself every time.",
+              keywords="wiztree scan cache reuse share"),
         )),
     )),
     Page("transfers", "Transfers", "transfer", "Copying and moving files (Ctrl+J).", groups=(
@@ -355,6 +366,7 @@ INTERNAL = {
     "view.zoom", "view.columns", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
     "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",
+    "terminal.colors",            # (Settings -> Terminal -> Colours: ui/settings/terminal_colours.py)
 }
 
 

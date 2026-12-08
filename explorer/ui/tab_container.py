@@ -17,7 +17,18 @@ Along the top (Settings -> Behaviour -> Tabs):
     │  current page          │   <- QStackedWidget
     └────────────────────────┘
 
-Down the left (or right) side, the tabs are a list you can make wider or narrower:
+Down the left (or right) side: the same tabs turned on their side, the
+buttons above them -
+
+    ┌──┬─────────────┐
+    │+ │             │
+    │◫ │ current     │
+    ├──┤ page        │
+    │sc│             │
+    │oD│             │
+    ├──┤             │
+
+- or a list ("list_left" / "list_right") you can make wider or narrower:
 
     ┌──────────┬─────────────┐
     │ [+][◫]   │             │
@@ -31,10 +42,15 @@ from typing import List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QHBoxLayout, QSizePolicy, QSplitter, QStackedWidget, QTabBar, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QHBoxLayout, QSizePolicy, QSplitter, QStackedWidget, QTabBar,
+                               QToolButton, QVBoxLayout, QWidget)
 
-POSITIONS = ("top", "left", "right")
+POSITIONS = ("top", "left", "right", "list_left", "list_right")
+
+
+def side_of(position: str) -> Optional[str]:
+    """"left" / "right" for tabs down a side (turned, or a list), None along the top."""
+    return "left" if position in ("left", "list_left") else "right" if position in ("right", "list_right") else None
 
 
 class TabContainer(QWidget):
@@ -61,7 +77,8 @@ class TabContainer(QWidget):
         brow.setSpacing(0)
         for button in self._buttons:
             brow.addWidget(button, 0, Qt.AlignmentFlag.AlignBottom)
-        self._splitter: Optional[QSplitter] = None
+        self._splitter: Optional[QSplitter] = None       # a list down a side: it and the pages
+        self._side_row: Optional[QWidget] = None         # turned tabs down a side: the strip and the pages
         self._outer = QVBoxLayout(self)
         self._outer.setContentsMargins(0, 0, 0, 0)
         self._outer.setSpacing(0)
@@ -78,7 +95,8 @@ class TabContainer(QWidget):
         return self._position
 
     def set_position(self, position: str, width: Optional[int] = None) -> None:
-        """'top', 'left' or 'right' (Settings -> Behaviour -> Tabs)."""
+        """'top', 'left', 'right' (tabs turned on their side), 'list_left' or 'list_right'
+        (Settings -> Behaviour -> Tabs). ``width``: a list's width."""
         position = position if position in POSITIONS else "top"
         if width:
             self._vertical_width = max(120, int(width))
@@ -94,20 +112,55 @@ class TabContainer(QWidget):
         while self._outer.count():
             self._outer.takeAt(0)
         old_splitter, self._splitter = self._splitter, None
+        old_row, self._side_row = self._side_row, None
+        for holder in (old_splitter, old_row):         # take the strip and pages out before it goes
+            if holder is not None:
+                self.strip.setParent(self)
+                self._stack.setParent(self)
         old_layout = self.strip.layout()
         if old_layout is not None:
             while old_layout.count():
                 old_layout.takeAt(0)
             QWidget().setLayout(old_layout)            # (the only way to drop a widget's layout)
-        vertical = self._position != "top"
+        side = side_of(self._position)
+        as_list = self._position.startswith("list_")
+        vertical = side is not None
         if hasattr(self._bar, "set_vertical"):
-            self._bar.set_vertical(self._position if vertical else None)
-        self.strip.setProperty("side", self._position)
+            self._bar.set_vertical(side, as_list)
+        self.strip.setProperty("side", side or "top")
+        self.strip.setProperty("list", as_list)
         self.strip.style().unpolish(self.strip)
         self.strip.style().polish(self.strip)
         P = QSizePolicy.Policy
         self._bar.setSizePolicy(P.Preferred, P.Expanding if vertical else P.Fixed)
-        if not vertical:
+        self.strip.setSizePolicy(P.Fixed if vertical and not as_list else P.Preferred, P.Preferred)
+        buttons = self._button_box.layout()            # in a row - or, beside turned tabs, a column
+        buttons.setDirection(QBoxLayout.Direction.TopToBottom if vertical and not as_list
+                             else QBoxLayout.Direction.LeftToRight)
+        for button in self._buttons:
+            buttons.setAlignment(button, Qt.AlignmentFlag.AlignHCenter if vertical and not as_list
+                                 else Qt.AlignmentFlag.AlignBottom)
+        if vertical and not as_list:
+            column = QVBoxLayout(self.strip)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(0)
+            column.addWidget(self._button_box, 0, Qt.AlignmentFlag.AlignHCenter)
+            column.addWidget(self._bar, 1)
+            holder = QWidget(self)
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            if side == "left":
+                row.addWidget(self.strip)
+                row.addWidget(self._stack, 1)
+            else:
+                row.addWidget(self._stack, 1)
+                row.addWidget(self.strip)
+            self._side_row = holder
+            self._outer.addWidget(holder)
+            self.strip.show()
+            self._stack.show()
+        elif not vertical:
             row = QHBoxLayout(self.strip)
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(0)
@@ -119,28 +172,31 @@ class TabContainer(QWidget):
             column = QVBoxLayout(self.strip)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(0)
-            column.addWidget(self._button_box, 0, Qt.AlignmentFlag.AlignLeft if self._position == "left"
+            column.addWidget(self._button_box, 0, Qt.AlignmentFlag.AlignLeft if side == "left"
                              else Qt.AlignmentFlag.AlignRight)
             column.addWidget(self._bar, 1, Qt.AlignmentFlag.AlignTop)
             splitter = QSplitter(Qt.Orientation.Horizontal, self)
             splitter.setChildrenCollapsible(False)
             splitter.setHandleWidth(1)
-            if self._position == "left":
+            if side == "left":
                 splitter.addWidget(self.strip)
                 splitter.addWidget(self._stack)
             else:
                 splitter.addWidget(self._stack)
                 splitter.addWidget(self.strip)
-            splitter.setStretchFactor(0 if self._position == "right" else 1, 1)
+            splitter.setStretchFactor(0 if side == "right" else 1, 1)
             splitter.splitterMoved.connect(self._on_splitter_moved)
             self._splitter = splitter
             self._outer.addWidget(splitter)
             self.strip.show()
             self._stack.show()
             QTimer.singleShot(0, self._apply_width)
-        if old_splitter is not None:
-            old_splitter.setParent(None)
-            old_splitter.deleteLater()
+        for holder in (old_splitter, old_row):
+            if holder is not None:
+                holder.setParent(None)
+                holder.deleteLater()
+        self.strip.show()                              # (moving to another parent hides a widget)
+        self._stack.show()
         self.fit_plus_button()
         self._bar.updateGeometry()
 
@@ -150,7 +206,7 @@ class TabContainer(QWidget):
             return
         total = max(splitter.width(), self._vertical_width + 200)
         width = min(self._vertical_width, max(120, total - 160))
-        sizes = [width, total - width] if self._position == "left" else [total - width, width]
+        sizes = [width, total - width] if side_of(self._position) == "left" else [total - width, width]
         splitter.setSizes(sizes)
 
     def _on_splitter_moved(self, *_args) -> None:
@@ -242,9 +298,12 @@ class TabContainer(QWidget):
         self.fit_plus_button()
 
     def fit_plus_button(self) -> None:
-        """Square, and exactly as tall as the tabs (along the top), or as a list row (at a side)."""
+        """Square, and exactly as tall as the tabs (along the top), as wide as them (turned on
+        their side), or as tall as a list's row."""
         if self._position == "top":
             height = self._bar.sizeHint().height()
+        elif self._position in ("left", "right"):
+            height = self._bar.sizeHint().width()
         else:
             height = self._bar.row_height() if hasattr(self._bar, "row_height") else 30
         if height <= 0:

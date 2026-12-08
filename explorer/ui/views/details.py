@@ -2,8 +2,10 @@
 DetailsView - one row per item with sortable, resizable columns.
 TreeView    - the same columns, plus expandable folders (Konqueror/Dolphin style).
 
-Click a column header to sort, drag its edge to resize, right-click it to
-choose which columns are shown. Widths and columns are global settings.
+Click a column header to sort, drag its edge to resize, drag the header itself
+to move the column, right-click it to choose and arrange the columns
+(ui/column_list.py). Widths, columns and their order are global settings;
+Name stays first.
 
 Why two different Qt classes? Details uses QTableView, which only ever looks
 at the rows on screen - a 100,000-file folder refreshes in milliseconds.
@@ -16,10 +18,9 @@ from typing import List
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTableView, QTreeView
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeView
 
 from ...core.events import Topics
-from ..models.file_model import COLUMN_TITLES
 from .base import ViewBehaviour
 from .header import match_file_view_header
 
@@ -31,7 +32,8 @@ class _ColumnsMixin:
 
     def setup_columns(self) -> None:
         header = self.column_header()
-        header.setSectionsMovable(False)
+        header.setSectionsMovable(True)          # drag a header to move its column...
+        header.setFirstSectionMovable(False)     # ...except Name, which stays first
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.setStretchLastSection(True)
@@ -39,7 +41,9 @@ class _ColumnsMixin:
         header.customContextMenuRequested.connect(self._header_menu)
         header.sectionClicked.connect(self._on_header_clicked)
         header.sectionResized.connect(self._on_section_resized)
+        header.sectionMoved.connect(self._on_section_moved)
         self._applying_widths = False
+        self._moving_back = False
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save_widths)
         unsub = self.ctx.bus.subscribe(Topics.SORT_CHANGED, lambda **_: self.update_sort_indicator())
         self.destroyed.connect(lambda *_: unsub())
@@ -86,15 +90,27 @@ class _ColumnsMixin:
             widths[col] = self.columnWidth(i)
         self.ctx.settings.set("view.columns", widths)
 
+    def _on_section_moved(self, _logical: int, _old: int, _new: int) -> None:
+        """A header was dragged to a new place: that becomes the columns' order (for every view).
+        The header goes back to the model's order at once - the model is about to follow."""
+        if self._moving_back:
+            return
+        header = self.column_header()
+        cols = self.columns()
+        order = [cols[header.logicalIndex(v)] for v in range(header.count()) if header.logicalIndex(v) < len(cols)]
+        self._moving_back = True
+        try:
+            for logical in range(header.count()):
+                header.moveSection(header.visualIndex(logical), logical)
+        finally:
+            self._moving_back = False
+        self.ctx.commands.set_column_order(order)
+
     def _header_menu(self, pos) -> None:
-        menu = QMenu(self)
-        visible = list(self.ctx.settings.get("view.visible_columns", ["name"] + OPTIONAL_COLUMNS))
-        for col in OPTIONAL_COLUMNS:
-            action = menu.addAction(COLUMN_TITLES[col])
-            action.setCheckable(True)
-            action.setChecked(col in visible)
-            action.triggered.connect(lambda checked, c=col: self.ctx.commands.toggle_column(c))
-        menu.exec(self.column_header().mapToGlobal(pos))
+        from ..column_list import ColumnsPopup
+        popup = ColumnsPopup(self.ctx, self)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        popup.show_at(self.column_header().mapToGlobal(pos))
 
 
 class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):

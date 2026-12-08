@@ -4,6 +4,7 @@ in the spirit of WizTree / WinDirStat). No Qt.
 
     scan = Scan("/home/me")
     scan.run(token, progress)       # blocking: run it in a worker thread
+    scan = from_index(index, "/home/me")   # the same, from a search index (no reading)
     scan.root                       # Node: the folder, with every sub-folder below it
     scan.types()                    # [(extension, size, count)] biggest first
     scan.largest                    # [(size, folder node, file index)] biggest files
@@ -20,6 +21,12 @@ and sizes), so a few million files fit in a few hundred MB.
 
 After a delete or a change, ``rescan(node)`` reads one folder again and fixes
 the totals of every folder above it.
+
+Shared with Search: the app reads folders for Disk usage through the search
+indexes (services/index_manager.py) - a folder Search has indexed opens here
+at once, and one read here can be searched at once. ``from_index`` turns an
+index into the same tree a scan makes; ``Scan.run`` is the reading used when
+sharing is off.
 """
 from __future__ import annotations
 
@@ -34,6 +41,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from ..core.platform_info import IS_LINUX, IS_WINDOWS
 from ..core.tasks import Cancelled
+from .file_index import DIR, LINK, MOUNT, SPECIAL
 
 SKIP_ON_LINUX = {"/proc", "/sys", "/dev", "/run", "/snap"}
 LARGEST = 1000                       # files kept in the "largest files" list
@@ -105,6 +113,8 @@ class Scan:
         self.files = self.folders = self.bytes = self.errors = 0
         self.current = ""
         self.started = self.ended = 0.0
+        self.source = "disk"                         # "disk": read now | "index": made from a search index
+        self.as_of = 0.0                             # when the disk was read
         self.has_alloc = False
         self._lock = threading.Lock()
         self._root_dev = None
@@ -113,7 +123,7 @@ class Scan:
     # Reading
     # ==================================================================
     def run(self, token=None, progress: Optional[Callable[["Scan"], None]] = None, every: float = 0.2) -> "Scan":
-        self.started = time.time()
+        self.started = self.as_of = time.time()
         if self.local:
             try:
                 self._root_dev = os.stat(self.root_path).st_dev
@@ -126,8 +136,9 @@ class Scan:
             progress(self)
         return self
 
-    def _walk(self, start: Node, token, progress, every: float) -> None:
-        pending = deque([start])
+    def _walk(self, start, token, progress, every: float) -> None:
+        """Read ``start`` (a Node, or a list of them) and everything below it."""
+        pending = deque(start if isinstance(start, list) else [start])
         busy = [0]
         cond = threading.Condition()
         local_exts: List[Dict[str, List[int]]] = []
@@ -250,7 +261,9 @@ class Scan:
                 if IS_WINDOWS and getattr(st, "st_reparse_tag", 0) in (0xA000000C, 0xA0000003):
                     continue                               # junctions too
                 if stat_mod.S_ISDIR(st.st_mode):
-                    out.append((de.name, True, 0, 0, st.st_dev, de.path))
+                    # (Windows: os.scandir gives st_dev 0 - no use; drives mounted in a folder are
+                    # junction-like reparse points, left out just above.)
+                    out.append((de.name, True, 0, 0, None if IS_WINDOWS else st.st_dev, de.path))
                 elif stat_mod.S_ISREG(st.st_mode):
                     blocks = getattr(st, "st_blocks", None)
                     alloc = blocks * 512 if blocks is not None else 0
@@ -354,6 +367,116 @@ class Scan:
     @property
     def seconds(self) -> float:
         return (self.ended or time.time()) - (self.started or time.time())
+
+
+# ======================================================================
+# From a search index (shared with Search)
+# ======================================================================
+def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
+               progress: Optional[Callable[[Scan], None]] = None) -> Optional[Scan]:
+    """The tree a scan of ``root`` makes, built from a search index that holds it
+    (services/file_index.py) instead of reading the disk again. The same rules as a
+    scan: links, other drives and /proc-like folders left out, files only. Folders the
+    index left out (Settings -> Search -> Never index; /var/lib/docker...) are read now,
+    so the totals are complete. None if the index doesn't hold ``root``. Raises Cancelled."""
+    d0 = idx.folder_id(root)
+    if d0 is None:
+        return None
+    scan = Scan(root, fs, same_drive)
+    scan.started = time.time()
+    scan.source, scan.as_of = "index", idx.built_at
+    if scan.local and not IS_WINDOWS:
+        try:
+            scan._root_dev = os.stat(root).st_dev              # for folders read now
+        except OSError:
+            pass
+
+    def cancelled() -> bool:
+        return token is not None and getattr(token, "cancelled", False)
+
+    dirs, dir_entry, parent, flags, sep = idx.dirs, idx.dir_entry, idx.parent, idx.flags, idx.sep
+    # Every name at once is quickest for a whole index; for a folder deep inside a big
+    # one (the whole computer), fetch just the names below it.
+    name_of = idx.names().__getitem__ if d0 == 0 else idx.name
+    nodes: List[Optional[Node]] = [None] * len(dirs)
+    nodes[d0] = scan.root
+    for d in range(d0 + 1, len(dirs)):                     # a folder's id is above its parent's
+        i = dir_entry[d]
+        if i < 0:
+            continue                                       # gone since
+        up = nodes[parent[i]]
+        if up is None:
+            continue                                       # not below root, or below a folder left out
+        f = flags[i]
+        if f & LINK or (same_drive and f & MOUNT):
+            continue
+        path = dirs[d]
+        if IS_LINUX and path in SKIP_ON_LINUX:
+            continue
+        node = Node(name_of(i), path, up)
+        up.dirs.append(node)
+        nodes[d] = node
+    if cancelled():
+        raise Cancelled()
+
+    entered = bytearray(idx.count)                         # entries that are folders the index read
+    for i in dir_entry:
+        if i >= 0:
+            entered[i] = 1
+    sizes, allocs, exts = idx.size, idx.alloc, scan.exts
+    heap: list = []
+    gaps: List[Node] = []
+    not_a_file = DIR | LINK | SPECIAL
+    for i, p in enumerate(parent):
+        node = nodes[p]
+        if node is None:
+            continue
+        f = flags[i]
+        if f & not_a_file:
+            if f & DIR and not f & LINK and not entered[i] and not (same_drive and f & MOUNT):
+                name = name_of(i)
+                path = (node.path if node.path.endswith(sep) else node.path + sep) + name
+                if not (IS_LINUX and path in SKIP_ON_LINUX):
+                    gap = Node(name, path, node)           # left out by the index: read it now
+                    node.dirs.append(gap)
+                    gaps.append(gap)
+            continue
+        name, size = name_of(i), sizes[i]
+        node.fnames.append(name)
+        node.fsizes.append(size)
+        node.fallocs.append(allocs[i] if allocs is not None else 0)
+        dot = name.rfind(".")
+        ext = name[dot + 1:].lower() if dot > 0 else ""
+        slot = exts.get(ext)
+        if slot is None:
+            exts[ext] = [size, 1]
+        else:
+            slot[0] += size
+            slot[1] += 1
+        if len(heap) < LARGEST:
+            heapq.heappush(heap, (size, id(node), len(node.fnames) - 1, node))
+        elif size > heap[0][0]:
+            heapq.heapreplace(heap, (size, id(node), len(node.fnames) - 1, node))
+    for d, why in idx.unreadable.items():
+        node = nodes[d] if 0 <= d < len(nodes) else None
+        if node is not None:
+            node.error = why
+            scan.errors += 1
+    if cancelled():
+        raise Cancelled()
+    shown = [n for n in nodes if n is not None]
+    scan.files = sum(len(n.fnames) for n in shown)
+    scan.folders = len(shown) - 1
+    scan.bytes = sum(sum(n.fsizes) for n in shown)
+    scan.largest = heap
+    if gaps:
+        scan._walk(gaps, token, progress, 0.2)             # (adds their types and largest files)
+    else:
+        scan.largest = heapq.nlargest(LARGEST, heap, key=lambda item: item[0])
+    scan.finalize()
+    scan._recount()
+    scan.ended = time.time()
+    return scan
 
 
 def _below(node: Node, top: Node) -> bool:

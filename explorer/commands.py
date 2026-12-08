@@ -11,7 +11,7 @@ If you want to add a feature, this is usually the file to start in.
 from __future__ import annotations
 
 import os
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QColorDialog
@@ -32,6 +32,11 @@ from .ui.views.registry import view_class
 class Commands:
     def __init__(self, ctx) -> None:
         self.ctx = ctx
+        # Transfers whose items are selected where they arrive, once they have: id -> the tabs
+        # showing the destination, with what was selected in each when it started.
+        self._select_on_arrival: Dict[str, list] = {}
+        if getattr(ctx, "bus", None) is not None:
+            ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_transfer_event)
 
     # ======================================================================
     # Helpers
@@ -376,10 +381,48 @@ class Commands:
         if self.ctx.pods is not None and self.ctx.pods.is_pod(dest):
             self.add_to_pod(dest, paths)
             return
+        watching = self._tabs_showing(dest)         # pasted / dropped here: selected once they arrive
         if self.ctx.transfers is not None and self.ctx.settings.get("transfers.engine", "pyexplorer") != "simple":
-            self.ctx.transfers.start(paths, dest, move)
+            transfer = self.ctx.transfers.start(paths, dest, move)
+            if watching and transfer is not None:
+                self._select_on_arrival[transfer.id] = watching
         else:
-            self.ctx.fileops.transfer(paths, dest, move=move)
+            self.ctx.fileops.transfer(paths, dest, move=move,
+                                      on_done=lambda made: self._select_arrived(watching, dest, made))
+
+    def _tabs_showing(self, folder: str) -> list:
+        """[(tab, what is selected in it)] for every folder tab showing ``folder``."""
+        out = []
+        for tab in self.all_tabs():
+            if not getattr(tab, "is_utility", False) and getattr(tab, "path", None) == folder and \
+                    getattr(tab, "view", None) is not None:
+                out.append((tab, frozenset(e.path for e in tab.selected_entries())))
+        return out
+
+    def _on_transfer_event(self, event: str = "", transfer=None, **_) -> None:
+        if event != "finished" or transfer is None:
+            return
+        watching = self._select_on_arrival.pop(transfer.id, None)
+        if watching:
+            from .core.transfer_model import SKIPPED
+            # The items themselves (not what is inside them), under the names they got
+            # ("name (2)" when the name was taken); not those skipped.
+            arrived = [f.dst for f in transfer.files if f.dst and "/" not in f.rel and f.state != SKIPPED]
+            self._select_arrived(watching, transfer.dest, arrived)
+
+    def _select_arrived(self, watching: list, dest: str, arrived) -> None:
+        """Select the items that just arrived in ``dest``, in the tabs that still show it - unless
+        something else was selected there meanwhile (that choice is the user's)."""
+        from shiboken6 import isValid
+        arrived = list(dict.fromkeys(p for p in arrived or [] if p))
+        if not arrived:
+            return
+        for tab, before in watching:
+            if not isValid(tab) or getattr(tab, "path", None) != dest or tab.view is None:
+                continue
+            if frozenset(e.path for e in tab.selected_entries()) != before:
+                continue
+            tab.select_when_listed(arrived)
 
     # ======================================================================
     # Pods (core/pods.py): folders of links
@@ -682,14 +725,30 @@ class Commands:
         self._publish_sort()
 
     def toggle_column(self, column: str) -> None:
+        """Show or hide a column. Shown again, it goes back near its usual place among the
+        columns now shown (they keep the order you gave them)."""
+        from .ui.column_list import DEFAULT_ORDER
         cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
         if column in cols:
-            cols.remove(column)
+            if column != "name":
+                cols.remove(column)
         else:
-            order = ["name", "badges", "size", "type", "modified", "status"]
-            cols.append(column)
-            cols.sort(key=lambda c: order.index(c) if c in order else 99)
+            rank = {c: i for i, c in enumerate(DEFAULT_ORDER)}
+            mine = rank.get(column, len(DEFAULT_ORDER))
+            at = next((i for i, c in enumerate(cols) if c != "name" and rank.get(c, 99) > mine), len(cols))
+            cols.insert(at, column)
         self.ctx.settings.set("view.visible_columns", cols)
+
+    def set_column_order(self, order: List[str]) -> None:
+        """The columns were dragged into a new order (a header, or the column list): every
+        Details and Tree view follows. Name stays first; columns only some views have (a
+        search's Location) are not part of it."""
+        cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
+        moved = [c for c in order if c in cols and c != "name"]
+        rest = [c for c in cols if c not in moved and c != "name"]
+        new = ["name"] + moved + rest
+        if new != cols:
+            self.ctx.settings.set("view.visible_columns", new)
 
     def set_theme(self, name: str) -> None:
         self.ctx.icons.clear()

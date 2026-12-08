@@ -22,17 +22,9 @@ from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QKeySequence, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea
 
-DECCKM = 1 << 5          # "application cursor keys" mode (pyte stores private modes shifted by 5)
+from ..core import terminal_colors
 
-ANSI_DARK = {
-    "black": "#2e3436", "red": "#ef5350", "green": "#8bc34a", "brown": "#e5c07b", "yellow": "#e5c07b",
-    "blue": "#61afef", "magenta": "#c678dd", "cyan": "#56b6c2", "white": "#d3d7cf",
-    "brightblack": "#6b7280", "brightred": "#ff6e6e", "brightgreen": "#a5e075", "brightbrown": "#ffd479",
-    "brightyellow": "#ffd479", "brightblue": "#82c4ff", "brightmagenta": "#e09cf0", "brightcyan": "#7fdbe6",
-    "brightwhite": "#ffffff",
-}
-ANSI_LIGHT = dict(ANSI_DARK, black="#1f2329", white="#9aa0a6", brown="#b8860b", yellow="#b8860b",
-                  green="#3c8d2f", cyan="#138a96", blue="#1f6fd1", red="#c62828", magenta="#8e44ad")
+DECCKM = 1 << 5          # "application cursor keys" mode (pyte stores private modes shifted by 5)
 
 KEYS = {
     Qt.Key.Key_Return: "\r", Qt.Key.Key_Enter: "\r", Qt.Key.Key_Backspace: "\x7f", Qt.Key.Key_Tab: "\t",
@@ -96,15 +88,14 @@ class TerminalWidget(QAbstractScrollArea):
         fm = QFontMetrics(font)
         self.cell_h = max(1, fm.height())
         self.ascent = fm.ascent()
-        pal = self.ctx.theme.palette
-        self.bg = QColor(pal.get("terminal_bg", "#14161a"))
-        self.fg = QColor(pal.get("terminal_fg", "#d3d9e3"))
-        self.sel_bg = QColor(pal.get("select", "#2b4a7a"))
-        if "ansi_red" in pal:                  # the theme's own 16 terminal colours
-            self.ansi = {name: pal[f"ansi_{name}"] for name in ANSI_DARK if f"ansi_{name}" in pal}
-            self.ansi["brown"], self.ansi["brightbrown"] = self.ansi["yellow"], self.ansi["brightyellow"]
-        else:
-            self.ansi = ANSI_LIGHT if self.bg.lightness() > 128 else ANSI_DARK
+        # The theme's colours, with any of your own on top (Settings -> Terminal -> Colours).
+        scheme = terminal_colors.colours(self.ctx.theme.palette, self.ctx.settings.get("terminal.colors", {}))
+        self.bg = QColor(scheme["background"])
+        self.fg = QColor(scheme["text"])
+        self.cursor_colour = QColor(scheme["cursor"])
+        self.sel_bg = QColor(scheme["selection"])
+        self.ansi = {name: scheme[name] for name in terminal_colors.ANSI}
+        self.ansi["brown"], self.ansi["brightbrown"] = scheme["yellow"], scheme["brightyellow"]   # (pyte's names)
         self._color_cache = {}
         self._resize_screen()
         self.viewport().update()
@@ -204,13 +195,13 @@ class TerminalWidget(QAbstractScrollArea):
         if pyte.modes.DECTCEM in self.screen.mode and first <= cursor_abs <= first + self.rows:
             rect = QRect(cur.x * self.cell_w, (cursor_abs - first) * self.cell_h, self.cell_w, self.cell_h)
             if self.hasFocus():
-                p.fillRect(rect, self.fg)
+                p.fillRect(rect, self.cursor_colour)
                 ch = self.screen.buffer[cur.y][cur.x].data
                 if ch.strip():
                     p.setPen(self.bg)
                     p.drawText(rect.x(), rect.y() + self.ascent, ch)
             else:
-                p.setPen(self.fg)
+                p.setPen(self.cursor_colour)
                 p.drawRect(rect.adjusted(0, 0, -1, -1))
 
     def _paint_line(self, p: QPainter, line, absolute: int, y: int, sel, bold_font: QFont) -> None:

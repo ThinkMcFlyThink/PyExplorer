@@ -247,7 +247,8 @@ class ThemeManager:
         # -- shared by every theme, "system" included: our own widgets ------------------------
         sheet = f"""
         QLabel#Dim {{ color: {p['fg_dim']}; }}
-        QTabBar::tab {{ min-width: 90px; max-width: 240px; }}
+        QTabBar::tab:top, QTabBar::tab:bottom {{ min-width: 90px; max-width: 240px; }}
+        QTabBar::tab:left, QTabBar::tab:right {{ min-height: 90px; max-height: 240px; }}
         QTreeWidget#Sidebar {{ padding: 6px 4px; }}
         QTreeWidget#Sidebar::item {{ padding: 3px 2px; }}
         QSplitter::handle:horizontal {{ width: 1px; }}
@@ -379,6 +380,16 @@ class ThemeManager:
         QTabBar::tab:selected {{ background: {p['bg']}; color: {p['fg']};
                                  border-bottom: 1px solid {p['bg']}; border-top: 2px solid transparent; }}
         /* (the current tab's accent line is drawn by panel.TabBar, in that transparent top border) */
+        /* tabs down a side, turned: the same tab, its lines turned with it (the outer edge takes the
+           accent line, the inner edge opens into the page) */
+        QTabBar::tab:left {{ padding: 10px 6px 8px 6px; border: none; border-bottom: {line};
+                             border-right: {line}; border-left: 2px solid transparent; }}
+        QTabBar::tab:right {{ padding: 8px 6px 10px 6px; border: none; border-bottom: {line};
+                              border-left: {line}; border-right: 2px solid transparent; }}
+        QTabBar::tab:left:selected {{ border-bottom: {line}; border-right: 1px solid {p['bg']};
+                                      border-top: none; }}
+        QTabBar::tab:right:selected {{ border-bottom: {line}; border-left: 1px solid {p['bg']};
+                                       border-top: none; }}
         QTabBar::close-button {{ image: url("{close}"); subcontrol-position: right; border-radius: 4px;
                                  margin: 1px; }}
         QTabBar::close-button:hover {{ image: url("{close_hover}"); background: {p['chrome_hover']}; }}
@@ -387,7 +398,7 @@ class ThemeManager:
                                                                 border-radius: 0; padding: 0; }}
         QToolButton#NewTabButton:hover, QToolButton#SplitTabButton:hover {{ background: {p['chrome_hover']}; }}
         QToolButton#SplitTabButton::menu-indicator {{ image: none; width: 0; }}
-        /* vertical tabs (a list down one side): the line is on the inner side, not below */
+        /* tabs down one side (turned, or a list): the line is on the inner side, not below */
         QWidget#TabStrip[side="left"] {{ border-bottom: none; border-right: {line}; }}
         QWidget#TabStrip[side="right"] {{ border-bottom: none; border-left: {line}; }}
         QWidget#TabStrip[side="left"] QToolButton#NewTabButton, QWidget#TabStrip[side="left"] QToolButton#SplitTabButton,

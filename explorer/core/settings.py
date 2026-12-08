@@ -82,8 +82,8 @@ DEFAULTS: Dict[str, Any] = {
         "geometry": {},           # each window's size and place
     },
     "tabs": {
-        "position": "top",        # top | left | right (a list down that side of each panel)
-        "vertical_width": 220,    # px, the width of a vertical tab list (drag its edge)
+        "position": "top",        # top | left | right (tabs turned on their side) | list_left | list_right
+        "vertical_width": 220,    # px, the width of a tab list down a side (drag its edge)
     },
     "terminal": {
         "visible": False,
@@ -92,6 +92,7 @@ DEFAULTS: Dict[str, Any] = {
         "external": "",           # external terminal command; empty = automatic
         "sync_cd": True,          # cd the terminal when you navigate
         "scrollback": 5000,
+        "colors": {},             # colours of your own ({"background": "#101010", "red": ...}); the rest follow the theme
     },
     "info_panel": {
         # The Info panel on the right (Alt+P, ui/info_panel.py). Nothing is read while it is closed.
@@ -115,6 +116,10 @@ DEFAULTS: Dict[str, Any] = {
         "workers": 0,             # parallel readers for NETWORK folders (0 = automatic)
         "live": True,             # search as you type
         "max_results": 250_000,   # a search stops listing after this many results
+    },
+    "usage": {
+        # Disk usage (ui/utility/usage_tab.py).
+        "share_index": True,      # read folders through the search indexes: what one has read, the other reuses
     },
     "transfers": {
         # PyExplorer's own copy/move (services/transfer_engine.py + the transfer window).

@@ -81,3 +81,15 @@ def items_label(count: int) -> str:
 def elapsed(start: float) -> str:
     secs = time.monotonic() - start
     return f"{secs * 1000:.0f} ms" if secs < 1 else f"{secs:.1f} s"
+
+
+def ago(stamp: float) -> str:
+    """How long ago ``stamp`` (time.time()) was: "just now", "12 min ago", "3 h ago", else the date."""
+    seconds = max(0.0, time.time() - stamp)
+    if seconds < 90:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    return human_time(stamp)

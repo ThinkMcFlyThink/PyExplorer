@@ -1,13 +1,14 @@
 """
-Tests for the window's chrome: utility windows, vertical tabs, the split button
-on the tab bar, the active panel's outline, the side panes, the Badges column,
-the status bar and the transfer speed graph.
+Tests for the window's chrome: utility windows, vertical tabs (turned, or a list),
+dragging tabs between panels, the split button on the tab bar, the active panel's
+outline, the side panes, the Badges column, the status bar, the transfer speed
+graph, columns in an order of your own, the terminal's colours, and pasted items
+being selected.
 
     python tests/test_chrome.py
 """
 from __future__ import annotations
 
-import math
 import os
 import sys
 import tempfile
@@ -126,13 +127,35 @@ check(not area.panels[0]._outline.isVisible(), "one panel: no outline")
 print("vertical tabs")
 panel = area.panels[0]
 panel.open_tab(os.path.join(root, "beta"), activate=False)
+panel.activate(0)
 ctx.settings.set("tabs.position", "left")
 ctx.commands.apply_tabs()
 spin(timeout=0.3)
 bar = panel.tab_bar
-check(bar.vertical == "left" and bar.shape() == bar.Shape.RoundedWest and not bar.tabsClosable(),
-      "tabs down the left side")
-check(panel.tab_widget.strip.x() < panel.tab_widget._stack.x(), "...the list is left of the folder")
+r0, r1 = bar.tabRect(0), bar.tabRect(1)
+check(bar.vertical == "left" and not bar.as_list and bar.shape() == bar.Shape.RoundedWest and bar.tabsClosable(),
+      "down the left side: the same tabs, turned on their side, each with its own ×")
+check(r1.top() >= r0.bottom() and r0.height() > 2 * r0.width(), "...one under the other, the text running upwards")
+strip, stack = panel.tab_widget.strip, panel.tab_widget._stack
+check(strip.x() < stack.x() and strip.width() <= r0.width() + 6, "...in a narrow strip left of the folder")
+plus, split_btn = panel.new_tab_button, panel.split_button
+check(split_btn.y() > plus.y() and abs(plus.width() - r0.width()) <= 2 and plus.width() == plus.height(),
+      "+ and the split button stand above the tabs, as wide as them")
+picture = bar.grab().toImage()
+accent = ctx.theme.palette["accent"]
+check(picture.pixelColor(r0.left(), r0.center().y()).name() == accent and
+      picture.pixelColor(r0.right(), r0.center().y()).name() != accent,
+      "the current tab's accent line runs along its outer (left) edge")
+ctx.settings.set("tabs.position", "right")
+ctx.commands.apply_tabs()
+spin(timeout=0.3)
+check(bar.vertical == "right" and bar.shape() == bar.Shape.RoundedEast and strip.x() > stack.x(),
+      "or down the right side (the text running downwards)")
+ctx.settings.set("tabs.position", "list_left")
+ctx.commands.apply_tabs()
+spin(timeout=0.3)
+check(bar.vertical == "left" and bar.as_list and not bar.tabsClosable(), "or as a list down the left side")
+check(strip.x() < stack.x(), "...the list is left of the folder")
 rect = bar.tabRect(1)
 check(rect.width() >= 120 and rect.height() == bar.row_height() and bar.tabRect(0).bottom() < rect.top(),
       "each tab is a row, one under the other")
@@ -141,15 +164,79 @@ bar._hover = 1
 close = bar._close_rect(rect).center()
 QTest.mouseClick(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, close)
 check(spin(lambda: bar.count() == count - 1), "the × on a row closes that tab")
-ctx.settings.set("tabs.position", "right")
+ctx.settings.set("tabs.position", "list_right")
 ctx.commands.apply_tabs()
 spin(timeout=0.3)
-check(bar.vertical == "right" and panel.tab_widget.strip.x() > panel.tab_widget._stack.x(), "or down the right side")
+check(bar.vertical == "right" and bar.as_list and strip.x() > stack.x(), "or a list down the right side")
 ctx.settings.set("tabs.position", "top")
 ctx.commands.apply_tabs()
 spin(timeout=0.3)
 check(bar.vertical is None and bar.tabsClosable() and bar.shape() == bar.Shape.RoundedNorth, "and back along the top")
 
+print("dragging a tab to another panel")
+from PySide6.QtCore import QMimeData  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QMouseEvent  # noqa: E402
+from explorer.ui.panel import TAB_MIME  # noqa: E402
+
+panel = area.panels[0]
+bar = panel.tab_bar
+far = QPoint(bar.width() + 60, bar.height() // 2)
+check(not bar.tear_off(far), "with one panel, a tab stays in its bar")
+alpha = panel.open_tab(os.path.join(root, "alpha"), activate=True)
+other = area.split_panel(panel, "right", focus=False)
+spin(timeout=0.3)
+check(bar.tear_off(far) and bar.tear_off(QPoint(10, bar.height() + 40))
+      and not bar.tear_off(QPoint(bar.width() // 2, bar.height() // 2)),
+      "with two, dragging a tab out of its bar - sideways past its end too - takes it to another panel")
+started = []
+bar._drag_tab = lambda index, offset=QPoint(): started.append(index)
+at = bar.tabRect(panel.tab_widget.indexOf(alpha)).center()
+QTest.mousePress(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+for x in (at.x() + 10, bar.width() + 60):
+    bar.mouseMoveEvent(QMouseEvent(QMouseEvent.Type.MouseMove, QPointF(x, at.y()), QPointF(bar.mapToGlobal(QPoint(x, at.y()))),
+                                   Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(bar.width() + 60, at.y()))
+del bar._drag_tab
+check(started == [panel.tab_widget.indexOf(alpha)], "...the drag starts as the mouse leaves the bar sideways")
+
+
+def tab_mime(source, tab):
+    mime = QMimeData()
+    mime.setData(TAB_MIME, f"{id(source)}:{source.tab_widget.indexOf(tab)}".encode())
+    return mime
+
+
+L, MOVE, NOMOD = Qt.MouseButton.LeftButton, Qt.DropAction.MoveAction, Qt.KeyboardModifier.NoModifier
+target_bar = other.tab_bar
+spot = QPointF(target_bar.tabRect(0).topLeft() + QPoint(3, 3))
+mime = tab_mime(panel, alpha)
+enter = QDragEnterEvent(spot, MOVE, mime, L, NOMOD)
+target_bar.dragEnterEvent(enter)
+target_bar.dragMoveEvent(QDragMoveEvent(spot, MOVE, mime, L, NOMOD))
+check(enter.isAccepted() and other._outline.isVisible() and other._outline.drop and target_bar._drop_at == 0,
+      "over another panel's tabs: that panel lights up, and a mark shows where the tab will go")
+target_bar.dropEvent(QDropEvent(spot, MOVE, mime, L, NOMOD))
+check(other.tabs[0] is alpha and alpha not in panel.tabs and alpha.panel is other and not other._outline.drop,
+      "dropped there, the tab moves to that place (with its folder and history)")
+own_mime = tab_mime(other, alpha)              # (kept: an event only points at its data)
+mine = QDragEnterEvent(spot, MOVE, own_mime, L, NOMOD)
+target_bar.dragEnterEvent(mine)
+check(not mine.isAccepted(), "its own tabs are left to the bar's ordinary reordering")
+first = panel.tabs[0]
+mime = tab_mime(panel, first)
+in_view = QDragEnterEvent(QPointF(40, 40), MOVE, mime, L, NOMOD)
+other.active_tab.view.dragEnterEvent(in_view)
+on_panel = QDragEnterEvent(QPointF(40, 40), MOVE, mime, L, NOMOD)
+other.dragEnterEvent(on_panel)
+check(not in_view.isAccepted() and on_panel.isAccepted() and other._outline.drop,
+      "the folder itself takes a tab too (the file view passes it on to its panel)")
+other.dropEvent(QDropEvent(QPointF(40, 40), MOVE, mime, L, NOMOD))
+check(other.tabs[-1] is first and first.panel is other and not other._outline.drop, "...at the end of its tabs")
+while panel.tabs:                                  # the rest too
+    rest = tab_mime(panel, panel.tabs[0])
+    other.dropEvent(QDropEvent(QPointF(40, 40), MOVE, rest, L, NOMOD))
+check(spin(lambda: len(area.panels) == 1) and area.panels[0] is other, "a panel left with no tabs closes")
+panel = area.panels[0]
 print("the side panes and the terminal")
 docks = (main.sidebar_dock, main.terminal_dock, main.info_dock)
 check(all(d.features() & QDockWidget.DockWidgetFeature.DockWidgetMovable for d in docks),
@@ -246,4 +333,158 @@ finally:
     platform_ops.opens_in_windows_photos = real_photos
 check(launched == ['explorer.exe "\\\\nas\\media\\Films\\movie, part 1.mkv"'],
       "a media file is started by Explorer, not as PyExplorer's child (quoted: commas are safe)")
+
+print("columns: drag them into order")
+from explorer.ui.column_list import ColumnChecklist, ColumnsPopup  # noqa: E402
+
+ctx.settings.set("view.mode", "details")
+ctx.commands.apply_view_mode() if hasattr(ctx.commands, "apply_view_mode") else None
+tab = panel.active_tab
+tab.navigate(root)
+spin(lambda: tab.path == root and not tab._loading and tab.view is not None)
+ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+spin(timeout=0.2)
+header = tab.view.column_header()
+check(header.sectionsMovable() and not header.isFirstSectionMovable(),
+      "column headers can be dragged - all but Name, which stays first")
+header.moveSection(header.visualIndex(tab.qmodel.columns.index("modified")), 1)
+spin(timeout=0.2)
+check(ctx.settings.get("view.visible_columns") == ["name", "modified", "badges", "size", "type"]
+      and tab.qmodel.columns == ["name", "modified", "badges", "size", "type"],
+      "dragging Modified's header next to Name moves it there (saved, for every view)")
+check(all(header.visualIndex(i) == i for i in range(header.count())), "...and the header matches the columns again")
+header.moveSection(header.visualIndex(tab.qmodel.columns.index("size")), 0)
+spin(timeout=0.2)
+check(tab.qmodel.columns[0] == "name", "nothing goes before Name")
+popup = ColumnsPopup(ctx, tab.view)
+listing = popup.list
+check(listing.order() == ["name", "modified", "size", "badges", "type", "status"] or
+      listing.order()[:1] == ["name"], "right-click a header: the columns in their order")
+check(listing.order() == ["name"] + [c for c in ctx.settings.get("view.visible_columns") if c != "name"] + ["status"],
+      "...shown ones first, as they are, then the others")
+
+
+def row_point(row):
+    return listing.visualItemRect(listing.item(row)).center()
+
+
+def drag_row(src_row, dst_row):
+    start, end = row_point(src_row), row_point(dst_row)
+    QTest.mousePress(listing.viewport(), L, NOMOD, start)
+    for y in (start.y() + (8 if end.y() > start.y() else -8), end.y()):
+        listing.mouseMoveEvent(QMouseEvent(QMouseEvent.Type.MouseMove, QPointF(start.x(), y),
+                                           QPointF(listing.viewport().mapToGlobal(QPoint(start.x(), y))),
+                                           Qt.MouseButton.NoButton, L, NOMOD))
+    QTest.mouseRelease(listing.viewport(), L, NOMOD, end)
+
+
+before = ctx.settings.get("view.visible_columns")
+moving = listing.order()[3]
+drag_row(3, 1)
+spin(timeout=0.2)
+check(listing.order()[1] == moving and ctx.settings.get("view.visible_columns")[1] == moving
+      and tab.qmodel.columns[1] == moving, f"dragging a row in it moves the column ({moving} to the front), at once")
+status_row = listing.order().index("status")
+QTest.mouseClick(listing.viewport(), L, NOMOD, row_point(status_row))
+spin(timeout=0.2)
+check(ctx.settings.get("view.visible_columns")[-1] == "status" and "status" in tab.qmodel.columns,
+      "a click on a row ticks it: the column appears")
+QTest.mouseClick(listing.viewport(), L, NOMOD, row_point(0))
+check(ctx.settings.get("view.visible_columns")[0] == "name", "Name can't be hidden")
+popup.close()
+ctx.commands.toggle_column("badges")
+check("badges" not in ctx.settings.get("view.visible_columns"), "hidden from the menu...")
+ctx.commands.toggle_column("badges")
+check(ctx.settings.get("view.visible_columns")[1] == "badges", "...and shown again near its usual place")
+from explorer.core import settings_schema as schema  # noqa: E402
+from explorer.ui.settings.editors import make_editor  # noqa: E402
+setting = next(s for _p, _g, s in schema.all_settings() if s.key == "view.visible_columns")
+seen = []
+editor = make_editor(setting, ctx, seen.append)
+editor.set(["name", "type", "size"])
+check(isinstance(editor.widget, ColumnChecklist) and editor.get() == ["name", "type", "size"],
+      "Settings -> Views -> Columns: the same list, ticks and order")
+ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+ctx.settings.set("utilities.search", "tab")
+ctx.settings.set("view.visible_columns", ["name", "modified", "size"])
+ctx.commands.open_search([root])
+spin(lambda: getattr(ctx.commands.active_tab(), "KIND", "") == "search")
+found = ctx.commands.active_tab()
+check(found.qmodel.columns == ["name", "location", "modified", "size"],
+      "a search shows them in the same order (its Location right after the name)")
+found.panel.close_tab(found)
+ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+
+print("terminal colours")
+from explorer.core import terminal_colors as tc  # noqa: E402
+from explorer.ui.settings.terminal_colours import TerminalColoursPage  # noqa: E402
+
+term = main.terminal.term
+pal = ctx.theme.palette
+theirs = tc.theme_colours(pal)
+check(theirs["background"] == pal["terminal_bg"] and theirs["red"] == pal["ansi_red"] and
+      term.bg.name() == theirs["background"] and term.ansi["red"] == theirs["red"],
+      "by default the terminal has the colour theme's colours")
+ctx.settings.set("terminal.colors", {"background": "#102030", "red": "#FF0000", "text": "not a colour"})
+spin(timeout=0.1)
+check(term.bg.name() == "#102030" and term.ansi["red"] == "#ff0000" and term.fg.name() == theirs["text"],
+      "colours of your own replace the theme's one by one (a bad value is ignored)")
+theme_before = ctx.theme.name
+ctx.commands.set_theme("light" if theme_before != "light" else "dark")
+spin(timeout=0.2)
+check(term.bg.name() == "#102030" and term.fg.name() == tc.theme_colours(ctx.theme.palette)["text"],
+      "...the others keep following the theme when it changes")
+page = TerminalColoursPage(ctx)
+check(len(page.swatches) == 20 and page.reset_btn.isEnabled(), "Settings -> Terminal: a swatch for each of the 20")
+page.set_colour("red", None)
+check(ctx.settings.get("terminal.colors") == {"background": "#102030"}, "...right-click one: back to the theme's")
+page.reset_btn.click()
+spin(timeout=0.1)
+check(ctx.settings.get("terminal.colors") == {} and not page.reset_btn.isEnabled() and
+      term.bg.name() == tc.theme_colours(ctx.theme.palette)["background"], "'Use the theme's colours': all of them")
+ctx.commands.set_theme(theme_before)
+page.deleteLater()
+
+print("pasted items are selected")
+from explorer.ui import dialogs  # noqa: E402
+
+src_dir = tempfile.mkdtemp(prefix="pyx-chrome-src-")
+dest = tempfile.mkdtemp(prefix="pyx-chrome-dest-")
+for name in ("a.txt", "b.txt"):
+    with open(os.path.join(src_dir, name), "w") as fh:
+        fh.write(name)
+os.mkdir(os.path.join(src_dir, "pics"))
+with open(os.path.join(dest, "old.txt"), "w") as fh:
+    fh.write("old")
+items = [os.path.join(src_dir, n) for n in ("a.txt", "b.txt", "pics")]
+tab = panel.active_tab
+tab.navigate(dest)
+spin(lambda: tab.path == dest and not tab._loading)
+tab.view.select_paths([os.path.join(dest, "old.txt")])
+
+
+def selected_names():
+    return sorted(e.name for e in tab.selected_entries())
+
+
+ctx.commands.copy(items)
+ctx.commands.paste(dest)
+check(spin(lambda: selected_names() == ["a.txt", "b.txt", "pics"], 15), "after a paste, what was pasted is selected")
+dialogs.ask_conflict = lambda parent, src, dst: ("rename", True)      # "Keep both", for all
+ctx.commands.paste(dest)
+check(spin(lambda: selected_names() == ["a (2).txt", "b (2).txt", "pics"], 15),
+      "...under the names they got (Keep both; a folder is merged into the one there)")
+os.remove(os.path.join(dest, "a (2).txt"))
+ctx.settings.set("transfers.engine", "simple")
+tab.view.select_paths([os.path.join(dest, "old.txt")])
+ctx.commands.start_transfer([os.path.join(src_dir, "a.txt")], dest, move=False)
+check(spin(lambda: selected_names() == ["a (2).txt"], 15), "...with the simple copier too")
+ctx.settings.set("transfers.engine", "pyexplorer")
+ctx.commands._select_arrived([(tab, frozenset({os.path.join(dest, "something else")}))], dest,
+                             [os.path.join(dest, "old.txt")])
+spin(timeout=0.3)
+check(selected_names() == ["a (2).txt"], "not if something else was selected meanwhile - that choice stays")
+# Offscreen Qt keeps clipboard data in a static that is destroyed after Python has stopped:
+# files left on it crash the test's exit (real platforms keep it with the app). Leave text there.
+QApplication.clipboard().setText("")
 print("\nCHROME TESTS PASSED")

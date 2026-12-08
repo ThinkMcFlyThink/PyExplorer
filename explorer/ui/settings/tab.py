@@ -12,8 +12,8 @@ SettingsTab - every setting, in a utility tab (Ctrl+,).
 
 Everything on the pages comes from core/settings_schema.py: this file only
 lays it out. Each row's editor is made by editors.py; the few pages that
-need more than rows (Keyboard, Toolbar, saved logins) are separate widgets
-(keyboard.py, toolbar_page.py, logins.py), listed in CUSTOM below.
+need more than rows (Keyboard, Toolbar, saved logins, terminal colours) are separate
+widgets (keyboard.py, toolbar_page.py, logins.py, terminal_colours.py), listed in CUSTOM below.
 
 A change is stored at once (and applied, through the schema's ``apply``
 command); ↺ puts a setting back to its default. Typing in the search box
@@ -40,8 +40,10 @@ def _custom_pages() -> Dict[str, Callable]:
     """Pages that are more than rows of settings: id -> widget class (imported on first use)."""
     from .keyboard import KeyboardPage
     from .logins import LoginsPage
+    from .terminal_colours import TerminalColoursPage
     from .toolbar_page import ToolbarPage
-    return {"keyboard": KeyboardPage, "toolbar": ToolbarPage, "logins": LoginsPage}
+    return {"keyboard": KeyboardPage, "toolbar": ToolbarPage, "logins": LoginsPage,
+            "terminal_colours": TerminalColoursPage}
 
 
 class SettingRow(QFrame):
@@ -352,7 +354,7 @@ class SettingsTab(UtilityTab):
     # Keeping up with changes made elsewhere (menus, shortcuts, Reset…)
     # ==================================================================
     # settings a custom page shows -> that page's id
-    CUSTOM_KEYS = {"shortcuts": "keyboard", "toolbar.items": "toolbar"}
+    CUSTOM_KEYS = {"shortcuts": "keyboard", "toolbar.items": "toolbar", "terminal.colors": "terminal"}
 
     def _on_setting(self, key: str, value=None) -> None:
         row = self.rows.get(key)

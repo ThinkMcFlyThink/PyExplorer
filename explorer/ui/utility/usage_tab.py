@@ -19,13 +19,20 @@ Largest list) and the treemap shows it; select a type and its files light up.
 Right-click anything: open it, show it in a folder, rescan, or delete it (the
 totals update). It opens in a window of its own or as a tab (its button).
 The reading itself is services/disk_usage.py.
+
+Shared with Search (Settings -> Search -> "Share what is read with Disk usage"):
+folders are read through the search indexes, so a folder Search has indexed
+opens here at once, and one read here can be searched at once. An index older
+than "Re-read the disk after" is shown at once and read again behind it;
+Rescan always reads the disk.
 """
 from __future__ import annotations
 
 import os
+import time
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QProgressBar, QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QToolButton,
@@ -33,9 +40,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHea
 
 from ...core.events import Topics
 from ...core.fileinfo import EXT_CATEGORY, FileEntry
-from ...core.formatting import human_size
+from ...core.formatting import ago, human_size
 from ...core.tasks import Cancelled, CancelToken
-from ...services.disk_usage import Node, Scan
+from ...services.disk_usage import Node, Scan, from_index
+from ...services.file_index import Cancelled as IndexCancelled
 from .base import UtilityTab
 
 COLUMNS = ["Name", "% of folder", "Size", "On disk", "Files", "Folders"]
@@ -516,7 +524,8 @@ class UsageTab(UtilityTab):
         choose = QPushButton("Change folder…", self.header)
         choose.clicked.connect(self._choose)
         self.rescan_btn = QPushButton("Rescan", self.header)
-        self.rescan_btn.clicked.connect(lambda: self.start(self.root_path))
+        self.rescan_btn.setToolTip("Read the disk again (a scan shared with Search may be older)")
+        self.rescan_btn.clicked.connect(lambda: self.start(self.root_path, fresh=True))
         self.header.buttons.addWidget(choose)
         self.header.buttons.addWidget(self.rescan_btn)
 
@@ -662,41 +671,102 @@ class UsageTab(UtilityTab):
         if folder:
             self.start(folder)
 
-    def start(self, path: str) -> None:
+    def start(self, path: str, fresh: bool = False) -> None:
+        """Show what takes the space in ``path``. Shared with Search (the default), an
+        index that holds the folder is used at once - one older than "Re-read the disk
+        after" is shown and then read again behind it. ``fresh``: read the disk now."""
         if self._scanning:
             self.cancel()
         self.root_path = path or self.root_path
-        fs = self.ctx.vfs.resolve(self.root_path)
-        scan = Scan(self.root_path, None if fs.is_local else fs)
+        root = self.root_path
+        fs = self.ctx.vfs.resolve(root)
+        remote = None if fs.is_local else fs
+        search = getattr(self.ctx, "search", None)
+        manager = search.indexes if search is not None and self.ctx.settings.get("usage.share_index", True) \
+            else None
         token = self._token = CancelToken()
         self._scanning = True
+        updating = self.scan is not None and self.scan.root_path == root     # it stays on show meanwhile
         self.progress_row.show()
         self.idle.hide()
         self.rescan_btn.setEnabled(False)
-        self.progress_label.setText("Starting…")
-        self.header.set_subtitle(self.root_path)
+        self.progress_label.setText("Reading the disk again…" if updating else "Starting…")
+        if not updating:
+            self.header.set_subtitle(root)
         self.updated()
+        post = self.ctx.dispatcher.post
+        lead = ["Reading the disk again · " if updating else "Read "]
 
-        def progress(s: Scan) -> None:
-            text = f"Read {s.files:,} files in {s.folders:,} folders ({human_size(s.bytes)}) · {s.current}"
-            self.ctx.dispatcher.post(lambda: self._progress(token, text))
+        def scan_progress(s: Scan) -> None:
+            text = f"{lead[0]}{s.files:,} files in {s.folders:,} folders ({human_size(s.bytes)}) · {s.current}"
+            post(lambda: self._progress(token, text))
 
-        self.ctx.runner.submit(lambda: scan.run(token, progress), pool="misc",
+        def index_progress(st) -> None:
+            files = max(0, st.entries - st.folders)
+            text = f"{lead[0]}{files:,} files in {st.folders:,} folders ({human_size(st.bytes)}) · {st.current}"
+            post(lambda: self._progress(token, text))
+
+        def work():
+            began = time.time()
+            if manager is None:                            # sharing is off: a scan of its own
+                return Scan(root, remote).run(token, scan_progress), False
+            if not remote:
+                try:
+                    os.stat(root)
+                except OSError as exc:
+                    raise OSError(f"Can't read {root}: {exc.strerror or exc}") from exc
+            if not manager.ensure_loaded(lambda: token.cancelled):
+                raise Cancelled()
+            if not fresh:
+                idx = manager.index_for(root)
+                if idx is not None:
+                    scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
+                    if scan is not None:
+                        return scan, manager.is_stale(idx)
+            if manager.building(root):
+                lead[0] = "Search is reading this folder - sharing it · "
+            try:
+                idx = manager.build(root, token, index_progress)
+            except IndexCancelled:
+                raise Cancelled() from None
+            manager.announce(root)                          # open Search tabs: a new index is there
+            scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
+            if scan is None:                                # (not something an index can hold)
+                return Scan(root, remote).run(token, scan_progress), False
+            scan.source, scan.started = "disk", began
+            return scan, False
+
+        self.ctx.runner.submit(work, pool="misc",
                                on_done=lambda result: self._done(token, result),
                                on_error=lambda exc: self._failed(token, exc))
 
     def _progress(self, token, text: str) -> None:
-        if token is self._token:
+        if token is self._token and self._scanning:
             self.progress_label.setText(text)
 
     def cancel(self) -> None:
+        """Stop reading. What was on show stays; with nothing on show, back to the Scan button."""
         if self._token is not None:
             self._token.cancel()
-
-    def _done(self, token, scan: Scan) -> None:
-        if token is not self._token:
+        if not self._scanning:
             return
         self._scanning = False
+        self.progress_row.hide()
+        self.rescan_btn.setEnabled(True)
+        if self.scan is None:
+            self._show_idle()
+            self.header.set_subtitle(f"{self.root_path} · scan cancelled")
+        else:
+            self.root_path = self.scan.root_path
+            self.header.set_subtitle(f"{self.root_path} · {self.status_note} · not read again (cancelled)")
+        self.updated()
+
+    def _done(self, token, result) -> None:
+        if token is not self._token or token.cancelled:
+            return
+        scan, stale = result
+        self._scanning = False
+        keep = self._current_path() if self.scan is not None and self.scan.root_path == scan.root_path else None
         self.scan = scan
         self.progress_row.hide()
         self.rescan_btn.setEnabled(True)
@@ -704,17 +774,20 @@ class UsageTab(UtilityTab):
         root_index = self.model.index(0, 0)
         self.tree.expand(root_index)
         self.tree.setCurrentIndex(root_index)
+        self._restore_current(keep)
         self.status_note = self._totals()
         self.header.set_subtitle(f"{self.root_path} · {self.status_note}")
         self.updated()
+        if stale:                                          # shown at once; now read the disk behind it
+            self.start(self.root_path, fresh=True)
 
     def _failed(self, token, exc) -> None:
-        if token is not self._token:
+        if token is not self._token or token.cancelled:
             return
         self._scanning = False
         self.progress_row.hide()
         self.rescan_btn.setEnabled(True)
-        if isinstance(exc, Cancelled):
+        if isinstance(exc, (Cancelled, IndexCancelled)):
             self.header.set_subtitle(f"{self.root_path} · scan cancelled")
         else:
             self.header.set_subtitle(f"{self.root_path} · couldn't be read: {exc}")
@@ -722,10 +795,15 @@ class UsageTab(UtilityTab):
 
     def _totals(self) -> str:
         s = self.scan
-        text = f"{human_size(s.root.size)} in {s.root.files:,} files and {s.root.folders:,} folders"
+        files, folders = s.root.files, s.root.folders
+        text = (f"{human_size(s.root.size)} in {files:,} file{'' if files == 1 else 's'} "
+                f"and {folders:,} folder{'' if folders == 1 else 's'}")
         if s.root.alloc and abs(s.root.alloc - s.root.size) > s.root.size * 0.02:
             text += f" ({human_size(s.root.alloc)} on disk)"
-        text += f" · read in {s.seconds:.1f} s"
+        if s.source == "index":
+            text += f" · read {ago(s.as_of)}, shared with Search"
+        else:
+            text += f" · read in {s.seconds:.1f} s"
         if s.errors:
             text += f" · {s.errors:,} folder{'s' if s.errors != 1 else ''} couldn't be read"
         return text

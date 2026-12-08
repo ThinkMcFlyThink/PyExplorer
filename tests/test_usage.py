@@ -10,12 +10,20 @@ Tests for Disk usage (services/disk_usage.py, ui/utility/usage_tab.py).
 4. In the interface: it opens (a window by default), lists biggest first, the
    treemap follows the selection, a type lights up its files, the Largest list
    selects in the tree, and deleting from it updates the totals.
+5. Shared with Search: a search index gives exactly the tree a scan gives
+   (folders the index left out are read then); two reads of one folder at once
+   become one; Disk usage of a searched folder doesn't read the disk, a folder
+   Disk usage read is searched without reading it again, an old index is shown
+   and read again behind it; Rescan, Cancel, and sharing turned off.
+6. Windows (simulated): os.scandir gives no drive number there - sub-folders
+   are still read.
 """
 from __future__ import annotations
 
 import os
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -72,6 +80,195 @@ docs = scan.root.find(os.path.join(root, "docs"))
 index = docs.fnames.index("a.pdf")
 scan.remove(docs, index)
 check(docs.size == 31_000 and scan.root.size == total - 250_000, "removing a deleted file from the totals")
+
+
+print("shared with Search: the same tree from an index")
+from explorer.core.tasks import CancelToken  # noqa: E402
+from explorer.services import disk_usage, index_manager  # noqa: E402
+from explorer.services.disk_usage import from_index  # noqa: E402
+from explorer.services.file_index import DIR, LINK, MOUNT, _list_local, build_local  # noqa: E402
+
+shared = tempfile.mkdtemp(prefix="pyx-usage-shared-")
+SHARED = {"a/one.bin": 5_000, "a/b/two.bin": 7_000, "a/b/c/three.txt": 300, ".hidden/h.dat": 900, "top.iso": 40_000,
+          "skipme/s1.bin": 11_000, "skipme/deep/s2.bin": 13_000, "locked/x.bin": 100}
+for rel, size in SHARED.items():
+    path = os.path.join(shared, *rel.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(b"x" * size)
+os.symlink(os.path.join(shared, "a"), os.path.join(shared, "link_to_a"))
+os.symlink(os.path.join(shared, "top.iso"), os.path.join(shared, "link_to_iso"))
+os.mkfifo(os.path.join(shared, "a", "pipe"))
+locked = os.path.join(shared, "locked")
+os.chmod(locked, 0)
+can_lock = not os.access(locked, os.R_OK)                 # (root can read anything)
+
+
+def tree(node):
+    """Every folder below ``node``: its totals, its files (name, size, on disk) and whether it had an error."""
+    out, stack = {}, [node]
+    while stack:
+        n = stack.pop()
+        stack.extend(n.dirs)
+        out[n.path] = (n.size, n.alloc, n.files, n.folders, sorted(zip(n.fnames, n.fsizes, n.fallocs)), bool(n.error))
+    return out
+
+
+scanned = Scan(shared).run()
+idx = build_local(shared)
+made = from_index(idx, shared)
+check(tree(made.root) == tree(scanned.root),
+      "an index gives exactly the tree a scan gives (links, a pipe, hidden files, sizes on disk)")
+check(made.root.size == sum(SHARED.values()) - (100 if can_lock else 0), f"...{made.root.size:,} bytes, as on the disk")
+check({e: (s, n) for e, s, n in made.types()} == {e: (s, n) for e, s, n in scanned.types()}
+      and [s for s, *_ in made.largest] == [s for s, *_ in scanned.largest], "...the same types and largest files")
+if can_lock:
+    check(made.errors == scanned.errors == 1 and made.root.find(locked).error, "...and the folder it couldn't read")
+check(made.source == "index" and made.as_of == idx.built_at and scanned.source == "disk",
+      "it says where it came from, and how old it is")
+inner = os.path.join(shared, "a")
+check(tree(from_index(idx, inner).root) == tree(Scan(inner).run().root), "a folder inside an indexed folder: the same")
+check(from_index(idx, os.path.join(shared, "nowhere")) is None and from_index(idx, os.path.join(shared, "link_to_a"))
+      is None, "a folder the index doesn't hold (or a link): None - the disk is read instead")
+partial = build_local(shared, skip=[os.path.join(shared, "skipme")])
+check(partial.folder_id(os.path.join(shared, "skipme")) is None, "(an index that left a folder out - Never index)")
+check(tree(from_index(partial, shared).root) == tree(scanned.root),
+      "a folder the index left out is read then: the totals are complete")
+import shutil  # noqa: E402
+again = os.path.join(shared, "again")
+os.makedirs(os.path.join(again, "inner"))
+patched = build_local(shared)
+shutil.rmtree(again)
+patched = patched.patched([shared])                       # (kept current, as the app does after a delete...)
+os.makedirs(os.path.join(again, "inner"))
+with open(os.path.join(again, "inner", "new.bin"), "wb") as fh:
+    fh.write(b"x" * 2_000)
+patched = patched.patched([shared])                       # (...and after the folder is made again)
+inner_again = os.path.join(again, "inner")
+check(len([p for p in patched.dirs if p == inner_again]) == 2 and from_index(patched, inner_again) is not None
+      and from_index(patched, inner_again).root.size == 2_000,
+      "a folder deleted and made again (the index patched in between): found by its current id")
+shutil.rmtree(again)
+rows = _list_local(shared, dev=os.stat(shared).st_dev + 1)   # as if the folder were on another drive than its sub-folders
+check(all(f & MOUNT for _n, f, *_ in rows if f & DIR and not f & LINK) and
+      not any(f & MOUNT for _n, f, *_ in _list_local(shared)), "a sub-folder on another drive is marked as one")
+mounted = build_local(shared)
+k = next(i for i, n in enumerate(mounted.names()) if n == "a" and mounted.flags[i] & DIR)
+mounted.flags[k] |= MOUNT
+check(from_index(mounted, shared).root.find(inner) is None and
+      from_index(mounted, shared, same_drive=False).root.find(inner) is not None,
+      "...and left out, as a scan leaves out drives mounted inside")
+
+print("one reading for two at once")
+calls = []
+real_build_local = index_manager.build_local
+
+
+def slow_build_local(*args, **kwargs):
+    calls.append(args[0])
+    time.sleep(0.3)
+    return real_build_local(*args, **kwargs)
+
+
+class _LocalVfs:
+    @staticmethod
+    def resolve(_path):
+        return type("Local", (), {"is_local": True})()
+
+
+index_manager.build_local = slow_build_local
+manager = index_manager.IndexManager(_LocalVfs(), {}, tempfile.mkdtemp(prefix="pyx-usage-idx-"))
+built = []
+readers = [threading.Thread(target=lambda: built.append(manager.build(shared, CancelToken()))) for _ in range(2)]
+for t in readers:
+    t.start()
+for t in readers:
+    t.join()
+index_manager.build_local = real_build_local
+check(len(calls) == 1 and len(built) == 2 and built[0] is built[1],
+      "Search and Disk usage reading the same folder at once: read once, shared")
+
+print("Windows (simulated): sub-folders are read, junctions are links")
+real_scandir = os.scandir
+
+
+class _WindowsEntry:
+    """os.scandir on Windows: DirEntry.stat() gives st_dev 0 (and no st_blocks)."""
+
+    def __init__(self, de):
+        self._de, self.name, self.path = de, de.name, de.path
+
+    def is_symlink(self):
+        return self._de.is_symlink()
+
+    def stat(self, follow_symlinks=True):
+        st = self._de.stat(follow_symlinks=follow_symlinks)
+        return os.stat_result((st.st_mode, st.st_ino, 0, st.st_nlink, st.st_uid, st.st_gid, st.st_size,
+                               int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+
+class _WindowsListing:
+    def __init__(self, path):
+        self._it = real_scandir(path)
+
+    def __enter__(self):
+        return (_WindowsEntry(de) for de in self._it)
+
+    def __exit__(self, *exc):
+        self._it.close()
+
+
+disk_usage.os.scandir, disk_usage.IS_WINDOWS = _WindowsListing, True
+try:
+    windows = Scan(shared).run()
+finally:
+    disk_usage.os.scandir, disk_usage.IS_WINDOWS = real_scandir, False
+check((windows.root.files, windows.root.folders, windows.root.size) ==
+      (scanned.root.files, scanned.root.folders, scanned.root.size),
+      "with no drive number from os.scandir, every sub-folder is still read")
+
+
+class _WinStat:
+    def __init__(self, mode, tag=0, attributes=0, size=0):
+        self.st_mode, self.st_reparse_tag, self.st_file_attributes = mode, tag, attributes
+        self.st_size, self.st_mtime, self.st_dev = size, 1_700_000_000, 0
+
+
+class _WinEntry:
+    def __init__(self, name, st):
+        self.name, self._st = name, st
+
+    def stat(self, follow_symlinks=True):
+        return self._st
+
+    def is_dir(self):
+        return self._st.st_mode & 0o170000 == 0o040000
+
+
+class _WinFolder:
+    def __init__(self, entries):
+        self._entries = entries
+
+    def __enter__(self):
+        return iter(self._entries)
+
+    def __exit__(self, *exc):
+        pass
+
+
+from explorer.services import file_index  # noqa: E402
+from explorer.services.file_index import HIDDEN  # noqa: E402
+listing = [_WinEntry("Documents", _WinStat(0o040777)), _WinEntry("Pod link", _WinStat(0o040777, tag=0xA0000003)),
+           _WinEntry("desktop.ini", _WinStat(0o100666, attributes=0x2, size=282)),
+           _WinEntry("notes.txt", _WinStat(0o100666, size=10))]
+saved = (file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC)
+file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC = (lambda _p: _WinFolder(listing)), True, False
+try:
+    flags_of = {name: f for name, f, *_ in file_index._list_local("C:\\Users\\me")}
+finally:
+    file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC = saved
+check(flags_of == {"Documents": DIR, "Pod link": DIR | LINK, "desktop.ini": HIDDEN, "notes.txt": 0},
+      "in the index a junction (e.g. a Pod's folder link) is a link - never entered, nothing counted twice")
 
 print("the treemap's layout")
 from PySide6.QtCore import QRectF  # noqa: E402
@@ -150,4 +347,98 @@ check(spin(lambda: tab.scan.root.size == before - 70_000, 10), "deleting a file:
 tab.mode_btn.click()
 check(spin(lambda: getattr(ctx.commands.active_tab(), "KIND", "") == "usage") and not ctx.utilities.windows,
       "'Open as tab' moves it into the main window")
+
+print("shared with Search, in the interface")
+from explorer.core.search_spec import SearchSpec  # noqa: E402
+
+manager = ctx.search.indexes
+
+
+def make_tree(prefix, files):
+    folder = tempfile.mkdtemp(prefix=prefix)
+    for rel, size in files.items():
+        path = os.path.join(folder, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"x" * size)
+    return folder
+
+
+def search(spec):
+    """Run a search; (stats, paths found)."""
+    found, done = [], []
+    ctx.search.search(spec, lambda batch: found.extend(e.path for e in batch), lambda _t: None, done.append,
+                      done.append)
+    spin(lambda: done, 10)
+    return done[0], found
+
+
+reads = []
+real_build, real_run = manager.build, Scan.run
+manager.build = lambda *a, **k: reads.append("index") or real_build(*a, **k)
+Scan.run = lambda self, *a, **k: reads.append("scan") or real_run(self, *a, **k)
+
+first = make_tree("pyx-usage-first-", {"photos/a.jpg": 30_000, "photos/b.jpg": 20_000, "notes.txt": 500})
+stats, _found = search(SearchSpec(name="", locations=[first]))
+check(stats.built_now and reads == ["index"], "a search reads a new folder once (its index)")
+reads.clear()
+ctx.commands.open_disk_usage(first)
+check(spin(lambda: ctx.utilities.windows and getattr(ctx.utilities.windows[-1].tab, "scan", None) is not None),
+      "Disk usage of that folder opens")
+window = ctx.utilities.windows[-1]
+tab = window.tab
+check(not reads and tab.scan.source == "index" and tab.scan.root.size == 50_500,
+      "...from the search index: the disk is not read again")
+check("shared with Search" in tab.header.subtitle_label.text(), "...and it says so: " +
+      tab.header.subtitle_label.text().split(" · ", 1)[1])
+
+second = make_tree("pyx-usage-second-", {"music/x.flac": 70_000, "music/y.flac": 60_000, "readme.md": 10})
+tab.start(second)
+check(spin(lambda: tab.scan.root_path == second and not tab._scanning) and reads == ["index"]
+      and tab.scan.source == "disk", "Disk usage of a new folder reads it once, through the search index")
+check(manager.index_for(second) is not None and manager.index_for(second).root == second,
+      "...which Search then has")
+reads.clear()
+stats, found = search(SearchSpec(name="flac", locations=[second]))
+check(not stats.built_now and not reads and sorted(os.path.basename(p) for p in found) == ["x.flac", "y.flac"],
+      "...and searches without reading the disk again")
+
+ctx.settings.set("search.refresh_minutes", 1)
+manager.index_for(second).built_at -= 3600                   # an hour old: older than "Re-read the disk after"
+with open(os.path.join(second, "added later.bin"), "wb") as fh:
+    fh.write(b"x" * 5_000)                                   # (a change PyExplorer didn't see)
+shown = []
+real_fill = tab._fill
+tab._fill = lambda: (shown.append((tab.scan.source, tab.scan.root.size)), real_fill())[1]
+reads.clear()
+tab.start(second)
+check(spin(lambda: len(shown) == 2 and not tab._scanning, 10) and shown == [("index", 130_010), ("disk", 135_010)],
+      "an older index: shown at once, then read again behind it (with the new file)")
+check(reads == ["index"] and time.time() - manager.index_for(second).built_at < 60, "...which brings Search's up to date")
+tab._fill = real_fill
+ctx.settings.set("search.refresh_minutes", 30)
+
+reads.clear()
+tab.rescan_btn.click()
+check(spin(lambda: reads and not tab._scanning) and reads == ["index"] and tab.scan.source == "disk",
+      "Rescan always reads the disk")
+before = tab.scan
+tab.start(second, fresh=True)
+tab.cancel()
+check(not tab._scanning and tab.progress_row.isHidden() and tab.rescan_btn.isEnabled()
+      and "cancelled" in tab.header.subtitle_label.text(), "Cancel stops it straight away")
+spin(timeout=0.5)
+check(tab.scan is before and not tab._scanning and tab.progress_row.isHidden(),
+      "...the figures on show stay, and the stopped reading changes nothing when it ends")
+
+ctx.settings.set("usage.share_index", False)
+third = make_tree("pyx-usage-third-", {"f.bin": 1_000})
+reads.clear()
+tab.start(third)
+check(spin(lambda: tab.scan.root_path == third and not tab._scanning) and reads == ["scan"]
+      and manager.index_for(third) is None and tab.scan.root.size == 1_000,
+      "sharing turned off: Disk usage reads on its own and leaves the search indexes alone")
+ctx.settings.set("usage.share_index", True)
+manager.build, Scan.run = real_build, real_run
+window.close()
 print("\nDISK USAGE TESTS PASSED")
