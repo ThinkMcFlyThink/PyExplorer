@@ -340,6 +340,79 @@ class FileModel(QAbstractItemModel):
             cached = self._dim = (name, QColor(name))
         return cached[1]
 
+    # -- what a cell shows (data() and the views' fast drawing share these) --------------------
+    def cell(self, index: QModelIndex):
+        """(entry, text, icon or None, dimmed) for a cell, in one call - what the views draw.
+        (data() is asked ~7 times per cell per repaint; FileDelegate asks this once.)"""
+        if index.internalId() == 0:
+            row, top = index.row(), self._top
+            if row >= len(top):
+                return None
+            entry = top[row]
+        else:
+            entry = self.entry(index)
+            if entry is None:
+                return None
+        col = self.columns[index.column()]
+        return (entry, self._display(entry, col) or "", self._decoration(entry) if col == "name" else None,
+                self._dimmed(entry, col))
+
+    def _display(self, entry: FileEntry, col: str):
+        if col == "name":
+            return entry.name
+        if col == "size":
+            if entry.parent == "computer://":            # Computer view: free space of each drive
+                usage = self.ctx.drive_usage.get(entry.path) if self.ctx.drive_usage else None
+                return f"{human_size(usage.free)} free" if usage is not None else ""
+            return "" if entry.is_dir else human_size(entry.size)
+        if col == "type":
+            if entry.is_dir and self.ctx.pods is not None and self.ctx.pods.is_pod(entry.path):
+                return "Pod (links)"
+            return entry.type_label
+        if col == "modified":
+            return human_time(entry.mtime)
+        if col == "location":
+            return entry.parent
+        if col == "match":                             # Search tab: the line that contains the text
+            return (entry.extra or {}).get("snippet", "")
+        if col == "status":
+            state, root = self.cloud_info(entry)
+            if state == cloud.NONE:
+                return ""
+            return f"{root.provider if root else 'Cloud'} · {cloud.SHORT_LABELS[state]}"
+        return None
+
+    def _dimmed(self, entry: FileEntry, col: str) -> bool:
+        """Every column but Name is dim; so are hidden and cut items, and drives not mounted."""
+        return col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
+            bool(entry.extra and entry.extra.get("mounted") is False)
+
+    def _decoration(self, entry: FileEntry):
+        state, root = self.cloud_info(entry)
+        overlays = self.badge_overlays
+        icon, key = None, None
+        # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
+        if self.thumbnail_size and not entry.is_dir and "://" not in entry.path and \
+                entry.ext in self.ctx.thumbnails.extensions and state != cloud.ONLINE:
+            icon = self.ctx.thumbnails.get(entry.path, entry.mtime, self.thumbnail_size, entry.size,
+                                           lambda p=entry.path: self.refresh_path(p))
+            key = ("thumb", entry.path, entry.mtime, self.thumbnail_size)
+        if icon is None:
+            icon = self.ctx.icons.for_entry(entry)
+            key = None
+        # (A drive that isn't mounted keeps its normal icon: its name is dimmed, and
+        # mounted drives have an eject button instead - see ui/eject_button.py.)
+        if not overlays:
+            return icon                                     # (the Badges column shows them)
+        if state != cloud.NONE:
+            icon = self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
+        pins = self.ctx.pins
+        if pins is not None and pins.contains(entry):
+            icon = self.ctx.icons.with_pin_badge(icon)      # pinned to the top: a pin in its corner
+        if entry.is_link:
+            icon = self.ctx.icons.with_link_badge(icon)     # a link (e.g. in a Pod): an arrow in its corner
+        return icon
+
     def data(self, index: QModelIndex, role: int = R.DisplayRole):
         # Qt calls this ~7 times per visible cell on every repaint, mostly for roles
         # we never answer (font, background, check state...): leave those at once.
@@ -356,61 +429,11 @@ class FileModel(QAbstractItemModel):
                 return None
         col = self.columns[index.column()]
         if role == _DISPLAY:
-            if col == "name":
-                return entry.name
-            if col == "size":
-                if entry.parent == "computer://":            # Computer view: free space of each drive
-                    usage = self.ctx.drive_usage.get(entry.path) if self.ctx.drive_usage else None
-                    return f"{human_size(usage.free)} free" if usage is not None else ""
-                return "" if entry.is_dir else human_size(entry.size)
-            if col == "type":
-                if entry.is_dir and self.ctx.pods is not None and self.ctx.pods.is_pod(entry.path):
-                    return "Pod (links)"
-                return entry.type_label
-            if col == "modified":
-                return human_time(entry.mtime)
-            if col == "location":
-                return entry.parent
-            if col == "match":                         # Search tab: the line that contains the text
-                return (entry.extra or {}).get("snippet", "")
-            if col == "status":
-                state, root = self.cloud_info(entry)
-                if state == cloud.NONE:
-                    return ""
-                return f"{root.provider if root else 'Cloud'} · {cloud.SHORT_LABELS[state]}"
-            return None
+            return self._display(entry, col)
         if role == _DECORATION:
-            if col != "name":
-                return None
-            state, root = self.cloud_info(entry)
-            overlays = self.badge_overlays
-            icon, key = None, None
-            # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
-            if self.thumbnail_size and not entry.is_dir and "://" not in entry.path and \
-                    entry.ext in self.ctx.thumbnails.extensions and state != cloud.ONLINE:
-                icon = self.ctx.thumbnails.get(entry.path, entry.mtime, self.thumbnail_size, entry.size,
-                                               lambda p=entry.path: self.refresh_path(p))
-                key = ("thumb", entry.path, entry.mtime, self.thumbnail_size)
-            if icon is None:
-                icon = self.ctx.icons.for_entry(entry)
-                key = None
-            # (A drive that isn't mounted keeps its normal icon: its name is dimmed, and
-            # mounted drives have an eject button instead - see ui/eject_button.py.)
-            if not overlays:
-                return icon                                     # (the Badges column shows them)
-            if state != cloud.NONE:
-                icon = self.ctx.icons.with_cloud_badge(icon, key or self.ctx.icons.icon_key(entry), root, state)
-            pins = self.ctx.pins
-            if pins is not None and pins.contains(entry):
-                icon = self.ctx.icons.with_pin_badge(icon)      # pinned to the top: a pin in its corner
-            if entry.is_link:
-                icon = self.ctx.icons.with_link_badge(icon)     # a link (e.g. in a Pod): an arrow in its corner
-            return icon
+            return self._decoration(entry) if col == "name" else None
         if role == _FOREGROUND:
-            if col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
-                    (entry.extra and entry.extra.get("mounted") is False):
-                return self._dim_color()      # every column but Name is dim
-            return None
+            return self._dim_color() if self._dimmed(entry, col) else None
         if role == _ALIGNMENT:
             return _ALIGN_RIGHT if col == "size" else None
         if role == _EDIT and col == "name":

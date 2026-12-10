@@ -418,8 +418,13 @@ class ThemeManager:
 
         /* ---- address bar + views ------------------------------------------------ */
         QFrame#NavBar, QFrame#FilterBar {{ background: {p['bg']}; }}
-        QTreeView, QListView, QTableView {{ border: none; outline: 0; background: {p['bg']};
-                                            alternate-background-color: {p['alt_row']}; }}
+        /* Fast scrolling: a style-sheet background, border or margin on a view makes Qt repaint
+           the WHOLE view on every scroll step, instead of moving what is drawn and painting only
+           the strip that comes into view. So the file views (Python subclasses, which the ".Q..."
+           exact-class selectors don't match) get none: their colours come from the palette's Base
+           and AlternateBase, and they drop their frame in code (views/base.py). */
+        .QTreeView, .QListView, .QTableView, QTreeWidget, QListWidget, QTableWidget {{ border: none; }}
+        QTreeView, QListView, QTableView {{ outline: 0; }}
         QTreeView::item, QListView::item {{ border-radius: 3px; }}
         QTreeView::item, QTableView::item {{ padding-left: {m['cell_pad']}px; padding-right: {m['cell_pad']}px; }}
         QTreeView::item:hover, QListView::item:hover {{ background: {p['hover']}; }}
@@ -436,8 +441,7 @@ class ThemeManager:
         QTableCornerButton::section {{ background: {p['bg']}; border: none; border-bottom: {line}; }}
 
         /* Columns view (ui/views/columns.py): the folders beside the current one */
-        QListView#MillerColumn {{ background: {p['bg']}; border: none; border-right: 1px solid {column_line};
-                                  outline: 0; }}
+        QListView#MillerColumn {{ border: none; border-right: 1px solid {column_line}; outline: 0; }}
         QListView#MillerColumn[role="preview"] {{ border-right: none; border-left: 1px solid {column_line}; }}
         QListView#MillerColumn::item:selected {{ background: {p['select_inactive']}; color: {p['fg']}; }}
         QListView#MillerColumn::item, QListView#ColumnsMain::item {{ padding-right: 20px; }}

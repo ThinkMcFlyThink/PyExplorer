@@ -16,12 +16,12 @@ from __future__ import annotations
 
 from typing import List
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeView
 
 from ...core.events import Topics
-from .base import ViewBehaviour
+from .base import _ACTIVE_I, _ENABLED_I, _SELECTED_I, CellRect, ViewBehaviour
 from .header import match_file_view_header
 
 OPTIONAL_COLUMNS = ["badges", "size", "type", "modified", "status"]
@@ -148,6 +148,74 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         super().apply_zoom()
         line = QFontMetrics(self.font()).height()
         self.verticalHeader().setDefaultSectionSize(max(self.icon_px + 6, line + 8) + self.extra_row_space())
+
+    # -- drawing ------------------------------------------------------------------------
+    # The rows are drawn here, all in one go, rather than by Qt calling the delegate once per
+    # cell: each of those calls copies a style option into Python and draws a row panel through
+    # the style sheet's style - more than the cell's own drawing. The cells look exactly as the
+    # delegate draws them (FileDelegate.draw_cell, which this uses). Qt draws instead whenever
+    # something here is unusual: the "system" theme, the drives view, a drag over the view
+    # (Qt's drop marker), a column with a delegate of its own (Search's matching line).
+
+    def _draws_rows(self) -> bool:
+        delegate = self.itemDelegate()
+        model = self.model()
+        if model is None or not hasattr(delegate, "draw_cell") or self.ctx.theme.name == "system" \
+                or self.host.path == "computer://" or self.state() == QAbstractItemView.State.DraggingState:
+            return False
+        return not any(self.itemDelegateForColumn(c) is not None for c in range(model.columnCount()))
+
+    def paintEvent(self, event) -> None:
+        if not self._draws_rows():
+            super().paintEvent(event)
+            return
+        model = self.model()
+        rows = model.rowCount()
+        painter = QPainter(self.viewport())
+        if rows:
+            self._paint_rows(painter, model, rows, event.rect())
+        painter.end()
+        self.paint_overlays()
+
+    def _paint_rows(self, painter: QPainter, model, rows: int, clip: QRect) -> None:
+        vertical, header = self.verticalHeader(), self.horizontalHeader()
+        first = vertical.logicalIndexAt(clip.top())
+        if first < 0:
+            return                                       # (below the last row: nothing to draw)
+        last = vertical.logicalIndexAt(clip.bottom())
+        last = rows - 1 if last < 0 else last
+        columns = []
+        for logical in range(header.count()):
+            if header.isSectionHidden(logical):
+                continue
+            x, width = header.sectionViewportPosition(logical), header.sectionSize(logical)
+            if x + width > clip.left() and x <= clip.right():
+                columns.append((logical, x, width))
+        if not columns:
+            return
+        span_left = columns[0][1]
+        span_width = columns[-1][1] + columns[-1][2] - span_left
+        delegate = self.itemDelegate()
+        palette = delegate._palette(self)
+        hover_colour = palette[5]
+        alternate = self.palette().alternateBase() if self.alternatingRowColors() else None
+        selection = self.selectionModel()
+        font, metrics, decoration = self.font(), self.fontMetrics(), self.iconSize().width()
+        base_state = _ENABLED_I | (_ACTIVE_I if self.isActiveWindow() else 0)
+        hover_row = self._hover_row
+        for row in range(first, last + 1):
+            y, height = vertical.sectionViewportPosition(row), vertical.sectionSize(row)
+            if alternate is not None and row % 2:
+                painter.fillRect(QRect(span_left, y, span_width, height), alternate)
+            if row == hover_row and not selection.isSelected(model.index(row, 0)):
+                painter.fillRect(QRect(span_left, y, span_width, height), hover_colour)
+            for logical, x, width in columns:
+                rect = QRect(x, y, width, height)
+                index = model.index(row, logical)
+                state = base_state | (_SELECTED_I if selection.isSelected(index) else 0)
+                if delegate.draw_cell(self, painter, rect, index, model, state, font, metrics, decoration,
+                                      lambda rect=rect: self.cell_option(rect)):
+                    delegate.paint_extras(self, painter, CellRect(rect), index)
 
     def moveCursor(self, action, modifiers):
         """Left/Right don't wander between columns (a row is one item), and

@@ -56,9 +56,9 @@ class _ColumnDelegate(FileDelegate):
     """The current folder's rows: as everywhere, plus the "›" on folders (the theme leaves room
     for it: QListView#ColumnsMain::item has padding on the right)."""
 
-    def paint(self, painter, option, index) -> None:
-        super().paint(painter, option, index)
-        _chevron(self._view, painter, option, index)
+    def paint_extras(self, view, painter, option, index) -> None:
+        super().paint_extras(view, painter, option, index)
+        _chevron(view, painter, option, index)
 
 
 class _RowDelegate(QStyledItemDelegate):
@@ -197,6 +197,12 @@ class ColumnsView(ViewBehaviour, QListView):
 
     def row_height(self) -> int:
         return max(self.icon_px + 6, QFontMetrics(self.font()).height() + 8)
+
+    def paintEvent(self, event) -> None:
+        if self.draws_items():
+            self.paint_items(event)               # every visible row in one go (views/base.py)
+        else:
+            super().paintEvent(event)
 
     def fixed_item_size(self) -> QSize:           # (FileDelegate: every row the same)
         return QSize(max(16, self.viewport().width()), self.row_height())

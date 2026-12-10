@@ -19,7 +19,7 @@ from typing import Callable, Optional, Tuple
 
 import pyte
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QKeySequence, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QKeySequence, QPainter, QRegion
 from PySide6.QtWidgets import QAbstractScrollArea
 
 from ..core import terminal_colors
@@ -60,6 +60,12 @@ class _Screen(pyte.HistoryScreen):
     take a few MB. (Lines are only read back by index here; pyte's own paging, which
     would move them back on screen, is not used.)"""
     _shared: dict = {}
+    pushed = 0                                     # lines ever put in the scroll-back (see TerminalWidget._origin)
+
+    def push(self, line) -> None:
+        """Put a screen line into the scroll-back."""
+        self.history.top.append(self.compact(line))
+        self.pushed += 1
 
     def compact(self, line) -> _Row:
         blank = self.default_char
@@ -72,7 +78,7 @@ class _Screen(pyte.HistoryScreen):
     def index(self) -> None:
         top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
         if self.cursor.y == bottom:                # the top line scrolls off into the history
-            self.history.top.append(self.compact(self.buffer[top]))
+            self.push(self.buffer[top])
         pyte.Screen.index(self)                    # (HistoryScreen.index would add it again)
 
 
@@ -95,11 +101,17 @@ class TerminalWidget(QAbstractScrollArea):
         self._sel_start: Optional[Cell] = None
         self._sel_end: Optional[Cell] = None
         self._follow = True                    # stick to the bottom while output arrives
+        # What each row on screen shows, as last painted (see _refresh_rows): a row is
+        # repainted only when what it should show differs. None: unknown, paint it.
+        self._painted: list = []
+        self._painted_origin = 0
         self._repaint = QTimer(self, singleShot=True, interval=16, timeout=self._apply_output)
         self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        # Every pixel is painted here: lets Qt move the picture when lines scroll (_refresh_rows).
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.verticalScrollBar().valueChanged.connect(self._on_scrolled)
         self.update_style()
@@ -179,7 +191,7 @@ class TerminalWidget(QAbstractScrollArea):
 
     def _apply_output(self) -> None:
         self._update_scrollbar()
-        self.viewport().update()
+        self._refresh_rows()
 
     def _history_len(self) -> int:
         return len(self.screen.history.top)
@@ -195,7 +207,7 @@ class TerminalWidget(QAbstractScrollArea):
 
     def _on_scrolled(self, value: int) -> None:
         self._follow = value >= self.verticalScrollBar().maximum()
-        self.viewport().update()
+        self._refresh_rows()
 
     def _line_at(self, absolute: int):
         """Line ``absolute`` of history + screen (0 = oldest history line)."""
@@ -208,26 +220,96 @@ class TerminalWidget(QAbstractScrollArea):
     # ==================================================================
     # Painting
     # ==================================================================
+    # Output and typing change a few rows, or move them all up a few lines; drawing every
+    # cell of every row each time (in Python) took ~5 ms a frame. So each row's content is
+    # remembered as painted, the picture is scrolled as the lines move (Qt moves the pixels),
+    # and only the rows that then differ are drawn again.
+
+    def _origin(self) -> int:
+        """Which line row 0 shows, counted from the first line the terminal ever had (stays
+        put while lines leave the top of a full scroll-back)."""
+        return self.screen.pushed - self._history_len() + self.verticalScrollBar().value()
+
+    def _row_content(self, line, absolute: int, sel, cursor_row: int, cursor_x: int):
+        """Everything that decides how a row looks (compared with what was painted)."""
+        if line is None:
+            cells = None
+        elif isinstance(line, _Row):
+            cells = line.cells[:self.cols]
+            if len(cells) < self.cols:
+                cells += (line.blank,) * (self.cols - len(cells))
+        else:
+            cells = tuple(map(line.__getitem__, range(self.cols)))
+        return (cells, self._selection_cols(absolute, sel) if sel else None,
+                cursor_x if absolute == cursor_row else None)
+
+    def _cursor(self):
+        """(absolute line, column + focus) of the cursor as drawn, or (-1, None) if hidden."""
+        if pyte.modes.DECTCEM not in self.screen.mode:
+            return -1, None
+        cur = self.screen.cursor
+        return self._history_len() + cur.y, (cur.x, self.hasFocus())
+
+    def _refresh_rows(self) -> None:
+        """Repaint what changed since the rows were painted (a full repaint if unsure)."""
+        vp = self.viewport()
+        count = self.rows + 1
+        origin = self._origin()
+        shift, self._painted_origin = origin - self._painted_origin, origin
+        painted = self._painted
+        if len(painted) != count or abs(shift) >= count:
+            self._painted = [None] * count
+            vp.update()
+            return
+        if shift:                                       # the lines moved: so do the pixels
+            vp.scroll(0, -shift * self.cell_h)
+            if shift > 0:
+                painted[:] = painted[shift:] + [None] * shift
+                painted[count - 1 - shift] = None       # (the last row is cut off at the bottom)
+            else:
+                painted[:] = [None] * -shift + painted[:shift]
+        first = self.verticalScrollBar().value()
+        sel = self._selection_range()
+        cursor_row, cursor_x = self._cursor()
+        width, h = vp.width(), self.cell_h
+        line_at, content = self._line_at, self._row_content
+        for row in range(count):
+            absolute = first + row
+            if content(line_at(absolute), absolute, sel, cursor_row, cursor_x) != painted[row]:
+                vp.update(0, row * h, width, h)
+
     def paintEvent(self, event) -> None:
         p = QPainter(self.viewport())
         try:
-            self._paint(p)
+            self._paint(p, event.region())
         finally:
             p.end()
 
-    def _paint(self, p: QPainter) -> None:
-        p.fillRect(self.viewport().rect(), self.bg)
+    def _paint(self, p: QPainter, region: Optional[QRegion] = None) -> None:
+        vp = self.viewport()
+        clip = region.boundingRect() if region is not None else vp.rect()
+        p.fillRect(clip, self.bg)
         p.setFont(self.font())
         first = self.verticalScrollBar().value()
         hist = self._history_len()
         sel = self._selection_range()
         bold_font = self.bold_font
-        for row in range(self.rows + 1):
+        cursor_row, cursor_x = self._cursor()
+        count = self.rows + 1
+        origin = self._origin()
+        if len(self._painted) != count or origin != self._painted_origin:
+            self._painted = [None] * count             # (rows outside this paint: unknown)
+            self._painted_origin = origin
+        painted, width, height, h = self._painted, vp.width(), vp.height(), self.cell_h
+        for row in range(max(0, clip.top() // h), min(count - 1, clip.bottom() // h) + 1):
             absolute = first + row
             line = self._line_at(absolute)
+            y = row * h
+            row_rect = QRect(0, y, width, min(h, height - y))
+            whole = region is None or QRegion(row_rect).subtracted(region).isEmpty()
+            painted[row] = self._row_content(line, absolute, sel, cursor_row, cursor_x) if whole else None
             if line is None:
                 continue
-            y = row * self.cell_h
             self._paint_line(p, line, absolute, y, sel, bold_font)
         # cursor
         cur = self.screen.cursor
@@ -236,8 +318,10 @@ class TerminalWidget(QAbstractScrollArea):
             rect = QRect(cur.x * self.cell_w, (cursor_abs - first) * self.cell_h, self.cell_w, self.cell_h)
             if self.hasFocus():
                 p.fillRect(rect, self.cursor_colour)
-                ch = self.screen.buffer[cur.y][cur.x].data
+                cell = self.screen.buffer[cur.y][cur.x]
+                ch = cell.data
                 if ch.strip():
+                    p.setFont(bold_font if cell.bold else self.font())    # (as its row has it)
                     p.setPen(self.bg)
                     p.drawText(rect.x(), rect.y() + self.ascent, ch)
             else:
@@ -323,7 +407,7 @@ class TerminalWidget(QAbstractScrollArea):
             excess = max(0, s.cursor.y + 1 - rows)
             if excess:
                 for y in range(excess):
-                    s.history.top.append(s.compact(buf[y]))
+                    s.push(buf[y])
                 kept = {y - excess: buf[y] for y in range(excess, s.lines) if y in buf}
                 buf.clear()
                 buf.update(kept)
@@ -479,8 +563,10 @@ class TerminalWidget(QAbstractScrollArea):
 
     def mouseMoveEvent(self, event) -> None:
         if event.buttons() & Qt.MouseButton.LeftButton and self._sel_start is not None:
-            self._sel_end = self._cell_at(event.position().toPoint())
-            self.viewport().update()
+            cell = self._cell_at(event.position().toPoint())
+            if cell != self._sel_end:                # (a repaint only when the selection grows/shrinks)
+                self._sel_end = cell
+                self._refresh_rows()
 
     def mouseReleaseEvent(self, event) -> None:
         text = self.selected_text()

@@ -44,7 +44,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 
 | | |
 |---|---|
-| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. **Columns**: drag a header to move its column, or right-click a header to tick columns on and off and drag them into order (Name stays first). **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning and badges](#pinning-items-to-the-top-and-badges). |
+| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. **Drag box**: press on empty space (in Details and Tree, anywhere beside an item's icon and name) and drag. Everything the shaded box touches is selected; Ctrl or Shift adds to the selection, and holding it past an edge scrolls. It uses the theme's accent colour. **Columns**: drag a header to move its column, or right-click a header to tick columns on and off and drag them into order (Name stays first). **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning and badges](#pinning-items-to-the-top-and-badges). |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
 | **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. **Drag a tab to another panel** (out of its bar - sideways towards the panel next door works too) and drop it on that panel's tabs, where a mark shows its place, or anywhere on its folder. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. **Vertical tabs**: the same tabs turned on their side, down the left or right of each panel, or a list with a row per tab (*Settings → Behaviour → Tabs*). |
@@ -881,6 +881,16 @@ tests/                     python tests/test_core.py · python tests/test_gui.py
 `tab._on_batch` → `FolderModel.add` (sort + filter) → `FileModel.set_entries` → the
 Qt view draws only the visible rows.
 
+**How drawing stays fast:** the file views paint all their visible items in one pass
+(`ViewBehaviour.paint_items`, `DetailsView._paint_rows`) with `FileDelegate.draw_cell`,
+instead of Qt calling the delegate once per cell: icons are kept as pixmaps, shortened and
+wrapped names as `QStaticText`, and the cell layout is asked of Qt's style once per cell size.
+The picture is pixel-for-pixel what Qt's own drawing gives (`tests/test_gui.py` compares the
+two in every view mode). Qt draws instead for the "system" theme, the drives view and during a
+drag. No style-sheet background, border or margin may go on the item views themselves: that
+stops Qt from scrolling by moving pixels (`tests/test_themes.py` checks). The drag box and
+the terminal repaint only what changed.
+
 ### Extending it: recipes
 
 | You want… | Do this |
@@ -930,7 +940,7 @@ python tests/test_transfers.py     # transfer engine: verify, failures, full dri
 python tests/test_history.py       # History: recording, undo of every kind, never overwriting, size budget
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
 python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
-python tests/test_gui.py           # the real interface, no screen needed (~70 checks)
+python tests/test_gui.py           # the real interface, no screen needed; views draw as Qt would, terminal repaints
 python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshots/
 ```
 

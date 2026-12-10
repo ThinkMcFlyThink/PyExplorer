@@ -108,6 +108,116 @@ for mode in ["icons", "list", "tree", "details"]:
     if mode == "icons":
         shot("02_icons")
 
+print("views draw their items as Qt would")
+# The views draw all their visible items in one go (views/base.py: paint_items, details.py:
+# _paint_rows) instead of Qt calling the delegate per item. Same picture either way.
+
+
+def drawn(view, own: bool):
+    for name in ("draws_items", "_draws_rows"):
+        if hasattr(view, name):
+            setattr(view, name, (lambda: True) if own else (lambda: False))
+    image = view.viewport().grab().toImage()
+    for name in ("draws_items", "_draws_rows"):
+        view.__dict__.pop(name, None)
+    return image
+
+
+for mode in ["details", "icons", "list", "columns"]:
+    ctx.commands.set_view_mode(mode)
+    for zoom in (0, 1):
+        ctx.commands.zoom(zoom)
+        spin(timeout=0.15)
+        view = tab.view
+        selection = view.selectionModel()
+        view.clearSelection()
+        for row in (1, 6, 7, 30):
+            selection.select(tab.qmodel.index(row, 0), selection.SelectionFlag.Select | selection.SelectionFlag.Rows)
+        for fraction in (0.0, 0.4):
+            for bar in (view.verticalScrollBar(), view.horizontalScrollBar()):
+                bar.setValue(int(bar.maximum() * fraction))
+            spin(timeout=0.05)
+            check(drawn(view, True) == drawn(view, False), f"{mode} view (zoom {zoom:+d}, scrolled {fraction:.0%}) "
+                  "draws its items exactly as Qt would")
+    ctx.commands.zoom(-1)
+    view.clearSelection()
+    view.verticalScrollBar().setValue(0)
+ctx.commands.set_view_mode("details")
+spin(timeout=0.1)
+
+print("drag box (mouse selection rectangle)")
+from PySide6.QtCore import QEvent, QPoint, QPointF  # noqa: E402
+from PySide6.QtGui import QColor, QMouseEvent  # noqa: E402
+
+
+def mouse(view, kind, pos, buttons=Qt.MouseButton.LeftButton, mods=Qt.KeyboardModifier.NoModifier):
+    vp = view.viewport()
+    button = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseMove else Qt.MouseButton.LeftButton
+    held = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease else buttons
+    QApplication.sendEvent(vp, QMouseEvent(kind, QPointF(pos), QPointF(vp.mapToGlobal(pos)), button, held, mods))
+
+
+def names_selected():
+    return [e.name for e in tab.selected_entries()]
+
+
+view = tab.view                                       # Details
+view.scrollToTop()
+spin(timeout=0.1)
+rows = [view.visualRect(tab.qmodel.index(r, 0)) for r in range(6)]
+size_col = tab.qmodel.columns.index("size")
+start = view.visualRect(tab.qmodel.index(1, size_col)).center()        # on a row, but not on its name
+end = view.visualRect(tab.qmodel.index(4, size_col)).center() - QPoint(120, 0)
+mouse(view, QEvent.Type.MouseButtonPress, start)
+mouse(view, QEvent.Type.MouseMove, start + QPoint(0, 3))
+check(view._band_end is None, "Details: a small wobble is not a drag box yet")
+mouse(view, QEvent.Type.MouseMove, end)
+check(names_selected() == ["folder1", "folder2", "folder3", "folder4"], "Details: dragging from beside the names "
+      f"selects the rows the box touches ({names_selected()})")
+picture = view.viewport().grab().toImage()
+scale = picture.devicePixelRatio()
+middle = (start.y() + end.y()) // 2
+inside = picture.pixelColor(QPoint(start.x() - 60, middle) * scale)
+outside = picture.pixelColor(QPoint(start.x() + 60, middle) * scale)         # same selected row, past the box
+edge = picture.pixelColor(QPoint(end.x(), middle) * scale)
+check(inside != outside and edge == QColor(ctx.theme.palette["accent"]),
+      f"...drawn as a box shaded and outlined in the theme's accent colour ({inside.name()} {outside.name()} "
+      f"{edge.name()})")
+mouse(view, QEvent.Type.MouseButtonRelease, end)
+check(view._band_end is None and names_selected() == ["folder1", "folder2", "folder3", "folder4"],
+      "releasing keeps the selection and removes the box")
+mouse(view, QEvent.Type.MouseButtonPress, rows[5].center() + QPoint(view.columnWidth(0) + 20, 0))
+mouse(view, QEvent.Type.MouseButtonRelease, rows[5].center() + QPoint(view.columnWidth(0) + 20, 0))
+check(names_selected() == [tab.qmodel.entry(tab.qmodel.index(5, 0)).name],
+      "a plain click beside a name still selects that row")
+mouse(view, QEvent.Type.MouseButtonPress, start, mods=Qt.KeyboardModifier.ControlModifier)
+mouse(view, QEvent.Type.MouseMove, view.visualRect(tab.qmodel.index(2, size_col)).center(),
+      mods=Qt.KeyboardModifier.ControlModifier)
+mouse(view, QEvent.Type.MouseButtonRelease, view.visualRect(tab.qmodel.index(2, size_col)).center())
+check(len(names_selected()) == 3, f"Ctrl + drag box adds to the selection ({names_selected()})")
+low = QPoint(view.viewport().width() // 2, rows[0].center().y())
+mouse(view, QEvent.Type.MouseButtonPress, low)
+mouse(view, QEvent.Type.MouseMove, QPoint(low.x(), view.viewport().height() + 40))
+spin(timeout=0.4)                                    # held below the bottom edge: it scrolls
+mouse(view, QEvent.Type.MouseButtonRelease, QPoint(low.x(), view.viewport().height() + 40))
+check(view.verticalScrollBar().value() > 0 and len(names_selected()) > len(rows),
+      f"holding the box past the bottom scrolls and keeps selecting ({len(names_selected())} rows)")
+view.scrollToTop()
+
+ctx.commands.set_view_mode("icons")
+spin(timeout=0.2)
+view = tab.view
+first, second = (view.visualRect(tab.qmodel.index(r, 0)) for r in (0, 1))
+gap = QPoint((first.right() + second.left()) // 2, first.top() + 2)      # between two icons
+mouse(view, QEvent.Type.MouseButtonPress, gap)
+mouse(view, QEvent.Type.MouseMove, second.center() + QPoint(0, 1))
+mouse(view, QEvent.Type.MouseMove, second.center())
+check(names_selected() == [tab.qmodel.entry(tab.qmodel.index(1, 0)).name] and view._band_end is not None,
+      f"Icons: a box from the space between icons selects the icon it reaches ({names_selected()})")
+mouse(view, QEvent.Type.MouseButtonRelease, second.center())
+ctx.commands.set_view_mode("details")
+spin(timeout=0.2)
+
 print("keyboard selection")
 tab.view.setFocus()
 tab.view.setCurrentIndex(tab.qmodel.index(0, 0))
@@ -322,7 +432,6 @@ check(spin(lambda: os.path.exists(os.path.join(f1, "renamed (2).txt"))), "pastin
 check(not os.path.exists(os.path.join(f1, "deeper", "renamed.txt")), "cut source is gone")
 
 print("drag & drop + inline rename")
-from PySide6.QtCore import QPointF  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
 src_file = os.path.join(f1, "inner1.py")
@@ -394,6 +503,31 @@ real_input, term.on_input = term.on_input, asked.append
 term.feed("\x1b[6n")
 term.on_input = real_input
 check(asked and asked[0].endswith("R") and asked[0].startswith("\x1b["), "'where is the cursor?' gets an answer")
+
+
+def terminal_on_screen_matches() -> bool:
+    """The terminal as it is on screen (only the rows that changed are repainted, and the
+    picture is scrolled as lines move up) is what a full repaint would draw."""
+    term._repaint.stop()
+    term._apply_output()
+    spin(timeout=0.1)
+    vp = term.viewport()
+    origin = vp.mapTo(main, QPoint(0, 0))
+    screen = app.primaryScreen().grabWindow(main.winId(), origin.x(), origin.y(), vp.width(), vp.height()).toImage()
+    fresh = vp.grab().toImage()
+    return screen.convertToFormat(fresh.format()) == fresh
+
+
+term.feed("".join(f"\x1b[3{n % 8}mline {n}\x1b[0m {'x' * (n % 50)}\r\n" for n in range(120)))
+check(terminal_on_screen_matches(), "terminal: output scrolling up leaves nothing stale on screen")
+term.feed("abc")
+check(terminal_on_screen_matches(), "terminal: typing repaints the line and the cursor")
+term.verticalScrollBar().setValue(term.verticalScrollBar().value() - 7)
+check(terminal_on_screen_matches(), "terminal: scrolling back leaves nothing stale on screen")
+term.feed("\x1b[2J\x1b[5;9H\x1b[1mbold\x1b[0m")
+check(terminal_on_screen_matches(), "terminal: a cleared screen and a moved cursor are redrawn")
+term._scroll_to_bottom()
+term.feed("\r\n")
 shot("06_terminal")
 QTest.keyClick(term, Qt.Key.Key_F4)
 spin(timeout=0.2)

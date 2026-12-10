@@ -111,6 +111,27 @@ print(f"    switching theme takes about {elapsed * 1000:.0f} ms")
 tab_bar = ctx.main.panel_area.panels[0].tab_bar
 check(tab_bar.drawBase(), "back on 'system', the tab bar's own base line is restored")
 
+# Fast scrolling: a style-sheet background, border, margin or padding ON a file view (not on its
+# ::item) makes Qt repaint the whole view on every scroll step. Only exact-class selectors
+# (".QTreeView", which the file views - Python subclasses - don't match) may have them.
+import re  # noqa: E402
+from explorer.ui.theme import ThemeManager, metrics  # noqa: E402
+
+boxy = []
+for key, p in PALETTES.items():
+    sheet = re.sub(r"/\*.*?\*/", "", ThemeManager._stylesheet(p, metrics(app.font())), flags=re.S)
+    for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", sheet):
+        for sel in selectors.split(","):
+            sel = sel.strip()
+            if re.fullmatch(r"(QTreeView|QListView|QTableView|QAbstractItemView|QAbstractScrollArea)(:[\w!-]+)*", sel) \
+                    and re.search(r"(^|;|\s)(background|border|margin|padding)[\w-]*\s*:", body):
+                boxy.append(f"{key}: {sel}")
+check(not boxy, "no theme gives the file views a style-sheet background/border (it would slow scrolling)"
+      + ("" if not boxy else f": {sorted(set(boxy))[:4]}"))
+details = ctx.commands.active_tab().view if ctx.commands.active_tab() is not None else None
+if details is not None and hasattr(details, "frameShape"):
+    check(details.frameShape() == details.Shape.NoFrame, "...and the file views have no frame (set in code)")
+
 ctx.theme.apply("dracula")
 spin(0.1)
 check(ctx.settings.get("appearance.theme") == "dracula", "the chosen theme is saved")

@@ -29,6 +29,7 @@ def configure(size_units: str = "binary", date_format: str = RELATIVE) -> None:
     global _divisor, _units, _date_pattern
     _divisor, _units = SIZE_UNITS.get(size_units, SIZE_UNITS["binary"])
     _date_pattern = date_format if (date_format == RELATIVE or "%" in str(date_format or "")) else RELATIVE
+    _times.clear()
 
 
 def human_size(num_bytes: float) -> str:
@@ -43,8 +44,26 @@ def human_size(num_bytes: float) -> str:
     return f"{size:.1f} {_units[-1]}"
 
 
+_times: dict = {}                    # timestamp -> text, for the current minute (views ask every frame)
+_times_minute = -1
+
+
 def human_time(timestamp: float) -> str:
-    """Seconds-since-epoch -> 'Today 14:03' / '2024-05-01 09:12' (or the chosen pattern)."""
+    """Seconds-since-epoch -> 'Today 14:03' / '2024-05-01 09:12' (or the chosen pattern).
+    Remembered for the current minute: a view asks again for every row on every repaint,
+    and "Today" / "Yesterday" only change with the clock."""
+    global _times_minute
+    minute = int(time.time() // 60)
+    if minute != _times_minute or len(_times) > 50000:
+        _times.clear()
+        _times_minute = minute
+    text = _times.get(timestamp)
+    if text is None:
+        text = _times[timestamp] = _human_time(timestamp)
+    return text
+
+
+def _human_time(timestamp: float) -> str:
     if not timestamp:
         return ""
     try:

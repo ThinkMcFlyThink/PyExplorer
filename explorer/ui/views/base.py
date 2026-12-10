@@ -15,9 +15,11 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QLineEdit, QStyle, QStyledItemDelegate,
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPen, QRegion,
+                           QStaticText, QTextLayout, QTextOption, QTransform)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLineEdit, QListView, QStyle,
+                               QStyledItemDelegate,
                                QStyleOptionViewItem, QToolTip)
 
 from ...core import gestures
@@ -31,6 +33,30 @@ _HAS_FOCUS = QStyle.StateFlag.State_HasFocus
 _SELECTED = QStyle.StateFlag.State_Selected
 _NO_FOCUS = ~_HAS_FOCUS
 _NO_FOCUS_HOVER = ~(_HAS_FOCUS | QStyle.StateFlag.State_MouseOver)
+_MOUSE_OVER = QStyle.StateFlag.State_MouseOver
+_ACTIVE = QStyle.StateFlag.State_Active
+_ENABLED = QStyle.StateFlag.State_Enabled
+_OPEN = QStyle.StateFlag.State_Open
+_WRAP = QStyleOptionViewItem.ViewItemFeature.WrapText
+_ALIGN_CENTER = Qt.AlignmentFlag.AlignCenter
+_HALIGN = int(Qt.AlignmentFlag.AlignHorizontal_Mask)
+_ICON_NORMAL, _ICON_SELECTED = QIcon.Mode.Normal, QIcon.Mode.Selected
+_ICON_ON, _ICON_OFF = QIcon.State.On, QIcon.State.Off
+_TEXT_CACHE = 4000                  # shortened / wrapped names remembered per view
+# The same flags as plain numbers: a test on Qt's enum flags costs ~1 us in Python, on an int 0.06.
+_SELECTED_I, _MOUSE_OVER_I, _ACTIVE_I, _ENABLED_I, _OPEN_I = (
+    f.value for f in (_SELECTED, _MOUSE_OVER, _ACTIVE, _ENABLED, _OPEN))
+_VCENTER_I, _BOTTOM_I = Qt.AlignmentFlag.AlignVCenter.value, Qt.AlignmentFlag.AlignBottom.value
+_TOP_I = Qt.AlignmentFlag.AlignTop.value
+_RIGHT_I, _HCENTER_I = Qt.AlignmentFlag.AlignRight.value, Qt.AlignmentFlag.AlignHCenter.value
+
+
+class CellRect:
+    """What a delegate's extras read of a style option - its rect - for views drawing their own cells."""
+    __slots__ = ("rect",)
+
+    def __init__(self, rect: QRect) -> None:
+        self.rect = rect
 
 
 class FileDelegate(QStyledItemDelegate):
@@ -62,26 +88,260 @@ class FileDelegate(QStyledItemDelegate):
         # Views with one item per row draw a line under the items pinned to the top (core/pins.py).
         self._group_line = getattr(view, "mode", "") in ("details", "tree", "columns") and \
             not getattr(getattr(view, "host", None), "search_mode", False)     # (search results aren't grouped)
+        # Fast drawing (see _paint_fast): rounded selection like the theme's "::item" rules
+        # (QTreeView / QListView), square in tables.
+        from PySide6.QtWidgets import QTableView
+        self._radius = 0.0 if isinstance(view, QTableView) else 3.0
+        self._geometry: dict = {}            # cell layout (icon / text rects), worked out by Qt's style once
+        self._texts: dict = {}               # (text, width...) -> what is drawn: shortened / wrapped
+        self._colours: Optional[tuple] = None
+        self._colours_for: Optional[dict] = None
+        # Icons as drawn: QIcon.paint() calls back into Python for our painted icons on every
+        # frame; the pixmap it would draw is kept here instead (thumbnails count by their bytes).
+        from ..icon_cache import IconCache
+        self._pixmaps = IconCache(32 * 1024 * 1024, min_cost=1024)
+
+    def reset_caches(self) -> None:
+        """The theme, font or zoom changed: work the layouts and colours out again."""
+        self._geometry.clear()
+        self._texts.clear()
+        self._pixmaps.clear()
+        self._colours_for = None
 
     def paint(self, painter, option, index) -> None:
-        # Hot path: keep it to attribute reads and one flag operation per cell.
+        # Hot path (every visible cell, every frame): plain-number flag tests, one model call.
         view = self._view
-        if self._full_row:
-            option.state &= _NO_FOCUS_HOVER
-            if index.row() == view._hover_row and not option.state & _SELECTED:
-                painter.fillRect(option.rect, QColor(view.ctx.theme.palette.get("hover", "#888888")))
-        else:
-            option.state &= _NO_FOCUS
-        if view.host.path == "computer://":
-            self._paint_drive(view, painter, option, index)
-            return
-        super().paint(painter, option, index)
+        state = option.state.value
+        if self._full_row and index.row() == view._hover_row and not state & _SELECTED_I:
+            painter.fillRect(option.rect, self._palette(view)[5])           # Details: the whole row lights up
+        fast = view.ctx.theme.name != "system" and state & _ENABLED_I and view.host.path != "computer://"
+        if not (fast and self._paint_fast(view, painter, option, index, state)):
+            option.state &= _NO_FOCUS_HOVER if self._full_row else _NO_FOCUS
+            if view.host.path == "computer://":
+                self._paint_drive(view, painter, option, index)
+                return
+            super().paint(painter, option, index)
+        self.paint_extras(view, painter, option, index)
+
+    def paint_extras(self, view, painter, option, index) -> None:
+        """What goes on top of a cell: the Badges column's marks, the line under pinned items.
+        (Only ``option.rect`` is read: views that draw their rows themselves pass a stand-in.)"""
         if index.column() and index.model().columns[index.column()] == "badges":
             self._paint_badges(view, painter, option, index)
         if self._group_line:
             pins = view.ctx.pins
             if pins is not None and pins.has_any():
                 self._pinned_line(view, pins, painter, option, index)
+
+    # -- fast drawing ---------------------------------------------------------------------
+    # Qt's own item drawing goes through the style sheet's style for every cell, every frame:
+    # ~60 us a cell, so a full Details view took 13 ms to paint. Drawn here instead: the
+    # selection / hover background as the theme's "::item" rules draw it, the icon, and the
+    # name shortened (cached) - where Qt's style says they go, worked out once per cell size.
+    # Colour themes only: the "system" theme's native look comes from the native style.
+
+    def _palette(self, view) -> tuple:
+        palette = view.ctx.theme.palette
+        if self._colours_for is not palette:
+            self._colours_for = palette
+            get = palette.get
+            self._colours = tuple(QColor(get(k, d)) for k, d in (
+                ("select", "#2b4a7a"), ("select_inactive", "#3a3f4a"), ("select_fg", "#ffffff"), ("fg", "#d0d0d0"),
+                ("fg_dim", "#888888"), ("hover", "#333333")))
+            self._texts.clear()
+        return self._colours
+
+    def _layout(self, view, rect: QRect, index, has_icon: bool, column: str, decoration: int, line: int,
+                make_option):
+        """Where a cell's icon and text go (relative to the cell), as Qt's style lays it out -
+        asked of the style once per cell size, then remembered."""
+        key = (rect.width(), rect.height(), has_icon, column == "size", decoration, line)
+        layout = self._geometry.get(key)
+        if layout is None:
+            opt = QStyleOptionViewItem(make_option())
+            self.initStyleOption(opt, index)
+            style = view.style()
+            origin = rect.topLeft()
+            icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, opt, view).translated(-origin)
+            text = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view).translated(-origin)
+            margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, view) + 1
+            layout = (icon, text.adjusted(margin, 0, -margin, 0), opt.displayAlignment.value,
+                      opt.textElideMode, bool(opt.features & _WRAP), QFontMetricsF(opt.font).height())
+            if len(self._geometry) > 64:
+                self._geometry.clear()
+            self._geometry[key] = layout
+        return layout
+
+    def _paint_fast(self, view, painter, option, index, state: int) -> bool:
+        """The delegate's way in (Qt calls it per cell): see draw_cell."""
+        return self.draw_cell(view, painter, option.rect, index, index.model(), state, option.font,
+                              option.fontMetrics, option.decorationSize.width(), lambda: option)
+
+    def draw_cell(self, view, painter, rect: QRect, index, model, state: int, font, fm, decoration: int,
+                  make_option) -> bool:
+        """Draw one cell: selection / hover background, icon, text. ``state``: QStyle state
+        flags as a number. ``make_option()`` gives a QStyleOptionViewItem for the cell, only
+        needed the first time a cell of its size is drawn. False if it can't (the caller
+        lets Qt draw it). Used by paint() and by views that draw all their rows at once."""
+        cell = model.cell(index)
+        if cell is None:
+            return False
+        _entry, text, icon, dimmed = cell
+        select, select_inactive, select_fg, fg, dim, hover = self._palette(view)
+        selected = state & _SELECTED_I
+        if selected:
+            fill = select if state & _ACTIVE_I else select_inactive
+        elif state & _MOUSE_OVER_I and not self._full_row:
+            fill = hover
+        else:
+            fill = None
+        icon_rect, text_rect, align, elide, wrap, line_height = self._layout(
+            view, rect, index, icon is not None, model.columns[index.column()], decoration, fm.height(), make_option)
+        painter.save()
+        if fill is not None:
+            if self._radius:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(fill)
+                painter.drawRoundedRect(QRectF(rect), self._radius, self._radius)
+            else:
+                painter.fillRect(rect, fill)
+        x, y = rect.x(), rect.y()
+        if icon is not None:
+            self._draw_icon(painter, icon, icon_rect, x, y, _ICON_SELECTED if selected else _ICON_NORMAL,
+                            _ICON_ON if state & _OPEN_I else _ICON_OFF)
+        if text:
+            painter.setPen((select_fg if state & _ACTIVE_I else fg) if selected else dim if dimmed else fg)
+            painter.setFont(font)
+            box = text_rect.translated(x, y)
+            if wrap:
+                self._draw_wrapped(painter, font, fm, text, box, align, elide)
+            else:
+                # Placed as Qt's style places it: the line's box (whole pixels) aligned in the text
+                # rect, the text at its top - not centred with fractional metrics (on a 2x screen
+                # that put the text half a pixel lower than Qt does). Drawn as a QStaticText: its
+                # shaping is kept, so drawing it again costs a third of drawText.
+                whole = round(line_height)
+                if align & _VCENTER_I:
+                    top = box.top() + (box.height() - whole) // 2
+                elif align & _BOTTOM_I:
+                    top = box.top() + box.height() - whole
+                else:
+                    top = box.top()
+                static, width = self._static(font, fm, text, box.width(), elide)
+                halign = align & _HALIGN
+                if halign & _RIGHT_I:
+                    left = box.left() + box.width() - width
+                elif halign & _HCENTER_I:
+                    left = box.left() + (box.width() - width) / 2
+                else:
+                    left = box.left()
+                painter.drawStaticText(QPointF(left, top), static)
+        painter.restore()
+        return True
+
+    def _draw_icon(self, painter, icon: QIcon, rect: QRect, x: int, y: int, mode, state) -> None:
+        """What QIcon.paint(painter, rect, AlignCenter, mode, state) draws - the icon at its
+        actual size, centred, at the screen's pixel density - from a pixmap kept for it."""
+        device = painter.device()
+        dpr = device.devicePixelRatioF() if device is not None else 1.0
+        key = (icon.cacheKey(), rect.width(), rect.height(), mode, state, dpr)
+        found = self._pixmaps.get(key)
+        if found is None:
+            size = icon.actualSize(rect.size(), mode, state)
+            target = QStyle.alignedRect(Qt.LayoutDirection.LeftToRight, _ALIGN_CENTER, size, QRect(QPoint(0, 0), rect.size()))
+            pixmap = icon.pixmap(target.size(), dpr, mode, state)
+            found = (target.translated(rect.topLeft()), pixmap)
+            self._pixmaps.put(key, found, pixmap.width() * pixmap.height() * 4)
+        target, pixmap = found
+        if not pixmap.isNull():
+            painter.drawPixmap(target.translated(x, y), pixmap)
+
+    def _static(self, font, fm, text: str, width: int, mode) -> tuple:
+        """(QStaticText, its width) for ``text`` shortened to ``width``. Cached: the shortening
+        and the text's shaping are done once, not on every frame. (Cleared with the colours:
+        a new theme or font comes with a new palette.)"""
+        key = (text, width, mode)
+        found = self._texts.get(key)
+        if found is None:
+            shown = text if fm.horizontalAdvance(text) <= width else fm.elidedText(text, mode, width)
+            static = QStaticText(shown)
+            static.setTextFormat(Qt.TextFormat.PlainText)
+            static.setPerformanceHint(QStaticText.PerformanceHint.ModerateCaching)
+            static.prepare(QTransform(), font)
+            found = (static, static.size().width())
+            if len(self._texts) > _TEXT_CACHE:
+                self._texts.clear()
+            self._texts[key] = found
+        return found
+
+    def _draw_wrapped(self, painter, font, fm, text: str, box: QRect, align: int, elide) -> None:
+        """Icons view: the name in as many lines as fit, the last one shortened - as Qt does it.
+        Each line is a QStaticText, kept with the layout (shaped once, not on every frame)."""
+        key = ("wrap", text, box.width(), box.height(), align, elide, fm.height())
+        rows = self._texts.get(key)
+        if rows is None:
+            rows = []
+            option = QTextOption(Qt.AlignmentFlag(align & _HALIGN))
+            option.setWrapMode(QTextOption.WrapMode.NoWrap)
+            for y, height, row in self._wrap(font, fm, text, box.width(), box.height(), align, elide):
+                static = QStaticText(row)
+                static.setTextFormat(Qt.TextFormat.PlainText)
+                static.setTextWidth(box.width())         # aligned within the width by its own layout,
+                static.setTextOption(option)              # exactly as Qt's style lays the line out
+                static.prepare(QTransform(), font)
+                rows.append((y, static))
+            if len(self._texts) > _TEXT_CACHE:
+                self._texts.clear()
+            self._texts[key] = rows
+        left, top = box.left(), box.top()
+        for y, static in rows:
+            painter.drawStaticText(QPointF(left, top + y), static)
+
+    @staticmethod
+    def _wrap(font, fm, text: str, width: int, height: int, align: int, elide) -> list:
+        """[(y in the box, line height, text)]: the lines Qt's style shows for ``text`` in a
+        ``width`` x ``height`` box (QCommonStyle's viewItemTextLayout + calculateElidedText):
+        wrapped at words, as many as fit; the last one shown, if more text follows, keeps its
+        wrapped text plus "..." (shortened further only if that doesn't fit); centred."""
+        centred = bool(align & _VCENTER_I)
+        layout = QTextLayout(text, font)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WordWrap)
+        layout.setTextOption(opt)
+        layout.beginLayout()
+        lines = []
+        used = 0.0
+        last_visible = -1
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            line.setPosition(QPointF(0, used))
+            used += line.height()
+            lines.append((line.textStart(), line.textLength(), line.height(), line.naturalTextWidth()))
+            if centred and used + line.height() > height:       # the next one wouldn't fit
+                last_visible = len(lines) - 1 if layout.createLine().isValid() else -1
+                break
+        layout.endLayout()
+        block = int(round(used))
+        top = (height - block) // 2 if centred else 0 if align & _TOP_I else height - block
+        rows = []
+        y = 0.0
+        for i, (start, length, line_height, natural) in enumerate(lines):
+            shown = text[start:start + length]
+            row_top = y
+            y += line_height
+            last = i == last_visible
+            if natural <= width and i + 1 < len(lines) and y + lines[i + 1][2] / 2 + top > height:
+                last = True                                 # less than half of the next line would show
+            if natural > width or last:
+                shown = fm.elidedText(shown + "\u2026" if last else shown, elide, width)
+            rows.append((top + row_top, line_height, shown.rstrip(" ")))     # (centred without its trailing space)
+            if y + top >= height - 1 or last:
+                break
+        return rows
 
     @staticmethod
     def _paint_badges(view, painter, option, index) -> None:
@@ -257,6 +517,9 @@ class ViewBehaviour:
         self.zoom = max(0, min(len(self.ZOOM_SIZES) - 1, zoom))
         self._saved: Optional[dict] = None
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # No frame - set here, not in the style sheet: any style-sheet border on a view makes
+        # every scroll step repaint the whole view (see the views section of ui/theme.py).
+        self.setFrameShape(QFrame.Shape.NoFrame)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)   # rename via F2 / menu
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
@@ -269,9 +532,16 @@ class ViewBehaviour:
         self._eject_hover = None          # Computer view: the drive whose eject button is under the mouse
         self._eject_pressed = False       # ...and a click on one (its release is ours too)
         self.entered.connect(self._on_entered)
+        self._hover_item = -1                         # the item under the mouse (-1: none)
+        self.viewportEntered.connect(self._off_items)
         self.setMouseTracking(True)                   # hover highlight
         self.doubleClicked.connect(self._on_double_clicked)
         self.clicked.connect(self._on_clicked)
+        self._band_press: Optional[tuple] = None      # drag box: (start in content coords, modifiers)
+        self._band_end: Optional[QPoint] = None       # ...its other corner (content coords) once dragging
+        self._band_base: Optional[QItemSelection] = None
+        self._band_timer: Optional[QTimer] = None
+        self._band_notify: Optional[QTimer] = None    # passes selection changes on while dragging
 
     # ======================================================================
     # Model
@@ -282,9 +552,21 @@ class ViewBehaviour:
         self._model_conns = []
         self.connect_model(model.modelAboutToBeReset, self._save_state)
         self.connect_model(model.modelReset, self._restore_state)
-        self.selectionModel().selectionChanged.connect(lambda *a: self.host.on_view_selection_changed())
+        self.selectionModel().selectionChanged.connect(self._selection_changed)
         self.configure_model(model)
         self.apply_zoom()
+
+    def _selection_changed(self, *_) -> None:
+        if self._band_end is not None:
+            # A drag box changes the selection on every mouse move: the status bar and the
+            # Info panel hear about it at most every 50 ms (and once more when it ends).
+            if self._band_notify is None:
+                self._band_notify = QTimer(self, singleShot=True, interval=50,
+                                           timeout=lambda: self.host.on_view_selection_changed())
+            if not self._band_notify.isActive():
+                self._band_notify.start()
+            return
+        self.host.on_view_selection_changed()
 
     def connect_model(self, signal, slot) -> None:
         """Connect to a model signal and remember it, so detach_model can undo it."""
@@ -449,10 +731,133 @@ class ViewBehaviour:
     # Mouse & keyboard
     # ======================================================================
     def _on_entered(self, index: QModelIndex) -> None:
+        self._hover_item = index.row()                # (views drawing their own items light this one up)
         if getattr(self, "full_row_hover", False) and index.row() != self._hover_row:
             old, self._hover_row = self._hover_row, index.row()
             self._update_row(old)                 # only the two rows that changed, not the whole view
             self._update_row(self._hover_row)
+
+    def _off_items(self) -> None:
+        self._hover_item = -1                         # the mouse is over empty space
+
+    # -- drawing every visible item at once (list-like views) ---------------------------------
+    # As DetailsView does for its rows (see there): Qt's per-item delegate calls cost more than
+    # the items' own drawing. Qt draws instead whenever something is unusual.
+
+    def draws_items(self) -> bool:
+        delegate = self.itemDelegate()
+        return (self.model() is not None and hasattr(delegate, "draw_cell") and self.ctx.theme.name != "system"
+                and self.host.path != "computer://" and self.state() != QAbstractItemView.State.DraggingState
+                and self.modelColumn() == 0)
+
+    def visible_items(self, clip: QRect) -> list:
+        """[(row, rect)] of the items in ``clip`` (viewport coordinates).
+
+        List views lay their items on a grid, in rows (Icons: left to right, then down) or in
+        columns (List, Columns: top to bottom, then across). Where each one is follows from the
+        first item's place and how many fit in a line - asked of Qt once, then worked out here.
+        (Asking Qt for every item costs ~7 calls into the Python model each.)"""
+        model = self.model()
+        count = model.rowCount()
+        if count == 0 or self.isRightToLeft():
+            return []
+        first = self.visualRect(model.index(0, 0))
+        if not first.isValid():
+            return []
+        across = self.flow() == QListView.Flow.LeftToRight
+        grid = self.gridSize()
+        if grid.isValid() and grid.width() > 0 and grid.height() > 0:
+            step_x, step_y = grid.width(), grid.height()
+        else:                                           # (Columns view: one column, rows of one height)
+            step_x, step_y = first.width(), first.height()
+        if not self.isWrapping():
+            per_line = count
+        else:
+            room = self.viewport().width() if across else self.viewport().height()
+            per_line = max(1, room // (step_x if across else step_y))
+            if per_line < count:                        # check against Qt's own layout
+                last_in, next_line = self.visualRect(model.index(per_line - 1, 0)), self.visualRect(model.index(per_line, 0))
+                same = (last_in.y() == first.y() and next_line.y() != first.y()) if across else \
+                    (last_in.x() == first.x() and next_line.x() != first.x())
+                if not same:
+                    return [(row, self._painted_rect(model.index(row, 0), across))
+                            for row in self._rows_by_sampling(clip, step_x, step_y)]
+        # The grid cells the area touches (relative to the first item), and the items in them.
+        col0 = max(0, (clip.left() - first.left()) // step_x)
+        col1 = (clip.right() - first.left()) // step_x
+        row0 = max(0, (clip.top() - first.top()) // step_y)
+        row1 = (clip.bottom() - first.top()) // step_y
+        out = []
+        width, height = first.width(), first.height()
+        # As QListView::paintEvent: an item is no wider (top-to-bottom flow) or taller (left to
+        # right) than the larger of the viewport and the contents, less the spacing.
+        vp, contents, spacing = self.viewport().size(), self.contentsSize(), 2 * self.spacing()
+        if across:
+            height = min(height, max(vp.height(), contents.height()) - spacing)
+        else:
+            width = min(width, max(vp.width(), contents.width()) - spacing)
+        for line_y in range(row0, row1 + 1):
+            for line_x in range(col0, col1 + 1):
+                if across:
+                    if line_x >= per_line:
+                        break
+                    row = line_y * per_line + line_x
+                else:
+                    if line_y >= per_line:
+                        break
+                    row = line_x * per_line + line_y
+                if row >= count:
+                    continue
+                out.append((row, QRect(first.left() + line_x * step_x, first.top() + line_y * step_y, width, height)))
+        return out
+
+    def _painted_rect(self, index, across: bool) -> QRect:
+        """Where Qt paints an item: its visualRect, clamped as in visible_items."""
+        rect = self.visualRect(index)
+        vp, contents, spacing = self.viewport().size(), self.contentsSize(), 2 * self.spacing()
+        if across:
+            rect.setHeight(min(rect.height(), max(vp.height(), contents.height()) - spacing))
+        else:
+            rect.setWidth(min(rect.width(), max(vp.width(), contents.width()) - spacing))
+        return rect
+
+    def _rows_by_sampling(self, clip: QRect, gw: int, gh: int) -> List[int]:
+        """The rows in ``clip``, asking Qt for the item at the middle of each grid cell (when
+        the layout isn't the simple grid visible_items expects)."""
+        ox, oy = self.horizontalOffset(), self.verticalOffset()
+        rows = set()
+        for cy in range((clip.top() + oy) // gh, (clip.bottom() + oy) // gh + 1):
+            for cx in range((clip.left() + ox) // gw, (clip.right() + ox) // gw + 1):
+                index = self.indexAt(QPoint(cx * gw + gw // 2 - ox, cy * gh + gh // 2 - oy))
+                if index.isValid():
+                    rows.add(index.row())
+        return sorted(rows)
+
+    def paint_items(self, event) -> None:
+        clip = event.rect()
+        model = self.model()
+        painter = QPainter(self.viewport())
+        delegate = self.itemDelegate()
+        selection = self.selectionModel()
+        font, metrics, decoration = self.font(), self.fontMetrics(), self.iconSize().width()
+        base_state = _ENABLED_I | (_ACTIVE_I if self.isActiveWindow() else 0)
+        hover = self._hover_item
+        for row, rect in self.visible_items(clip):
+            if not rect.intersects(clip):
+                continue
+            index = model.index(row, 0)
+            state = base_state | (_SELECTED_I if selection.isSelected(index) else 0) | (_MOUSE_OVER_I if row == hover else 0)
+            if delegate.draw_cell(self, painter, rect, index, model, state, font, metrics, decoration,
+                                  lambda rect=rect: self.cell_option(rect)):
+                delegate.paint_extras(self, painter, CellRect(rect), index)
+        painter.end()
+        self.paint_overlays()
+
+    def cell_option(self, rect: QRect) -> QStyleOptionViewItem:
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = rect
+        return option
 
     def _update_row(self, row: int) -> None:
         model = self.model()
@@ -465,6 +870,7 @@ class ViewBehaviour:
 
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
+        self._hover_item = -1
         if self._eject_hover is not None:
             self._eject_hover = None
             self.viewport().update()
@@ -501,6 +907,10 @@ class ViewBehaviour:
         return entry.path if entry is not None else None
 
     def mouseMoveEvent(self, event) -> None:
+        if self._band_press is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._band_move(event.position().toPoint())
+            event.accept()
+            return
         if self.host.path == "computer://":
             path = self._eject_at(event.position().toPoint())
             if path != self._eject_hover:
@@ -511,6 +921,12 @@ class ViewBehaviour:
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._band_press is not None and event.button() == Qt.MouseButton.LeftButton:
+            dragged = self._band_end is not None
+            self._band_finish()
+            if dragged:                          # a drag box, not a click on whatever is under the mouse
+                event.accept()
+                return
         if self._eject_pressed and event.button() == Qt.MouseButton.LeftButton:
             self._eject_pressed = False          # the click unmounted a drive: not a click on the row
             event.accept()
@@ -548,7 +964,194 @@ class ViewBehaviour:
             if e and e.is_dir:
                 self.host.on_view_activate([e], True)
             return
-        super().mousePressEvent(event)
+        self._band_finish()
+        if button == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if self._band_can_start(pos, self.indexAt(pos)):
+                self._band_press = (pos + self._content_offset(), event.modifiers())
+        super().mousePressEvent(event)      # (a click still selects / clears as before)
+
+    # ======================================================================
+    # Drag box: press on empty space (in Details and Tree: anywhere but an item's icon and
+    # name) and drag - everything the shaded box touches is selected. Ctrl / Shift add to
+    # the selection. Near an edge the view scrolls. Drawn in the theme's accent colour.
+    # ======================================================================
+    BAND_FILL = 0.18                    # opacity of the shading (the border is the accent itself)
+
+    def _content_offset(self) -> QPoint:
+        """Viewport -> content coordinates (the box keeps its start while the view scrolls)."""
+        return QPoint(self.horizontalOffset(), self.verticalOffset())
+
+    def _band_can_start(self, pos: QPoint, index: QModelIndex) -> bool:
+        if self.selectionMode() != QAbstractItemView.SelectionMode.ExtendedSelection or self.model() is None:
+            return False
+        if not index.isValid():
+            return True
+        if self.mode not in ("details", "tree"):
+            return False                     # Icons / List: pressing an item drags the item
+        return index.column() != 0 or pos.x() > self._name_right(index)
+
+    def _name_right(self, index: QModelIndex) -> int:
+        """Where the icon and name in a Name cell end (past them, a press starts a drag box)."""
+        opt = QStyleOptionViewItem()
+        self.initViewItemOption(opt)
+        opt.rect = self.visualRect(index)
+        self.itemDelegate().initStyleOption(opt, index)
+        text = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, self)
+        return min(text.right(), text.left() + opt.fontMetrics.horizontalAdvance(opt.text) + 8)
+
+    def _band_move(self, pos: QPoint) -> None:
+        self._band_mouse = pos                           # (where auto-scroll looks: QCursor.pos() is
+        start, modifiers = self._band_press              # unreliable on Wayland)
+        offset = self._content_offset()
+        if self._band_end is None:                       # not a box yet: only past the drag distance
+            if (pos - (start - offset)).manhattanLength() < QApplication.startDragDistance():
+                return
+            adding = modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self._band_base = QItemSelection(self.selectionModel().selection()) if adding else None
+            if self._band_timer is None:
+                self._band_timer = QTimer(self, interval=30, timeout=self._band_autoscroll)
+            self._band_timer.start()
+            # (Icons / List select exactly what a rectangle touches only in this state; otherwise
+            # "from the item at one corner to the item at the other")
+            self.setState(QAbstractItemView.State.DragSelectingState)
+        old = self._band_rect() if self._band_end is not None else None
+        self._band_end = pos + offset
+        self._band_select()
+        self._band_repaint(old, self._band_rect())
+
+    def _band_repaint(self, old: Optional[QRect], new: Optional[QRect]) -> None:
+        """Repaint only what the box changed. (Painting the whole view on every mouse move redrew
+        every visible cell - ~20 ms a frame in Details - and the Tree view redraws every row a
+        repaint region touches, so a full-height strip costs as much as the whole view.)
+
+        Edge by edge: an edge that moved is repainted along its old and its new line; one that
+        stayed put only where it got longer or shorter. Plus the area the box gained or lost.
+        Each line is repainted 2 px either side (the outline sits on the box's last pixels, and
+        scaled screens draw a line a little wider). The rows whose selection changed Qt
+        repaints by itself."""
+        def line(x0: int, y0: int, x1: int, y1: int) -> QRegion:
+            return QRegion(QRect(QPoint(min(x0, x1) - 2, min(y0, y1) - 2), QPoint(max(x0, x1) + 2, max(y0, y1) + 2)))
+
+        changed = QRegion()
+        if old is None or new is None:
+            for r in (old, new):
+                if r is not None:
+                    changed += QRegion(r.adjusted(-2, -2, 2, 2))
+        else:
+            for xo, xn in ((old.left(), new.left()), (old.right(), new.right())):        # left, right
+                if xo != xn:
+                    changed += line(xo, old.top(), xo, old.bottom()) + line(xn, new.top(), xn, new.bottom())
+                else:
+                    if old.top() != new.top():
+                        changed += line(xo, old.top(), xo, new.top())
+                    if old.bottom() != new.bottom():
+                        changed += line(xo, old.bottom(), xo, new.bottom())
+            for yo, yn in ((old.top(), new.top()), (old.bottom(), new.bottom())):        # top, bottom
+                if yo != yn:
+                    changed += line(old.left(), yo, old.right(), yo) + line(new.left(), yn, new.right(), yn)
+                else:
+                    if old.left() != new.left():
+                        changed += line(old.left(), yo, new.left(), yo)
+                    if old.right() != new.right():
+                        changed += line(old.right(), yo, new.right(), yo)
+            changed += QRegion(old).xored(QRegion(new))
+        if not changed.isEmpty():
+            self.viewport().update(changed)
+
+    def _band_rect(self) -> QRect:
+        """The box in viewport coordinates."""
+        offset = self._content_offset()
+        a, b = self._band_press[0] - offset, self._band_end - offset
+        # (from its corners: QRect.normalized() is a pixel off for a box drawn leftwards or up)
+        return QRect(QPoint(min(a.x(), b.x()), min(a.y(), b.y())), QPoint(max(a.x(), b.x()), max(a.y(), b.y())))
+
+    def _band_select(self) -> None:
+        rect = self._band_rect()
+        selection = self.selectionModel()
+        if self._band_base is not None:
+            selection.select(self._band_base, SEL.ClearAndSelect)
+            flags = SEL.Select | SEL.Rows
+        else:
+            flags = SEL.ClearAndSelect | SEL.Rows
+        if self.mode in ("details", "tree"):
+            rect = self._rows_rect(rect)
+            if rect is None:                             # the box only covers empty space
+                if self._band_base is None:
+                    selection.clearSelection()
+                return
+        self.setSelection(rect, flags)
+
+    def _rows_rect(self, rect: QRect) -> Optional[QRect]:
+        """Details / Tree select whole rows, and Qt only selects when both corners of the
+        rectangle are on a row: the box is narrowed to the Name column and cut to the rows."""
+        model = self.model()
+        rows = model.rowCount()
+        if rows == 0:
+            return None
+        last = model.index(rows - 1, 0)
+        if self.mode == "tree":                          # the last row shown: deepest open last child
+            while self.isExpanded(last) and model.rowCount(last):
+                last = model.index(model.rowCount(last) - 1, 0, last)
+        top = max(rect.top(), self.visualRect(model.index(0, 0)).top())
+        bottom = min(rect.bottom(), self.visualRect(last).bottom())
+        if top > bottom:
+            return None
+        x = self.visualRect(model.index(0, 0)).left() + 1
+        return QRect(x, top, 1, bottom - top + 1)
+
+    def _band_autoscroll(self) -> None:
+        """The mouse is held beyond an edge: scroll that way, the box growing with it."""
+        if self._band_end is None:
+            return
+        pos = self._band_mouse
+        area = self.viewport().rect()
+        old, offset = self._band_rect(), self._content_offset()
+        moved = False
+        for bar, value, low, high, per_item in (
+                (self.verticalScrollBar(), pos.y(), area.top(), area.bottom(),
+                 self.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem),
+                (self.horizontalScrollBar(), pos.x(), area.left(), area.right(),
+                 self.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem)):
+            beyond = value - low if value < low else value - high if value > high else 0
+            if not beyond:
+                continue
+            step = max(1, abs(beyond) // 20) if per_item else min(60, max(4, abs(beyond) // 2))
+            before = bar.value()
+            bar.setValue(before + (step if beyond > 0 else -step))
+            moved = moved or bar.value() != before
+        if moved:
+            # Qt scrolls by moving the pixels already drawn (the box among them) and draws only
+            # the strip that comes into view: repaint just what changed from where the old box
+            # now sits, not the whole view.
+            after = self._content_offset()
+            shown = old.translated(offset.x() - after.x(), offset.y() - after.y())
+            self._band_end = pos + self._content_offset()
+            self._band_select()
+            self._band_repaint(shown, self._band_rect())
+
+    def _band_finish(self) -> None:
+        if self._band_timer is not None:
+            self._band_timer.stop()
+        drawn = self._band_rect() if self._band_end is not None else None
+        self._band_press = self._band_end = self._band_base = None
+        if drawn is not None:
+            self.setState(QAbstractItemView.State.NoState)
+            self.viewport().update(drawn.adjusted(-1, -1, 1, 1))
+        if self._band_notify is not None and self._band_notify.isActive():
+            self._band_notify.stop()                     # the final selection, straight away
+            self.host.on_view_selection_changed()
+
+    def _paint_band(self) -> None:
+        rect = self._band_rect()
+        accent = QColor(self.ctx.theme.palette.get("accent", "#3d8ee8"))
+        fill = QColor(accent)
+        fill.setAlphaF(self.BAND_FILL)
+        p = QPainter(self.viewport())
+        p.fillRect(rect, fill)
+        p.setPen(QPen(accent, 1))
+        p.drawRect(rect.adjusted(0, 0, -1, -1))
+        p.end()
 
     def wheelEvent(self, event) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -672,6 +1275,12 @@ class ViewBehaviour:
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
+        self.paint_overlays()
+
+    def paint_overlays(self) -> None:
+        """What goes on top of the items: the drag box, and "Loading..." / "This folder is empty"."""
+        if self._band_end is not None:
+            self._paint_band()
         message = getattr(self, "_message", "")
         if message and self.model() is not None and self.model().rowCount() == 0:
             p = QPainter(self.viewport())
@@ -683,4 +1292,7 @@ class ViewBehaviour:
     # ======================================================================
     def refresh_look(self) -> None:
         """Theme / folder colour / clipboard changed: repaint."""
+        delegate = self.itemDelegate()
+        if hasattr(delegate, "reset_caches"):
+            delegate.reset_caches()
         self.viewport().update()

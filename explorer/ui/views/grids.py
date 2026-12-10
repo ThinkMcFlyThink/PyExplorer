@@ -23,12 +23,18 @@ class _GridBase(ViewBehaviour, QListView):
         self.setMovement(QListView.Movement.Static)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setWrapping(True)
-        self.setSelectionRectVisible(True)
+        self.setSelectionRectVisible(False)         # (our own drag box: views/base.py)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         # Lay out huge folders in chunks between screen updates, so the window never freezes.
         self.setLayoutMode(QListView.LayoutMode.Batched)
         self.setBatchSize(1000)
+
+    def paintEvent(self, event) -> None:
+        if self.draws_items():
+            self.paint_items(event)               # every visible item in one go (views/base.py)
+        else:
+            super().paintEvent(event)
 
     def apply_zoom(self) -> None:
         super().apply_zoom()
