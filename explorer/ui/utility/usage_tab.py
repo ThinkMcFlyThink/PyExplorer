@@ -326,6 +326,7 @@ class Treemap(QWidget):
         self.highlight_ext: Optional[str] = None
         self._blocks: List[_Block] = []
         self._pixmap: Optional[QPixmap] = None
+        self._pixmap_for = None                  # (size, device pixel ratio) it was drawn for
         self._hover: Optional[_Block] = None
         self.setMouseTracking(True)
         self.setMinimumHeight(120)
@@ -397,7 +398,11 @@ class Treemap(QWidget):
 
     def _render(self) -> QPixmap:
         self._layout()
-        pm = QPixmap(self.size())
+        # At the screen's own pixel density (2x, 150%...): a pixmap of the widget's size in
+        # logical pixels was stretched to fit, and its text came out blurry.
+        ratio = self.devicePixelRatioF()
+        pm = QPixmap(self.size() * ratio)
+        pm.setDevicePixelRatio(ratio)
         pal = self.ctx.theme.palette
         pm.fill(QColor(pal.get("bg", "#202020")))
         p = QPainter(pm)
@@ -447,8 +452,9 @@ class Treemap(QWidget):
             p.setPen(QColor(pal.get("fg_dim", "#999")))
             p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), "The treemap appears here after the scan")
             return
-        if self._pixmap is None or self._pixmap.size() != self.size():
-            self._pixmap = self._render()
+        drawn_for = (self.size(), self.devicePixelRatioF())          # (the ratio changes on another screen)
+        if self._pixmap is None or self._pixmap_for != drawn_for:
+            self._pixmap, self._pixmap_for = self._render(), drawn_for
         p.drawPixmap(0, 0, self._pixmap)
         accent = QColor(pal.get("accent", "#3d8ee8"))
         node, index = self.selected

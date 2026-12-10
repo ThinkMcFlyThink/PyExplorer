@@ -329,6 +329,12 @@ tab.tree.setCurrentIndex(model.index(0, 0, top))
 check(spin(lambda: tab.treemap.root is not None and tab.treemap.root.name == "big"), "the treemap shows the selection")
 tab.treemap.repaint()
 check(any(b.name == "video.mkv" for b in tab.treemap._blocks), "...with a block for each file")
+# Regression: drawn at 1 pixel per logical pixel, then stretched on 2x / 150% screens: blurry text.
+# (Run this file with QT_SCALE_FACTOR=2 to test a high-density screen.)
+picture = tab.treemap._pixmap
+check(picture.devicePixelRatio() == tab.treemap.devicePixelRatioF() and
+      picture.width() == round(tab.treemap.width() * tab.treemap.devicePixelRatioF()),
+      f"the treemap is drawn at the screen's pixel density ({tab.treemap.devicePixelRatioF()}x)")
 block = next(b for b in tab.treemap._blocks if b.name == "video.mkv")
 tab.treemap.picked.emit(block.node, block.index)
 spin(timeout=0.2)
