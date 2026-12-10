@@ -266,6 +266,14 @@ from PySide6.QtWidgets import QLabel  # noqa: E402
 label = main.statusBar().message
 check("…" in QLabel.text(label) and label.toolTip() == label.full_text() and label.full_text().endswith("with VLC"),
       "...it is shortened, the full text in its tooltip")
+# Regression: the item count is set after the bar is laid out; the label kept its empty
+# width (4 px) and showed nothing.
+tab = ctx.commands.active_tab()
+tab.view.clearSelection()
+spin(timeout=0.2)
+info = main.statusBar().info
+check(info.full_text().endswith("items") and QLabel.text(info) == info.full_text() and info.isVisible(),
+      f"the item count shows in full on the left ({QLabel.text(info)!r}, {info.width()} px)")
 
 print("the Badges column")
 tab = ctx.commands.active_tab()

@@ -22,7 +22,13 @@ class ElidedLabel(QLabel):
         self.setText(text)
 
     def setText(self, text: str) -> None:              # noqa: N802
-        self._full = text or ""
+        text = text or ""
+        if text != self._full:
+            self._full = text
+            # The size it asks for follows the text (sizeHint): the layout must ask again.
+            # (Shortened to the room it had, an empty label stayed 4 px wide - the status
+            # bar's item count showed nothing.)
+            self.updateGeometry()
         self._fit()
 
     def text(self) -> str:
