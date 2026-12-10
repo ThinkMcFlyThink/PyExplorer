@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import os
 import struct
-import tarfile
 import time
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
 from ...core.formatting import human_size
 from ...core.sorting import natural_key
+from ..archives import open_tar
 from . import tools
 from .base import Info, InfoProvider, Source
 
@@ -39,7 +39,10 @@ TOP_LEVEL_ROWS = 14
 
 
 def seven_zip() -> Optional[str]:
-    return tools.which("7z") or tools.which("7zz") or tools.which("7za")
+    """The 7-Zip program, or None (the same search as the rest of the app: on Windows it is
+    found in Program Files too, not only on the PATH)."""
+    from ..archives import seven_zip as find
+    return find()
 
 
 def is_tar_name(name: str) -> bool:
@@ -157,7 +160,7 @@ def read_tar(src: Source) -> Listing:
                                                        (".tbz", "bzip2"), (".tbz2", "bzip2"), (".xz", "XZ"),
                                                        (".txz", "XZ")) if low.endswith(e)), "")
     start = time.monotonic()
-    with src.open() as fh, tarfile.open(fileobj=fh, mode="r|*") as tf:
+    with src.open() as fh, open_tar(mode="r|*", fileobj=fh) as tf:
         for n, member in enumerate(tf):
             if n % 200 == 0:
                 src.check()
@@ -300,7 +303,7 @@ def _zip_package(zf: zipfile.ZipFile, ext: str, info: Info) -> None:
         if ext == "whl":
             name = next((n for n in zf.namelist() if n.endswith(".dist-info/METADATA")), None)
             if name:
-                meta = zf.read(name)[:65536].decode("utf-8", "replace").split("\n\n", 1)[0]
+                meta = _head(zf, name).decode("utf-8", "replace").split("\n\n", 1)[0]
                 fields = dict(_header_pairs(meta))
                 s = info.section("Package")
                 for k in ("Name", "Version", "Summary", "Author", "License", "Requires-Python", "Home-page"):
@@ -308,7 +311,7 @@ def _zip_package(zf: zipfile.ZipFile, ext: str, info: Info) -> None:
                 info.kind = "Python wheel"
         elif ext in ("jar", "war", "ear"):
             if "META-INF/MANIFEST.MF" in zf.namelist():
-                fields = dict(_header_pairs(zf.read("META-INF/MANIFEST.MF")[:65536].decode("utf-8", "replace")))
+                fields = dict(_header_pairs(_head(zf, "META-INF/MANIFEST.MF").decode("utf-8", "replace")))
                 s = info.section("Package")
                 for k in ("Implementation-Title", "Implementation-Version", "Implementation-Vendor", "Main-Class",
                           "Created-By", "Build-Jdk"):
@@ -318,6 +321,11 @@ def _zip_package(zf: zipfile.ZipFile, ext: str, info: Info) -> None:
             info.kind = "Android app"
     except (KeyError, OSError, zipfile.BadZipFile):
         pass
+
+
+def _head(zf: zipfile.ZipFile, name: str, size: int = 65536) -> bytes:
+    with zf.open(name) as fh:
+        return fh.read(size)
 
 
 def _header_pairs(text: str):

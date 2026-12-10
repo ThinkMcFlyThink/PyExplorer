@@ -221,7 +221,9 @@ class TextProvider(InfoProvider):
         if src.entry.size > JSON_LIMIT or (not src.local and src.entry.size > HEAD_BYTES):
             return
         with src.open() as fh:
-            raw = fh.read()
+            raw = fh.read(JSON_LIMIT + 1)           # (a server may send more than it announced)
+        if len(raw) > JSON_LIMIT:
+            return
         try:
             data = json.loads(raw.decode(codec, "replace"))
         except ValueError as exc:

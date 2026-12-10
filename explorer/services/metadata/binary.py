@@ -73,6 +73,10 @@ def read_elf(head: bytes) -> Info:
 def read_pe(head: bytes, read_more) -> Optional[Info]:
     pe = struct.unpack("<I", head[0x3C:0x40])[0]
     if pe + 24 > len(head):
+        if pe > 1024 * 1024:            # real programs put it in the first KB: don't read gigabytes for it
+            info = Info(kind="DOS program")
+            info.section("Program").add("Format", "MS-DOS (MZ)")
+            return info
         head = read_more(pe + 4096)
     if head[pe:pe + 4] != b"PE\0\0":
         info = Info(kind="DOS program")

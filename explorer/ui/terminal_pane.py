@@ -172,7 +172,10 @@ class TerminalPane(QWidget):
             self._pending_cd = path
 
     def _cd(self, path: str) -> None:
+        """Follow ``path`` - unless the shell can't be told safely (a name with control
+        characters, a program running in it: see services/terminal.py). Then it stays put,
+        and the next folder opened tries again."""
+        if self.backend is not None and not self.backend.change_directory(path):
+            return
         self.cwd = path
         self._set_title()
-        if self.backend is not None:
-            self.backend.change_directory(path)

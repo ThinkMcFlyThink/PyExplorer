@@ -17,6 +17,15 @@ from typing import BinaryIO, Iterator, List, Optional, Tuple
 from ..core.fileinfo import FileEntry
 
 
+def plain_name(name: str, backslash: bool = False) -> bool:
+    """Is ``name``, from a server's listing, ONE plain name? A server can send anything:
+    "../../.bashrc", "a/b", "" or "." - joined to a folder (copying it to this computer,
+    say), such a name would lead out of that folder. Listings leave those out.
+    ``backslash``: also refuse "\\" (SMB, where it separates folders)."""
+    return bool(name) and name not in (".", "..") and "/" not in name and "\0" not in name \
+        and not (backslash and "\\" in name)
+
+
 class FileSystem:
     scheme = ""            # "" for local, "sftp", "ftp"...
     is_local = False       # True when paths are real OS paths (open with apps, terminal cd...)

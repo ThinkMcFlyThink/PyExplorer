@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from ..core.platform_info import IS_MAC, IS_WINDOWS
+from ..core.platform_info import IS_MAC, IS_WINDOWS, NO_WINDOW
 
 # Registry key names -> friendly names
 _FRIENDLY = {"onedrive": "OneDrive", "dropbox": "Dropbox", "googledrive": "Google Drive",
@@ -372,8 +372,7 @@ class CloudProviders:
 # Always keep on this device / Free up space (Windows)
 # ---------------------------------------------------------------------------
 def _attrib(args: List[str]) -> None:
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    result = subprocess.run(["attrib"] + args, capture_output=True, text=True, creationflags=flags, timeout=600)
+    result = subprocess.run(["attrib"] + args, capture_output=True, text=True, creationflags=NO_WINDOW, timeout=600)
     if result.returncode != 0:
         raise OSError((result.stderr or result.stdout or "attrib failed").strip())
 

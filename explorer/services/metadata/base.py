@@ -137,6 +137,10 @@ class Source:
         with self.open() as fh:
             return fh.read(size)
 
+    # Remote streams that can't seek are read into memory: never more than this, whatever
+    # size the server announced (a server can announce one size and send another).
+    MAX_IN_MEMORY = 64 * 1024 * 1024
+
     def seekable(self) -> BinaryIO:
         """A file object that supports seek (zipfile needs one). Remote
         streams that can't seek are read into memory - only for small files."""
@@ -146,8 +150,12 @@ class Source:
                 return fh
         except (AttributeError, OSError):
             pass
-        data = fh.read()
-        fh.close()
+        try:
+            data = fh.read(self.MAX_IN_MEMORY + 1)
+        finally:
+            fh.close()
+        if len(data) > self.MAX_IN_MEMORY:
+            raise ValueError("The file is too big to read over the network")
         return io.BytesIO(data)
 
     def option(self, key: str, default: Any = None) -> Any:

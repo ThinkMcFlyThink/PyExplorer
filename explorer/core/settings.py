@@ -17,6 +17,7 @@ app can react without this class knowing about them.
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, Dict, Optional
 
 from . import gestures
@@ -244,11 +245,48 @@ class Settings:
         data.pop("window", None)                    # screen-specific: not worth carrying over
         JsonStore(path).save(data)
 
-    def import_from(self, path: str) -> None:
-        data = JsonStore(path).load(default=None)
+    @staticmethod
+    def read_file(path: str) -> dict:
+        """The settings in an exported file (ValueError if it holds none). Read as it is:
+        a file someone picked to import is never renamed or changed, even if it is broken."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"That file can't be read as settings ({exc})") from exc
         if not isinstance(data, dict):
             raise ValueError("That file doesn't contain PyExplorer settings.")
+        return data
+
+    def new_commands(self, data: dict) -> Dict[str, str]:
+        """The COMMAND_KEYS that ``data`` (an imported file) would set to something new."""
+        out = {}
+        for key in COMMAND_KEYS:
+            node: Any = data
+            for part in key.split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+            if isinstance(node, str) and node.strip() and node != self.get(key):
+                out[key] = node
+        return out
+
+    def import_from(self, path: str, take_commands: bool = True) -> None:
+        self.import_data(self.read_file(path), take_commands)
+
+    def import_data(self, data: dict, take_commands: bool = True) -> None:
+        """Settings from an exported file replace these (the window layout stays). Without
+        ``take_commands``, this computer's own COMMAND_KEYS stay too."""
+        data = copy.deepcopy(data)
+        if not take_commands:
+            for key in COMMAND_KEYS:
+                section, name = key.split(".", 1)
+                if isinstance(data.get(section), dict):
+                    data[section][name] = self.get(key)
         self.replace(data, keep=("window",))
+
+
+# Settings that are COMMANDS PyExplorer runs. A settings file from someone else could plant one
+# (a "shell" that does something else first), so importing asks before taking them.
+COMMAND_KEYS = ("terminal.shell", "terminal.external")
 
 
 def _changed_keys(old: dict, new: dict, prefix: str = "") -> set:

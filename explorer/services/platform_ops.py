@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote
 
-from ..core.platform_info import IS_MAC, IS_WINDOWS
+from ..core.paths import make_private, private_dir, prune
+from ..core.platform_info import IS_MAC, IS_WINDOWS, NO_WINDOW
 
 try:
     from send2trash import send2trash as _send2trash
@@ -83,7 +84,7 @@ def _open_via_explorer(path: str) -> None:
     process, and Windows 11 then puts that app's sound (a video playing) on PyExplorer's
     taskbar button. (The path is quoted by hand: Explorer reads commas in it as switches.)"""
     try:
-        subprocess.Popen(f'explorer.exe "{path}"', creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        subprocess.Popen(f'explorer.exe "{path}"', creationflags=NO_WINDOW,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         os.startfile(path)                 # noqa: S606 - no explorer.exe (unusual shells): open it ourselves
@@ -153,8 +154,10 @@ def _linux_terminals(directory: str) -> List[List[str]]:
 
 # Windows programs that "open_external_terminal(program=...)" can start, as Explorer does when
 # you type their name in its address bar: (command, opens its own console window).
+# Windows Terminal (wt) is given the folder as its working folder, with "-d .": in its own
+# arguments a ";" starts another command, and Windows folder names may hold one.
 _WINDOWS_SHELLS = {"cmd": (["cmd.exe", "/K"], True), "powershell": (["powershell.exe", "-NoExit"], True),
-                   "pwsh": (["pwsh.exe", "-NoExit"], True), "wt": (["wt", "-d", "{dir}"], False)}
+                   "pwsh": (["pwsh.exe", "-NoExit"], True), "wt": (["wt", "-d", "."], False)}
 
 
 def open_external_terminal(directory: str, preferred: str = "", program: str = "") -> None:
@@ -164,7 +167,6 @@ def open_external_terminal(directory: str, preferred: str = "", program: str = "
         argv, console = _WINDOWS_SHELLS[program]
         if not shutil.which(argv[0]):
             raise OSError(f"Program not found: {argv[0]}")
-        argv = [a.replace("{dir}", directory) for a in argv]
         if console:
             subprocess.Popen(argv, cwd=directory, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10))
         else:
@@ -175,7 +177,7 @@ def open_external_terminal(directory: str, preferred: str = "", program: str = "
         return
     if IS_WINDOWS:
         if shutil.which("wt"):
-            _spawn(["wt", "-d", directory])
+            _spawn(_WINDOWS_SHELLS["wt"][0], cwd=directory)
         else:
             subprocess.Popen(["cmd.exe", "/K"], cwd=directory,
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10))
@@ -242,8 +244,11 @@ def move_to_trash(path: str) -> None:
     if IS_WINDOWS:
         _trash_windows(path)
     elif IS_MAC:
-        script = f'tell application "Finder" to delete POSIX file "{os.path.abspath(path)}"'
-        subprocess.run(["osascript", "-e", script], check=True, capture_output=True, timeout=30)
+        # The path is handed to the script as an ARGUMENT, never written into its text: a name
+        # holding a quote (allowed on a Mac) would otherwise end the string and add commands.
+        subprocess.run(["osascript", "-e", "on run argv", "-e",
+                        'tell application "Finder" to delete (POSIX file (item 1 of argv))', "-e", "end run",
+                        os.path.abspath(path)], check=True, capture_output=True, timeout=30)
     else:
         if shutil.which("gio"):
             result = subprocess.run(["gio", "trash", path], capture_output=True, timeout=60)
@@ -252,9 +257,17 @@ def move_to_trash(path: str) -> None:
         _trash_freedesktop(path)
 
 
+_pruned_downloads = False
+
+
 def temp_download_dir() -> str:
-    """Where remote files are downloaded to before opening them."""
-    import tempfile
-    path = os.path.join(tempfile.gettempdir(), "pyexplorer-remote", str(int(time.time()) // 86400))
-    os.makedirs(path, exist_ok=True)
-    return path
+    """Where remote files (and files dragged out of archives) are copied before an app opens
+    them: one folder a day in the user's private temporary folder (core/paths.py). Apps may
+    read a file a while after it was opened, so a day's folder stays for two days."""
+    global _pruned_downloads
+    base = private_dir("downloads")
+    today = str(int(time.time()) // 86400)
+    if not _pruned_downloads:
+        _pruned_downloads = True
+        prune(base, older_than=2 * 86400, keep=(today,))
+    return make_private(os.path.join(base, today))

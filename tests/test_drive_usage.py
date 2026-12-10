@@ -69,7 +69,9 @@ du.disk_usage = real_disk
 # rclone_about: runs rclone, parses it, survives failures
 fake = os.path.join(home, "rclone")
 with open(fake, "w") as fh:
-    fh.write("#!/bin/sh\n[ \"$1\" = about ] && [ \"$2\" = \"OneDrive:\" ] && echo '%s' && exit 0\necho nope >&2; exit 1\n" % about_json)
+    # (the remote comes after "--": a remote's name can never be read as an option)
+    fh.write("#!/bin/sh\n[ \"$1\" = about ] && [ \"$4\" = -- ] && [ \"$5\" = \"OneDrive:\" ] && echo '%s' && exit 0\n"
+             "echo nope >&2; exit 1\n" % about_json)
 os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
 assert rclone_about("OneDrive:Some/Folder", rclone=fake).total == 230854492160, "remote:path -> remote:"
 assert rclone_about("Other:", rclone=fake) is None

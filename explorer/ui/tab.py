@@ -449,9 +449,12 @@ class BrowserTab(ViewHost, QWidget):
     def _schedule_flush(self) -> None:
         if not self._flush_pending:
             self._flush_pending = True
-            # Back off when merging is slow, so the window stays responsive
-            # (only really happens in Tree view with 100,000+ items).
-            delay = max(40, min(3000, int(self._flush_cost * 3000)))
+            # Back off when merging is slow, so the window stays responsive (only really
+            # happens in Tree view with 100,000+ items) - and as the folder grows: each update
+            # sorts and filters everything so far, and a 50,000-item folder showing every 40 ms
+            # did that about 90 times. 10 ms more per 1,000 items: ~15 updates for it, while a
+            # normal folder still shows up at once.
+            delay = min(3000, max(40, int(self._flush_cost * 3000), self.listing.total // 100))
             QTimer.singleShot(delay, self._flush)
 
     def _flush(self) -> None:

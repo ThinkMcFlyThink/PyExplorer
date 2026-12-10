@@ -28,6 +28,13 @@ from ..core.platform_info import IS_LINUX, IS_WINDOWS, gvfs_root, read_mount_spe
 CIFS_TYPES = {"cifs", "smb3", "smbfs"}
 
 
+def _parts(path: str) -> Optional[List[str]]:
+    """The folders of a URI's path, or None if one is ".." (joined to a mount folder, that
+    would lead out of it - to any file on this computer)."""
+    parts = [p for p in path.split("/") if p and p != "."]
+    return None if ".." in parts else parts
+
+
 def _gvfs_params(name: str):
     kind, _, params = name.partition(":")
     return kind, {k.lower(): v for k, v in (p.split("=", 1) for p in params.split(",") if "=" in p)}
@@ -43,7 +50,9 @@ def gvfs_path_for(uri: str, root: Optional[str] = None) -> Optional[str]:
     except OSError:
         return None
     protocol, user, host, port, path = split_uri(uri)
-    parts = [p for p in path.split("/") if p]
+    parts = _parts(path)
+    if parts is None:
+        return None
     for name in names:
         kind, info = _gvfs_params(name)
         server = (info.get("server") or info.get("host") or "").lower()
@@ -61,7 +70,7 @@ def gvfs_path_for(uri: str, root: Optional[str] = None) -> Optional[str]:
 def cifs_mount_path_for(uri: str, mounts: Optional[List] = None) -> Optional[str]:
     """Where a kernel-mounted share (e.g. from /etc/fstab) shows this smb:// file."""
     protocol, user, host, port, path = split_uri(uri)
-    parts = [p for p in path.split("/") if p]
+    parts = _parts(path)
     if protocol != "smb" or not parts:
         return None
     wanted = f"//{host}/{parts[0]}".lower()
@@ -74,7 +83,7 @@ def cifs_mount_path_for(uri: str, mounts: Optional[List] = None) -> Optional[str
 def unc_path_for(uri: str) -> Optional[str]:
     """smb://truenas/media/a.mkv -> \\\\truenas\\media\\a.mkv (Windows only makes sense)."""
     protocol, user, host, port, path = split_uri(uri)
-    parts = [p for p in path.split("/") if p]
+    parts = _parts(path)
     if protocol != "smb" or not parts or port not in (0, 445):
         return None
     return "\\\\" + host + "\\" + "\\".join(parts)

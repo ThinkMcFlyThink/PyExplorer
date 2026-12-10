@@ -25,6 +25,8 @@ from PySide6.QtWidgets import QAbstractScrollArea
 from ..core import terminal_colors
 
 DECCKM = 1 << 5          # "application cursor keys" mode (pyte stores private modes shifted by 5)
+BRACKETED_PASTE = 2004 << 5   # the shell asked for pastes to be marked (bash 5.1+, zsh, fish do)
+MAX_COLOURS = 4096       # colours remembered for painting (24-bit colour output has millions)
 
 KEYS = {
     Qt.Key.Key_Return: "\r", Qt.Key.Key_Enter: "\r", Qt.Key.Key_Backspace: "\x7f", Qt.Key.Key_Tab: "\t",
@@ -38,6 +40,42 @@ F_KEYS = {getattr(Qt.Key, f"Key_F{i}") for i in range(1, 25)}
 Cell = Tuple[int, int]          # (absolute line, column)
 
 
+class _Row:
+    """A line of the scroll-back, kept compact: its cells up to the last one in use, the
+    same cell (letter + colours) shared by every line holding it. Read like pyte's lines:
+    ``row[x]`` is the cell in column x (a blank one past the end)."""
+    __slots__ = ("cells", "blank")
+
+    def __init__(self, cells: tuple, blank) -> None:
+        self.cells = cells
+        self.blank = blank
+
+    def __getitem__(self, x: int):
+        return self.cells[x] if 0 <= x < len(self.cells) else self.blank
+
+
+class _Screen(pyte.HistoryScreen):
+    """pyte's screen with a compact scroll-back. pyte keeps each line that scrolls off as a
+    dict with an object for every cell: 5,000 lines of output took 54 MB. As _Rows they
+    take a few MB. (Lines are only read back by index here; pyte's own paging, which
+    would move them back on screen, is not used.)"""
+    _shared: dict = {}
+
+    def compact(self, line) -> _Row:
+        blank = self.default_char
+        width = max((x + 1 for x, ch in line.items() if x < self.columns and ch != blank), default=0)
+        shared = self._shared
+        if len(shared) > 65536:                    # (24-bit colour output: endless variety)
+            shared.clear()
+        return _Row(tuple(shared.setdefault(ch, ch) for ch in map(line.__getitem__, range(width))), blank)
+
+    def index(self) -> None:
+        top, bottom = self.margins or pyte.screens.Margins(0, self.lines - 1)
+        if self.cursor.y == bottom:                # the top line scrolls off into the history
+            self.history.top.append(self.compact(self.buffer[top]))
+        pyte.Screen.index(self)                    # (HistoryScreen.index would add it again)
+
+
 class TerminalWidget(QAbstractScrollArea):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
@@ -48,7 +86,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._line = ""
         self.cols, self.rows = 100, 24
         history = int(ctx.settings.get("terminal.scrollback", 5000))
-        self.screen = pyte.HistoryScreen(self.cols, self.rows, history=history, ratio=0.5)
+        self.screen = _Screen(self.cols, self.rows, history=history, ratio=0.5)
         # Programs ask the terminal where the cursor is ("ESC [6n") or what it is ("ESC [c");
         # pyte works out the answer, and it must reach the shell. Windows' console host
         # (ConPTY) asks, and waits for the answer before it places the cursor.
@@ -111,6 +149,8 @@ class TerminalWidget(QAbstractScrollArea):
             return default
         color = self._color_cache.get(name)
         if color is None:
+            if len(self._color_cache) >= MAX_COLOURS:
+                self._color_cache.clear()
             if name in self.ansi:
                 color = QColor(self.ansi[name])
             elif len(name) == 6:
@@ -283,7 +323,7 @@ class TerminalWidget(QAbstractScrollArea):
             excess = max(0, s.cursor.y + 1 - rows)
             if excess:
                 for y in range(excess):
-                    s.history.top.append(buf[y])
+                    s.history.top.append(s.compact(buf[y]))
                 kept = {y - excess: buf[y] for y in range(excess, s.lines) if y in buf}
                 buf.clear()
                 buf.update(kept)
@@ -478,5 +518,11 @@ class TerminalWidget(QAbstractScrollArea):
             first = text.splitlines()[0] if text.splitlines() else ""
             self._line += first
             self.feed(first)
-        else:
-            self.on_input(text.replace("\r\n", "\r").replace("\n", "\r"))
+            return
+        text = text.replace("\r\n", "\r").replace("\n", "\r")
+        if BRACKETED_PASTE in self.screen.mode:
+            # Marked as a paste, the shell inserts it as text - a line break in it doesn't run
+            # anything (copied from a web page, it may hide one). No escape character may pass:
+            # "ESC[201~" inside would end the paste early and the rest would run as typed.
+            text = "\x1b[200~" + text.replace("\x1b", "") + "\x1b[201~"
+        self.on_input(text)

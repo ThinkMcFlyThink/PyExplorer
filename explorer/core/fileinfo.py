@@ -35,6 +35,20 @@ _FRIENDLY_NAMES = {
 }
 
 
+# Extensions are shared strings: 100,000 photos hold ONE "jpg", not 100,000 copies of it.
+# (A dict of our own, bounded: sys.intern would keep every odd extension forever.)
+_EXTS: dict = {}
+
+
+def _shared_ext(ext: str) -> str:
+    shared = _EXTS.get(ext)
+    if shared is None:
+        if len(_EXTS) >= 20000:
+            _EXTS.clear()
+        shared = _EXTS[ext] = ext
+    return shared
+
+
 class FileEntry:
     __slots__ = ("name", "path", "parent", "is_dir", "size", "mtime",
                  "is_link", "hidden", "ext", "sk", "nk", "extra", "cloud")
@@ -52,7 +66,7 @@ class FileEntry:
         self.hidden = hidden
         # Lower-case extension without the dot. Folders and ".bashrc"-style names have none.
         dot = name.rfind(".")
-        self.ext = name[dot + 1:].lower() if (not is_dir and dot > 0) else ""
+        self.ext = _shared_ext(name[dot + 1:].lower()) if (not is_dir and dot > 0) else ""
         self.sk = None              # cached sort key (filled by FolderModel)
         self.nk = None              # cached "natural" name key (see core/sorting.py)
         self.extra = extra          # free-form dict for special entries (drives, placeholders...)

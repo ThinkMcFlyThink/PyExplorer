@@ -15,7 +15,7 @@ from typing import BinaryIO, Iterator, Optional
 
 from ..core.fileinfo import FileEntry
 from ..core.paths import config_file
-from .base import RemoteFileSystem
+from .base import RemoteFileSystem, plain_name
 
 
 def _paramiko():
@@ -141,15 +141,18 @@ class SFTPFileSystem(RemoteFileSystem):
         remote = self.to_remote(path)
         with self._lock:
             sftp = self._connect()
-            entries = [self._entry(remote, a) for a in sftp.listdir_attr(remote)]
+            entries = [self._entry(remote, a) for a in sftp.listdir_attr(remote) if plain_name(a.filename)]
         yield from entries
 
     def stat(self, path: str) -> FileEntry:
         remote = self.to_remote(path)
         with self._lock:
-            attr = self._connect().stat(remote)
-        attr.filename = posixpath.basename(remote) or "/"
-        entry = self._entry(posixpath.dirname(remote), attr)
+            # lstat: a LINK must stay a link (as in listings) - stat would describe what it points
+            # at, and deleting "the folder" would then empty the folder the link leads to.
+            # (_entry asks what it points at, for is_dir.)
+            attr = self._connect().lstat(remote)
+            attr.filename = posixpath.basename(remote) or "/"
+            entry = self._entry(posixpath.dirname(remote), attr)
         entry.path = self.to_uri(remote)
         return entry
 

@@ -294,12 +294,17 @@ def from_mediainfo(data: Dict[str, Any]) -> Info:
     return info
 
 
+# FFmpeg follows references inside a file (a playlist saved as ".mkv" names other files and
+# web addresses). Looking at a file must never make it reach the network: files only.
+LOCAL_ONLY = ("-protocol_whitelist", "file")
+
+
 # -- images out of media files (run later, in a worker) ------------------------------------
 def video_frame(path: str, at_seconds: float, token=None) -> Optional[bytes]:
     ffmpeg = tools.which("ffmpeg")
     if not ffmpeg:
         return None
-    args = [ffmpeg, "-nostdin", "-v", "error", "-ss", f"{max(at_seconds, 0):.2f}", "-i", path,
+    args = [ffmpeg, "-nostdin", "-v", "error", "-ss", f"{max(at_seconds, 0):.2f}", *LOCAL_ONLY, "-i", path,
             "-frames:v", "1", "-an", "-sn", "-vf", "scale='min(800,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg",
             "-q:v", "4", "-"]
     data = tools.run(args, timeout=12, token=token)
@@ -312,7 +317,7 @@ def cover_art(path: str, token=None) -> Optional[bytes]:
     ffmpeg = tools.which("ffmpeg")
     if not ffmpeg:
         return None
-    return tools.run([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-an", "-map", "0:v:0", "-frames:v", "1",
+    return tools.run([ffmpeg, "-nostdin", "-v", "error", *LOCAL_ONLY, "-i", path, "-an", "-map", "0:v:0", "-frames:v", "1",
                       "-vf", "scale='min(800,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-"],
                      timeout=10, token=token) or None
 
@@ -331,7 +336,7 @@ class MediaProvider(InfoProvider):
     def extract(self, src: Source) -> Optional[Info]:
         ffprobe = tools.which("ffprobe")
         if ffprobe:
-            out = tools.run([ffprobe, "-v", "error", "-hide_banner", "-print_format", "json", "-show_format",
+            out = tools.run([ffprobe, "-v", "error", "-hide_banner", *LOCAL_ONLY, "-print_format", "json", "-show_format",
                              "-show_streams", "-show_chapters", src.path], timeout=15, token=src.token)
             info = from_ffprobe(json.loads(out.decode("utf-8", "replace") or "{}"), src.entry.ext in AUDIO_EXTS)
         else:

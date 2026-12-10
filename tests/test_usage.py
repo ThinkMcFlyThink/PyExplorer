@@ -287,7 +287,7 @@ check(worst < 4, f"and fairly square (worst side ratio {worst:.1f})")
 
 # ---------------------------------------------------------------------------
 print("in the interface")
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 from explorer.app import build_context  # noqa: E402
 from explorer.ui import dialogs  # noqa: E402
 

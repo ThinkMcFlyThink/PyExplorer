@@ -151,7 +151,10 @@ class LocalFileSystem(FileSystem):
         return os.path.basename(path.rstrip("\\/")) or path
 
     def normalize(self, path: str) -> str:
-        path = os.path.expandvars(os.path.expanduser(path.strip()))
+        if not os.path.lexists(path):
+            # Typed (the address bar, a command line): " ~/x ", "$HOME/x", "%USERPROFILE%\x".
+            # A path that exists is taken as it is: a folder may well be called "$HOME" or "x ".
+            path = os.path.expandvars(os.path.expanduser(path.strip()))
         if IS_WINDOWS and re.fullmatch(r"[A-Za-z]:", path):
             path += "\\"                      # "C:" alone means "current dir on C:"
         return os.path.normpath(os.path.abspath(path))
@@ -189,7 +192,15 @@ class LocalFileSystem(FileSystem):
                 os.remove(path)
             return
         if os.path.isdir(path):
-            def retry(func, p, _exc):   # clear read-only flag (Windows) and retry once
+            def retry(func, p, exc):
+                # Windows: a read-only file can't be deleted - clear the flag, try once more.
+                # Nowhere else: on Linux/macOS a file's own mode never stops its deletion, and
+                # chmod FOLLOWS links - a failed delete of a link would change the permissions
+                # of whatever it points at, anywhere on the disk.
+                if isinstance(exc, tuple):                     # (onerror gives exc_info)
+                    exc = exc[1]
+                if not IS_WINDOWS or not isinstance(exc, PermissionError) or is_link_path(p):
+                    raise exc
                 os.chmod(p, stat_mod.S_IWRITE)
                 func(p)
             if sys.version_info >= (3, 12):

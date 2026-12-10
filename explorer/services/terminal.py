@@ -18,17 +18,64 @@ interface:
 
 Callbacks ``on_output(text)`` and ``on_exit(code)`` are called from a
 background READER THREAD - the pane hands them to the UI thread.
+
+Following the folder you browse (``change_directory``) TYPES a cd command into
+the shell. A folder's name is chosen by whoever made it (an archive, a USB
+stick, a server), so it must never be able to type anything else:
+  * names holding control characters are not followed: the shell's line editor
+    acts on those as keys (Ctrl+U wipes the line typed so far, Enter runs it),
+    so "x\\x15rm -rf ~ #" would run "rm -rf ~";
+  * the name is quoted the way THAT shell reads quotes (bash and zsh, fish,
+    PowerShell - which also takes curly quotes as quotes - and cmd.exe, which
+    expands %VARIABLES% even inside quotes);
+  * nothing is typed while a program runs in the shell (vim, a Python prompt,
+    ssh...): it would land in that program. (Linux/macOS: we can tell.)
 """
 from __future__ import annotations
 
 import codecs
 import os
+import re
 import shlex
 import subprocess
 import threading
 from typing import Callable, Optional
 
-from ..core.platform_info import IS_WINDOWS
+from ..core.platform_info import IS_WINDOWS, NO_WINDOW
+
+# C0 and C1 control characters and DEL (keys to a line editor), and lone surrogates (bytes
+# that aren't UTF-8 in a file name: they can't be typed as text at all).
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+POSIX_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ksh93", "mksh", "pdksh", "oksh", "loksh", "ash", "yash",
+                "busybox", "rbash"}
+POWERSHELL_QUOTES = "'‘’‚‛"          # PowerShell takes all of these as '
+
+
+def cd_command(shell: str, path: str) -> Optional[str]:
+    """The command that makes ``shell`` (its program name: "bash", "fish", "cmd.exe"...)
+    change to ``path``, or None if ``path`` can't be typed into it safely."""
+    if _CONTROL.search(path):
+        return None
+    name = os.path.basename(shell).lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    if name in ("powershell", "pwsh"):
+        quoted = "".join(c * 2 if c in POWERSHELL_QUOTES else c for c in path)
+        return f"Set-Location -LiteralPath '{quoted}'"
+    if name == "cmd":
+        if any(c in path for c in '%!"'):                   # expanded even inside quotes
+            return None
+        return f'cd /d "{path}"'
+    if name == "fish":                                       # fish: \\ and \' are escapes inside '...'
+        return "cd '" + path.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if name in ("csh", "tcsh"):
+        if "!" in path:                                      # history expansion, even inside quotes
+            return None
+        return "cd " + shlex.quote(path)
+    if name in POSIX_SHELLS:
+        return "cd " + shlex.quote(path)
+    # A shell we don't know how to quote for (nu, xonsh, elvish...): only names that need no quoting.
+    return "cd " + path if shlex.quote(path) == path else None
 
 
 class TerminalBackend:
@@ -43,7 +90,12 @@ class TerminalBackend:
 
     def start(self, cwd: str, cols: int, rows: int) -> None: ...
     def write(self, data: str) -> None: ...
-    def change_directory(self, path: str) -> None: ...
+
+    def change_directory(self, path: str) -> bool:
+        """Make the shell go to ``path``. False if it didn't (a name that can't be typed
+        safely, or a program running in the shell)."""
+        return False
+
     def resize(self, cols: int, rows: int) -> None: ...
     def close(self) -> None: ...
 
@@ -83,9 +135,10 @@ class PtyBackend(TerminalBackend):
 
     def _reader(self) -> None:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        master = self._master            # (its own copy: close() sets self._master to None meanwhile)
         while True:
             try:
-                data = os.read(self._master, 65536)
+                data = os.read(master, 65536)
             except OSError:
                 break
             if not data:
@@ -101,10 +154,24 @@ class PtyBackend(TerminalBackend):
             except OSError:
                 pass
 
-    def change_directory(self, path: str) -> None:
+    def at_prompt(self) -> bool:
+        """Is the shell itself in the foreground (not vim, a Python prompt, ssh...)? The
+        terminal's foreground process group is the shell's own then. True if we can't tell."""
+        if self._master is None or self._proc is None:
+            return False
+        try:
+            return os.tcgetpgrp(self._master) == self._proc.pid    # (setsid: the shell leads its group)
+        except OSError:
+            return True
+
+    def change_directory(self, path: str) -> bool:
+        command = cd_command(self.name, path)
+        if command is None or not self.at_prompt():
+            return False
         # Ctrl+E Ctrl+U clears anything half-typed. The leading space keeps the
         # command out of bash/zsh history (with the common default settings).
-        self.write("\x05\x15 cd " + shlex.quote(path) + "\r")
+        self.write("\x05\x15 " + command + "\r")
+        return True
 
     def resize(self, cols: int, rows: int) -> None:
         if self._master is None:
@@ -169,11 +236,12 @@ class WinPtyBackend(TerminalBackend):
             except (EOFError, OSError):
                 pass
 
-    def change_directory(self, path: str) -> None:
-        if self._is_powershell():
-            self.write("\x1b Set-Location -LiteralPath '" + path.replace("'", "''") + "'\r")
-        else:
-            self.write("\x1b cd /d \"" + path + "\"\r")      # Esc clears the line in cmd.exe
+    def change_directory(self, path: str) -> bool:
+        command = cd_command("powershell" if self._is_powershell() else self.name, path)
+        if command is None:
+            return False
+        self.write("\x1b " + command + "\r")                 # Esc clears the line in both
+        return True
 
     def resize(self, cols: int, rows: int) -> None:
         if self._proc is not None:
@@ -254,7 +322,7 @@ class SimpleShellBackend(TerminalBackend):
         kwargs = {"cwd": self.cwd, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
                   "stdin": subprocess.DEVNULL}
         if IS_WINDOWS:
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            kwargs["creationflags"] = NO_WINDOW
         shell_lower = (self.shell or "").lower()
         if "powershell" in shell_lower or "pwsh" in shell_lower:
             args, use_shell = [self.shell, "-NoProfile", "-Command", line], False
@@ -280,11 +348,12 @@ class SimpleShellBackend(TerminalBackend):
             self._proc.terminate()
             self._on_output("^C\r\n")
 
-    def change_directory(self, path: str) -> None:
-        self.cwd = path
+    def change_directory(self, path: str) -> bool:
+        self.cwd = path                                     # (nothing is typed: no quoting needed)
         if self._started and not self.busy:
             self._on_output("\r\x1b[K")
             self._prompt()
+        return True
 
     def close(self) -> None:
         self.interrupt()

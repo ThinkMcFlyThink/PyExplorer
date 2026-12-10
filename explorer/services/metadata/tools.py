@@ -1,21 +1,28 @@
 """
 Small helpers shared by the providers: running external programs safely
-(timeouts, cancelling, no console window) and turning raw numbers into the
-words people expect ("1:42:07", "5.1", "23.976 fps").
+(timeouts, cancelling, no console window), reading untrusted files without
+letting them fill the memory, and turning raw numbers into the words people
+expect ("1:42:07", "5.1", "23.976 fps").
+
+Every file the Info panel looks at may come from anywhere, and is read the
+moment it is selected. So reads are capped: a ZIP entry that unpacks to
+gigabytes ("zip bomb"), a server that sends more than the size it announced,
+a program that prints without end - each stops at a limit instead.
 """
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
-import sys
+import threading
 import time
 from functools import lru_cache
-from typing import List, Optional
+from typing import BinaryIO, List, Optional
 
+from ...core.platform_info import NO_WINDOW
 from ...core.tasks import Cancelled
 
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform.startswith("win") else 0
+MAX_MEMBER = 32 * 1024 * 1024          # the most read of one file inside a ZIP (XML, a cover image...)
 
 
 @lru_cache(maxsize=None)
@@ -24,17 +31,36 @@ def which(program: str) -> Optional[str]:
     return shutil.which(program)
 
 
+def _drain(stream, keep: int, into: List[bytes]) -> None:
+    """Read ``stream`` to its end, keeping its first ``keep`` bytes (a thread: a pipe that
+    nobody empties would stop the program when it fills)."""
+    kept = 0
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        if kept < keep:
+            into.append(chunk[:keep - kept])
+            kept += len(into[-1])
+
+
 def run(args: List[str], timeout: float = 10.0, token=None, max_output: int = 64 * 1024 * 1024) -> bytes:
-    """Run a program and return what it printed. Raises ``Cancelled`` when the
-    user moves on to another file (the program is killed straight away),
-    ``TimeoutError`` if it takes too long, ``OSError`` if it fails."""
+    """Run a program and return what it printed (at most ``max_output`` bytes are kept).
+    Raises ``Cancelled`` when the user moves on to another file (the program is killed
+    straight away), ``TimeoutError`` if it takes too long, ``OSError`` if it fails."""
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            creationflags=_NO_WINDOW)
+                            creationflags=NO_WINDOW)
+    out_chunks: List[bytes] = []
+    err_chunks: List[bytes] = []
+    readers = [threading.Thread(target=_drain, args=(proc.stdout, max_output, out_chunks), daemon=True),
+               threading.Thread(target=_drain, args=(proc.stderr, 64 * 1024, err_chunks), daemon=True)]
+    for reader in readers:
+        reader.start()
     deadline = time.monotonic() + timeout
     try:
         while True:
             try:
-                out, err = proc.communicate(timeout=0.05)
+                proc.wait(timeout=0.05)
                 break
             except subprocess.TimeoutExpired:
                 if token is not None and token.cancelled:
@@ -44,14 +70,50 @@ def run(args: List[str], timeout: float = 10.0, token=None, max_output: int = 64
     except BaseException:
         proc.kill()
         try:
-            proc.communicate(timeout=2)
+            proc.wait(timeout=2)
         except Exception:  # noqa: BLE001
             pass
         raise
+    finally:
+        for reader in readers:
+            reader.join(timeout=2)
+    out = b"".join(out_chunks)
     if proc.returncode != 0 and not out:
-        message = err.decode("utf-8", "replace").strip().splitlines()
+        message = b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()
         raise OSError(message[-1] if message else f"{os.path.basename(args[0])} failed ({proc.returncode})")
-    return out[:max_output]
+    return out
+
+
+# -- reading untrusted files -------------------------------------------------------------
+def read_capped(fh: BinaryIO, limit: int, what: str = "the file") -> bytes:
+    """At most ``limit`` bytes from ``fh``; ValueError if there is more."""
+    data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{what} is too big to read here")
+    return data
+
+
+def read_member(zf, name, limit: int = MAX_MEMBER) -> bytes:
+    """A file inside a ZIP (by name or ZipInfo), refusing one that unpacks to more than
+    ``limit`` bytes (ValueError) - a few KB of ZIP can unpack to gigabytes."""
+    info = zf.getinfo(name) if isinstance(name, str) else name
+    if info.file_size > limit:
+        raise ValueError(f"{info.filename} is too big to read here")
+    with zf.open(info) as fh:
+        return read_capped(fh, limit, info.filename)
+
+
+_ENTITY_DECLS = tuple("<!ENTITY".encode(codec) for codec in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+def parse_xml(data: bytes):
+    """ElementTree root of a small XML file from inside a document (OOXML, EPUB, comics).
+    Refuses entity declarations: these files never need them, and nested entities are
+    how a few KB of "billion laughs" XML expands to gigabytes. Raises ET.ParseError."""
+    import xml.etree.ElementTree as ET
+    if any(decl in data for decl in _ENTITY_DECLS):
+        raise ET.ParseError("entity declarations are not read")
+    return ET.fromstring(data)
 
 
 # -- formatting ---------------------------------------------------------------------

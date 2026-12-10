@@ -50,7 +50,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. **Drag a tab to another panel** (out of its bar - sideways towards the panel next door works too) and drop it on that panel's tabs, where a mark shows its place, or anywhere on its folder. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. **Vertical tabs**: the same tabs turned on their side, down the left or right of each panel, or a list with a row per tab (*Settings → Behaviour → Tabs*). |
 | **Split view (F3)** | Commander-style two panels, or **any layout you like** (as in Terminator): split any panel right (Ctrl+Shift+E) or down (Ctrl+Shift+O), close one (Ctrl+Shift+W), or pick a ready-made layout (two side by side, two stacked, three, 2 × 2, one big + two). New tabs open on the side they were opened from. Shift+F5 / Shift+F6 copy / move to the other panel. F6 goes round the panels. See [Split view and panel layouts](#split-view-and-panel-layouts). |
 | **Info panel (Alt+P)** | Details about the selected item on the right, far beyond size and date: every stream of a video (codec, resolution, HDR, audio languages, subtitles, chapters) with a frame from it, book covers and series, page counts, camera EXIF, PDF pages, what is inside archives, fonts drawn in their own face, and more. Does nothing at all while closed. See [The Info panel](#the-info-panel-altp). |
-| **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate. Ctrl+Shift+C / Ctrl+Shift+V copy/paste. It fits between the sidebar and the Info panel, or spans the whole width (*Settings → Terminal*). Its **colours** are the theme's; any of them can be one of your own (*Settings → Terminal → Colours*). |
+| **Terminal (F4)** | Your real shell (bash/zsh/fish; cmd/PowerShell on Windows with `pywinpty`) in a dock at the bottom, with colours and scroll-back. It `cd`s as you navigate (not while a program runs in it, and never into a name it can't type safely: see [Security](#security)). Ctrl+Shift+C / Ctrl+Shift+V copy/paste. It fits between the sidebar and the Info panel, or spans the whole width (*Settings → Terminal*). Its **colours** are the theme's; any of them can be one of your own (*Settings → Terminal → Colours*). |
 | **Side panes** | The sidebar, terminal and Info panel can be dragged by their title bars to any edge of the window, or out of it (*Settings → Appearance → Lock the side panes* keeps them put). |
 | **Sidebar** | Entirely user-defined categories. Add any folder, drive or network location to any category. Rename, reorder and delete categories. Drag items between them. Drag folders in from a view (or another app). Click a category's header (▾ / ▸ at its end) to fold it away. F9 toggles it. **Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted *right now*. See [Drives, mounts and cloud storage](#drives-mounts-and-cloud-storage). |
 | **Search (Ctrl+F)** | A **Search tab**: one or many folders/drives/shares, or the whole computer. Searches names as you type, Voidtools-Everything style, from an index: milliseconds over millions of files. Also text **inside** files, size, date, type, extensions, hidden files and excluded folders. Results are a normal file list: open, drag, copy, delete, rename. See [Search tab](#the-search-tab-ctrlf). |
@@ -719,12 +719,51 @@ The states come free with each folder listing, so this costs no speed. After *Ke
 *Free up space*, the sync app does the work in the background, and PyExplorer re-checks the
 states a few times over the next 30 seconds.
 
+## Security
+
+A file manager opens whatever arrives: downloads, archives, USB sticks, servers. PyExplorer
+assumes any of them may have been made to cause trouble.
+
+- **Names are only names.** A file name, a name inside an archive or one sent by a server
+  can never lead a copy, an extraction or a download outside its folder (`../../.bashrc`,
+  `/etc/x`, on Windows `a\..\b` or `name:stream`). It is never shown as HTML either: a
+  file called `<img src=…>` is shown as those characters.
+- **Archives:** links inside archives are not extracted, and absurd headers (a "file name"
+  of gigabytes) are refused. Archive passwords reach 7-Zip through its input, not its
+  command line, where other users of the computer could read them.
+- **The terminal** follows your folder by typing `cd` into the shell. It doesn't follow a
+  folder whose name holds control characters (the shell would read them as keys: Ctrl+U,
+  Enter), and it quotes the way your shell reads quotes (bash/zsh, fish, PowerShell,
+  cmd). Nothing is typed while a program runs in it. Pastes are marked as pastes when the
+  shell asks for that, so a line break in copied text doesn't run anything.
+- **The Info panel** reads every file you select, so its readers stop at sensible limits:
+  a small ZIP that unpacks to gigabytes, an endless record in an e-book, a font that
+  decompresses forever. FFmpeg may read only local files, so a media file can't make it
+  contact the internet.
+- **Servers:** SFTP server keys and FTPS certificates that no authority vouches for are
+  shown to you once, then remembered. If one changes later, PyExplorer refuses to connect.
+  Names that would leave their folder are left out of listings. Deleting a link on an SFTP
+  server removes the link, never what is in the folder it leads to.
+- **Imported settings:** if a settings file would change a program PyExplorer runs (the
+  terminal's shell, the external terminal), you're asked first. Say no and everything
+  else is imported.
+- **Your files:** temporary copies (files opened from a server or an archive) go in a
+  private folder in your own cache, never the shared `/tmp`. The settings folder is
+  readable by you only, and the saved search indexes can't run code. A failed delete never
+  changes permissions on anything outside the folder being deleted. A move never deletes
+  an original that wasn't copied.
+
 ## Where settings live
 
 `%APPDATA%\PyExplorer` (Windows) · `~/Library/Application Support/PyExplorer` (macOS) · `~/.config/pyexplorer` (Linux).
 They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `connections.json`, `session.json`.
 `saved_logins.json` lists which servers have a remembered login (no passwords; those are in
 the system keyring, or in `credentials.json` if there is no keyring).
+`known_hosts` and `ftps_certificates.json` hold the SFTP servers and FTPS certificates you
+chose to trust (delete a line to be asked again).
+Search indexes and temporary copies are in your cache folder: `%LOCALAPPDATA%\PyExplorer`,
+`~/Library/Caches/PyExplorer` or `~/.cache/pyexplorer`. Copies of opened files are kept for
+two days, because some apps read them later.
 Set `PYEXPLORER_CONFIG_DIR` to use another folder (e.g. a portable install).
 *Settings → Advanced* opens the folder or `settings.json`, and exports / imports your settings.
 
@@ -804,6 +843,8 @@ explorer/
     compress/              the Compress panel: panel.py, controller.py (window / tab, the archives made), tab.py
     breadcrumb.py  sidebar.py  terminal_widget.py  terminal_pane.py  statusbar.py
     main_window.py  menubar.py  context_menu.py  dialogs.py  icons.py
+    safe_text.py           file names and tags shown as text, never HTML (labels, tooltips, dialogs)
+    icon_cache.py          thumbnails and badged icons kept in memory up to a size in bytes
     toolbar.py             the main toolbar: its layout as data, New/Sort/view-switch/search widgets
     symbols.py             PyExplorer's line icons: one small drawing function per icon
     eject_button.py        the ⏏ button on mounted drives' rows (sidebar, Computer view)
@@ -888,6 +929,7 @@ python tests/test_drive_usage.py   # drive bars: disk / rclone mount / rclone ab
 python tests/test_transfers.py     # transfer engine: verify, failures, full drive, space check, moves, pause, log
 python tests/test_history.py       # History: recording, undo of every kind, never overwriting, size budget
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
+python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
 python tests/test_gui.py           # the real interface, no screen needed (~70 checks)
 python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshots/
 ```

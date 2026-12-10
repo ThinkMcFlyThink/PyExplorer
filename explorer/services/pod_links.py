@@ -16,7 +16,6 @@ network shares need symbolic links.
 from __future__ import annotations
 
 import os
-import subprocess
 from dataclasses import dataclass, field
 from typing import List
 
@@ -42,12 +41,14 @@ def _free(folder: str, name: str) -> str:
 
 
 def _junction(target: str, link: str) -> None:
+    """A directory junction, through Windows' own call. (Never "cmd /c mklink": cmd reads
+    & | ^ < > in a folder's name as commands, and Windows names may hold them.)"""
     try:
         import _winapi
-        _winapi.CreateJunction(target, link)
+        create = _winapi.CreateJunction
     except (ImportError, AttributeError):
-        subprocess.run(["cmd", "/c", "mklink", "/J", link, target], check=True, capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        raise OSError("This Python can't make directory junctions") from None
+    create(target, link)
 
 
 def make_link(target: str, link: str) -> None:
@@ -61,7 +62,7 @@ def make_link(target: str, link: str) -> None:
         try:
             _junction(target, link)                          # no special rights needed
             return
-        except (OSError, subprocess.CalledProcessError):
+        except OSError:
             os.symlink(target, link, target_is_directory=True)   # (network folders: needs Developer Mode)
             return
     try:
@@ -91,7 +92,7 @@ def add_to_pod(pod: str, sources: List[str]) -> PodResult:
         try:
             make_link(os.path.realpath(src), link)
             result.made.append(link)
-        except (OSError, subprocess.CalledProcessError) as exc:
+        except OSError as exc:
             result.errors.append(f"{os.path.basename(src)}: {getattr(exc, 'strerror', None) or exc}")
     return result
 

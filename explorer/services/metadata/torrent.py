@@ -160,4 +160,4 @@ class TorrentProvider(InfoProvider):
         if src.entry.size > MAX_TORRENT:
             return None
         with src.open() as fh:
-            return read_torrent(fh.read())
+            return read_torrent(tools.read_capped(fh, MAX_TORRENT, "This torrent file"))

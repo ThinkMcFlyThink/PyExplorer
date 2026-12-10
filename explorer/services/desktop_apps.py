@@ -80,10 +80,21 @@ class DesktopApp:
         if not used:                                       # no field code at all: append the file
             argv.extend(targets[:1])
         if self.terminal:
-            term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or shutil.which("xterm")
-            if term:
-                argv = [term, "-e"] + argv
+            argv = terminal_command(argv) or argv
         return argv
+
+
+def terminal_command(argv: List[str]) -> Optional[List[str]]:
+    """``argv`` run in a terminal window (a Terminal=true app such as vim or htop). The
+    program and its arguments - the file's path among them - are passed as separate words,
+    never through a shell. gnome-terminal and kgx take them after "--" (their "-e" wants one
+    string); x-terminal-emulator and xterm after "-e"."""
+    for name, switch in (("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("kgx", "--"),
+                         ("konsole", "-e"), ("xfce4-terminal", "-x"), ("xterm", "-e")):
+        term = shutil.which(name)
+        if term:
+            return [term, switch] + argv
+    return None
 
 
 def application_dirs() -> List[str]:

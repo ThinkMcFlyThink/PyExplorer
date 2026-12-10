@@ -29,9 +29,9 @@ import re
 from dataclasses import asdict, dataclass, fields
 from typing import Callable, Dict, List, Optional, Sequence
 
+from .paths import name_problem
+
 IS_WINDOWS = os.name == "nt"
-WINDOWS_BAD = '<>:"/\\|?*'
-WINDOWS_RESERVED = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)}
 
 
 @dataclass
@@ -256,27 +256,6 @@ class PlanRow:
     @property
     def changes(self) -> bool:
         return self.status == "rename"
-
-
-def name_problem(name: str, windows: bool = IS_WINDOWS) -> Optional[str]:
-    """Why ``name`` can't be used as a file name, or None."""
-    if not name:
-        return "The new name would be empty"
-    if name in (".", ".."):
-        return "Not a valid name"
-    if "/" in name or "\0" in name:
-        return "Names can't contain /"
-    if windows:
-        bad = [c for c in WINDOWS_BAD if c in name]
-        if bad:
-            return f"Names can't contain {' '.join(bad)}"
-        if name.endswith((" ", ".")):
-            return "Names can't end with a space or a dot"
-        if name.split(".")[0].lower() in WINDOWS_RESERVED:
-            return f"{name.split('.')[0]} is a reserved name"
-    if len(name.encode("utf-8")) > 255:
-        return "The new name is too long"
-    return None
 
 
 def plan(items: Sequence[RenameItem], rules: RenameRules, exists: Callable[[str, str], bool] = lambda p, n: False,

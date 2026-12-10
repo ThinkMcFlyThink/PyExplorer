@@ -104,7 +104,7 @@ def rclone_about(remote: str, rclone: Optional[str] = None) -> Optional[Usage]:
     if not remote.endswith(":"):
         remote = remote.split(":", 1)[0] + ":"
     try:
-        result = subprocess.run([exe, "about", remote, "--json", "--ask-password=false"],
+        result = subprocess.run([exe, "about", "--json", "--ask-password=false", "--", remote],
                                 capture_output=True, text=True, timeout=RCLONE_TIMEOUT,
                                 stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:

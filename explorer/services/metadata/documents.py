@@ -32,11 +32,12 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _xml_fields(data: bytes) -> Dict[str, str]:
+def _xml_fields(zf: zipfile.ZipFile, name: str) -> Dict[str, str]:
+    """The text and attributes of a small XML file inside the document, by tag name."""
     out: Dict[str, str] = {}
     try:
-        root = ET.fromstring(data)
-    except ET.ParseError:
+        root = tools.parse_xml(tools.read_member(zf, name, 4 * 1024 * 1024))
+    except (KeyError, ValueError, ET.ParseError):
         return out
     for el in root.iter():
         if el is root:
@@ -47,6 +48,19 @@ def _xml_fields(data: bytes) -> Dict[str, str]:
         for k, v in el.attrib.items():                    # ODF statistics are attributes
             out.setdefault(_local(k), v)
     return out
+
+
+def _head(zf: zipfile.ZipFile, name: str, size: int = 4 * 1024 * 1024) -> bytes:
+    """The start of a file inside the document (enough to find sheet names)."""
+    with zf.open(name) as fh:
+        return fh.read(size)
+
+
+def _member_or_none(zf: zipfile.ZipFile, name: str, limit: int = tools.MAX_MEMBER) -> Optional[bytes]:
+    try:
+        return tools.read_member(zf, name, limit)
+    except (KeyError, ValueError):
+        return None                       # too big to be real: no preview / count rather than no details
 
 
 def _date(text: str) -> str:
@@ -70,8 +84,8 @@ def _count(value) -> str:
 def read_ooxml(zf: zipfile.ZipFile, ext: str) -> Info:
     names = set(zf.namelist())
     info = Info(kind=OOXML.get(ext, "Office document"))
-    core = _xml_fields(zf.read("docProps/core.xml")) if "docProps/core.xml" in names else {}
-    app = _xml_fields(zf.read("docProps/app.xml")) if "docProps/app.xml" in names else {}
+    core = _xml_fields(zf, "docProps/core.xml") if "docProps/core.xml" in names else {}
+    app = _xml_fields(zf, "docProps/app.xml") if "docProps/app.xml" in names else {}
     d = info.section("Document")
     d.add("Title", core.get("title"))
     d.add("Subject", core.get("subject"))
@@ -99,7 +113,7 @@ def read_ooxml(zf: zipfile.ZipFile, ext: str) -> Info:
         s.add("Editing time", f"{int(minutes):,} min" if minutes.isdigit() and int(minutes) else "")
     elif ext.startswith("xl"):
         if "xl/workbook.xml" in names:
-            sheets = re.findall(rb'<(?:\w+:)?sheet\b[^>]*\bname="([^"]*)"', zf.read("xl/workbook.xml"))
+            sheets = re.findall(rb'<(?:\w+:)?sheet\b[^>]*\bname="([^"]*)"', _head(zf, "xl/workbook.xml"))
             s.add("Sheets", f"{len(sheets)}: " + tools.clip(", ".join(x.decode("utf-8", "replace") for x in sheets), 300)
                   if sheets else "")
     elif ext.startswith(("ppt", "pps", "pot")):
@@ -112,14 +126,14 @@ def read_ooxml(zf: zipfile.ZipFile, ext: str) -> Info:
     thumb = next((n for n in ("docProps/thumbnail.jpeg", "docProps/thumbnail.jpg", "docProps/thumbnail.png",
                               "docProps/thumbnail.wmf") if n in names and not n.endswith("wmf")), None)
     if thumb:
-        info.preview = zf.read(thumb)
+        info.preview = _member_or_none(zf, thumb)
     return info
 
 
 def read_odf(zf: zipfile.ZipFile, ext: str) -> Info:
     names = set(zf.namelist())
     info = Info(kind=ODF.get(ext, "OpenDocument file"))
-    meta = _xml_fields(zf.read("meta.xml")) if "meta.xml" in names else {}
+    meta = _xml_fields(zf, "meta.xml") if "meta.xml" in names else {}
     d = info.section("Document")
     d.add("Title", meta.get("title"))
     d.add("Subject", meta.get("subject"))
@@ -139,15 +153,15 @@ def read_odf(zf: zipfile.ZipFile, ext: str) -> Info:
     s.add("Images", _count(meta.get("image-count")))
     s.add("Cells", _count(meta.get("cell-count")))
     if ext in ("ods", "ots") and "content.xml" in names:
-        head = zf.open("content.xml").read(4 * 1024 * 1024)
-        sheets = re.findall(rb'<table:table\b[^>]*\btable:name="([^"]*)"', head)
+        sheets = re.findall(rb'<table:table\b[^>]*\btable:name="([^"]*)"', _head(zf, "content.xml"))
         s.add("Sheets", f"{len(sheets)}: " + tools.clip(", ".join(x.decode("utf-8", "replace") for x in sheets), 300)
               if sheets else "")
     if ext in ("odp", "otp") and "content.xml" in names:
-        slides = len(re.findall(rb"<draw:page\b", zf.read("content.xml")))
-        s.add("Slides", _count(slides))
+        content = _member_or_none(zf, "content.xml", 64 * 1024 * 1024)
+        if content is not None:
+            s.add("Slides", _count(len(re.findall(rb"<draw:page\b", content))))
     if "Thumbnails/thumbnail.png" in names:
-        info.preview = zf.read("Thumbnails/thumbnail.png")
+        info.preview = _member_or_none(zf, "Thumbnails/thumbnail.png")
     return info
 
 

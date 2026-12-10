@@ -27,6 +27,7 @@ from ..core import cloud
 from ..core.fileinfo import FileEntry
 from ..core.platform_info import IS_LINUX
 from . import symbols
+from .icon_cache import IconCache, pixels_cost
 from .theme import shade
 from .themes import contrast
 
@@ -662,6 +663,12 @@ class SymbolBadgeEngine(QIconEngine):
         _blit_cached(self, p, rect, mode, state)
 
 
+def _badged_cost(base: QIcon) -> int:
+    """Memory a badged copy of ``base`` holds: the picture it keeps alive, and its own
+    rendering at the same size."""
+    return 2 * pixels_cost(base)
+
+
 class IconProvider:
     def __init__(self, ctx) -> None:
         self.ctx = ctx
@@ -670,7 +677,9 @@ class IconProvider:
         self._folders: Dict[str, QIcon] = {}
         self._files: Dict[str, QIcon] = {}
         self._special: Dict[str, QIcon] = {}
-        self._badged: Dict[tuple, QIcon] = {}
+        # Badged icons: a few per file TYPE, but one per FILE for thumbnails (each keeps its own
+        # copy of the picture at the size shown) - so bounded by bytes, not by count.
+        self._badged = IconCache(48 * 1024 * 1024)
         self._apps: Dict[str, QIcon] = {}
 
     def clear(self) -> None:
@@ -691,7 +700,7 @@ class IconProvider:
         key = ("network", base.cacheKey(), fill, ring, mark)
         icon = self._badged.get(key)
         if icon is None:
-            icon = self._badged[key] = QIcon(NetworkBadgeEngine(base, fill, ring, mark))
+            icon = self._badged.put(key, QIcon(NetworkBadgeEngine(base, fill, ring, mark)), _badged_cost(base))
         return icon
 
     def with_pin_badge(self, base: QIcon) -> QIcon:
@@ -701,9 +710,7 @@ class IconProvider:
         key = ("pin", base.cacheKey(), fill, ring)
         icon = self._badged.get(key)
         if icon is None:
-            if len(self._badged) > 4000:
-                self._badged.clear()
-            icon = self._badged[key] = QIcon(PinBadgeEngine(base, fill, ring))
+            icon = self._badged.put(key, QIcon(PinBadgeEngine(base, fill, ring)), _badged_cost(base))
         return icon
 
     def with_link_badge(self, base: QIcon) -> QIcon:
@@ -713,9 +720,7 @@ class IconProvider:
         key = ("link", base.cacheKey(), ink, tile)
         icon = self._badged.get(key)
         if icon is None:
-            if len(self._badged) > 4000:
-                self._badged.clear()
-            icon = self._badged[key] = QIcon(SymbolBadgeEngine(base, "link-arrow", ink, tile))
+            icon = self._badged.put(key, QIcon(SymbolBadgeEngine(base, "link-arrow", ink, tile)), _badged_cost(base))
         return icon
 
     def app_icon(self) -> QIcon:
@@ -753,8 +758,8 @@ class IconProvider:
         key = ("pod", color, pal.get("accent", ""), pal.get("bg", ""))
         icon = self._badged.get(key)
         if icon is None:
-            icon = self._badged[key] = QIcon(PodBadgeEngine(self.folder(color), pal.get("accent", "#3d8fe0"),
-                                                            pal.get("bg", "#ffffff")))
+            icon = self._badged.put(key, QIcon(PodBadgeEngine(self.folder(color), pal.get("accent", "#3d8fe0"),
+                                                              pal.get("bg", "#ffffff"))))
         return icon
 
     # -- special locations -----------------------------------------------------
@@ -816,9 +821,7 @@ class IconProvider:
             pal = self.ctx.theme.palette
             icon = QIcon(BadgedIconEngine(base, self.cloud_app(root), state, pal.get("bg", "#ffffff"),
                                           pal.get("accent", "#3d8fe0")))
-            if len(self._badged) > 4000:
-                self._badged.clear()
-            self._badged[key] = icon
+            self._badged.put(key, icon, _badged_cost(base))
         return icon
 
     def icon_key(self, entry: FileEntry):

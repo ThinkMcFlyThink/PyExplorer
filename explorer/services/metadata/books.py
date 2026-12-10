@@ -57,7 +57,15 @@ def reading_time(words: int) -> str:
 def count_words(data: bytes) -> int:
     data = _STYLE.sub(b" ", _HEAD.sub(b" ", data))
     data = _ENTITY.sub(b" ", _TAG.sub(b" ", data))
-    return len(_WORD.findall(data.decode("utf-8", "replace")))
+    return sum(1 for _ in _WORD.finditer(data.decode("utf-8", "replace")))      # (no list of every word)
+
+
+def _member(zf: zipfile.ZipFile, name: str) -> bytes:
+    """A file inside the book, or b"" if it is missing or unpacks to more than is sensible."""
+    try:
+        return tools.read_member(zf, name)
+    except (KeyError, ValueError):
+        return b""
 
 
 # ======================================================================================
@@ -66,11 +74,11 @@ def count_words(data: bytes) -> int:
 def read_epub(src: Source) -> Info:
     with zipfile.ZipFile(src.seekable()) as zf:
         names = set(zf.namelist())
-        container = ET.fromstring(zf.read("META-INF/container.xml"))
+        container = tools.parse_xml(tools.read_member(zf, "META-INF/container.xml", 1024 * 1024))
         opf_path = next((el.get("full-path") for el in container.iter() if _local(el.tag) == "rootfile"), None)
         if not opf_path or opf_path not in names:
             raise ValueError("Not a valid EPUB (no package file)")
-        root = ET.fromstring(zf.read(opf_path))
+        root = tools.parse_xml(tools.read_member(zf, opf_path, 16 * 1024 * 1024))
         base = posixpath.dirname(opf_path)
 
         def href(h: str) -> str:
@@ -155,7 +163,7 @@ def read_epub(src: Source) -> Info:
         # DRM: encryption.xml that encrypts more than fonts, or Adobe's rights.xml
         drm = "META-INF/rights.xml" in names
         if "META-INF/encryption.xml" in names and not drm:
-            enc = zf.read("META-INF/encryption.xml").decode("utf-8", "replace")
+            enc = _member(zf, "META-INF/encryption.xml").decode("utf-8", "replace")
             algorithms = set(re.findall(r'Algorithm="([^"]+)"', enc))
             font_obfuscation = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
             drm = bool(algorithms - font_obfuscation)
@@ -168,7 +176,7 @@ def read_epub(src: Source) -> Info:
         ncx_item = next((m for m in manifest.values() if m["type"] == "application/x-dtbncx+xml"), None)
         toc = pages = 0
         if nav_item and nav_item["href"] in names:
-            nav = zf.read(nav_item["href"])
+            nav = _member(zf, nav_item["href"])
             toc_part = re.search(rb'epub:type="toc".*?</nav>', nav, re.S)
             if toc_part:
                 toc = len(re.findall(rb"<a\b", toc_part.group(0)))
@@ -176,7 +184,7 @@ def read_epub(src: Source) -> Info:
             if page_part:
                 pages = len(re.findall(rb"<a\b", page_part.group(0)))
         if ncx_item and ncx_item["href"] in names and (not toc or not pages):
-            ncx = zf.read(ncx_item["href"])
+            ncx = _member(zf, ncx_item["href"])
             toc = toc or len(re.findall(rb"<navPoint\b", ncx))
             pages = pages or len(re.findall(rb"<pageTarget\b", ncx))
         c.add("Chapters", f"{toc:,}" if toc else "")
@@ -193,7 +201,7 @@ def read_epub(src: Source) -> Info:
                 if zi.file_size > budget or zi.flag_bits & 0x1:
                     continue
                 budget -= zi.file_size
-                words += count_words(zf.read(zi))
+                words += count_words(tools.read_member(zf, zi, budget + zi.file_size))
         if pages:
             c.add("Pages", f"{pages:,} (print edition page list)")
         elif words:
@@ -217,12 +225,12 @@ def read_epub(src: Source) -> Info:
                           and "cover" in (i + m["href"]).lower()), None)
         cover_path = cover["href"] if cover else ""
         if not cover_path and guide_cover in names:              # an XHTML cover page: its first image
-            page = zf.read(guide_cover).decode("utf-8", "replace")
+            page = _member(zf, guide_cover).decode("utf-8", "replace")
             found = re.search(r'(?:src|xlink:href|href)="([^"]+\.(?:jpe?g|png|gif|webp))"', page, re.I)
             if found:
                 cover_path = posixpath.normpath(posixpath.join(posixpath.dirname(guide_cover), found.group(1)))
         if cover_path in names:
-            info.preview = zf.read(cover_path)
+            info.preview = _member(zf, cover_path) or None
     return info
 
 
@@ -260,8 +268,10 @@ def read_mobi(src: Source) -> Info:
                 if rec0[pos:pos + 4] == b"EXTH":
                     n_records = struct.unpack(">I", rec0[pos + 8:pos + 12])[0]
                     pos += 12
-                    for _ in range(n_records):
+                    for _ in range(min(n_records, 4096)):          # (the count comes from the file)
                         rtype, rlen = struct.unpack(">II", rec0[pos:pos + 8])
+                        if rlen < 8:                               # a record holds its own 8-byte head:
+                            break                                  # less would never move on
                         value = rec0[pos + 8:pos + rlen]
                         if rtype == 201 and len(value) == 4:
                             cover_index = struct.unpack(">I", value)[0]
@@ -305,7 +315,7 @@ COMIC_FIELDS = [("Series", "Series"), ("Number", "Issue"), ("Volume", "Volume"),
 
 def _comic_info(xml_bytes: bytes, info: Info) -> None:
     try:
-        root = ET.fromstring(xml_bytes)
+        root = tools.parse_xml(xml_bytes)
     except ET.ParseError:
         return
     values = {_local(el.tag): (el.text or "").strip() for el in root}
@@ -338,9 +348,9 @@ def read_comic(src: Source) -> Info:
                            key=natural_key)
             xml_name = next((n for n in names if n.lower().endswith("comicinfo.xml")), None)
             if xml_name:
-                comic_xml = zf.read(xml_name)
+                comic_xml = _member(zf, xml_name)
             if pages:
-                cover = zf.read(pages[0])
+                cover = _member(zf, pages[0]) or None
     elif src.local and (seven_zip() or (ext == "cbr" and tools.which("unrar"))):
         if seven_zip():
             listing = read_7z(src.path, src.token)

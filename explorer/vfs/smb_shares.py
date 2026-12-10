@@ -29,6 +29,7 @@ NDR_UUID = uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")      # NDR transfer
 PTYPE_REQUEST, PTYPE_RESPONSE, PTYPE_FAULT, PTYPE_BIND, PTYPE_BIND_ACK = 0, 2, 3, 11, 12
 PFC_FIRST, PFC_LAST = 0x01, 0x02
 MAX_FRAG = 4280
+MAX_FRAGMENTS = 4096                  # 17 MB of share list: far more than any server has
 OP_NETR_SHARE_ENUM = 15
 
 STYPE_DISKTREE = 0
@@ -150,6 +151,8 @@ def list_shares(session, server: str) -> List[Tuple[str, str]]:
             fragments.append(frag)
             if frag[3] & PFC_LAST:
                 break
+            if len(fragments) >= MAX_FRAGMENTS:       # (a server that never says "last")
+                raise OSError("The server's list of shares never ended")
         shares = parse_share_enum_response(_stub_from_responses(fragments))
     finally:
         try:

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from operator import attrgetter
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, QRect, QSize, Qt, QTimer
 from PySide6.QtCore import QRectF

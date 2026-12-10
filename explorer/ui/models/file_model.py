@@ -111,11 +111,13 @@ class FileModel(QAbstractItemModel):
         self.endResetModel()
 
     def _top_flags(self, column0: bool):
-        """Flags of every top-level row, computed once per reset (Qt asks a LOT).
+        """The top-level rows' flags, each worked out when Qt first asks for it and kept until
+        the next reset (Qt asks a LOT, but mostly for the rows on screen: filling in all 50,000
+        rows of a big folder after every batch that streamed in cost seconds while it loaded).
         Every change of tree_enabled resets the model, which clears this cache."""
         flags = self._flag_cache[column0]
         if flags is None:
-            flags = self._flag_cache[column0] = [self._compute_flags(e, column0) for e in self._top]
+            flags = self._flag_cache[column0] = [None] * len(self._top)
         return flags
 
     def clear_children(self) -> None:
@@ -453,9 +455,15 @@ class FileModel(QAbstractItemModel):
         if index.internalId() == 0:
             if not index.isValid():
                 return _ROOT_FLAGS
-            flags = self._flag_cache[index.column() == 0] or self._top_flags(index.column() == 0)
+            column0 = index.column() == 0
+            flags = self._flag_cache[column0] or self._top_flags(column0)
             row = index.row()
-            return flags[row] if row < len(flags) else _ROOT_FLAGS
+            if row >= len(flags):
+                return _ROOT_FLAGS
+            flag = flags[row]
+            if flag is None:
+                flag = flags[row] = self._compute_flags(self._top[row], column0)
+            return flag
         entry = self.entry(index)
         return _FLAGS["root"] if entry is None else self._compute_flags(entry, index.column() == 0)
 

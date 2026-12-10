@@ -66,7 +66,9 @@ class FontFile:
         off, comp, orig = entry
         raw = self.data[off:off + comp]
         if self.woff and comp < orig:
-            raw = zlib.decompress(raw)
+            # zlib, which can unpack ~1000 times bigger: stop at the size the table says it has
+            # (and at 16 MB - the tables read here are a few KB).
+            raw = zlib.decompressobj().decompress(raw, min(orig, 16 * 1024 * 1024))
         return raw
 
     def names(self) -> Dict[int, str]:

@@ -44,7 +44,8 @@ from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPYING, DONE, ERROR,
                                    PAUSED, PENDING, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED, VERIFYING,
                                    FileItem, Transfer, TransferLog)
 from ..core.formatting import human_size
-from ..core.paths import is_inside
+from ..core.paths import is_inside, name_problem, safe_name
+from ..core.platform_info import IS_WINDOWS
 from .fileops import resolve_conflict, unique_name
 
 log = logging.getLogger(__name__)
@@ -211,6 +212,11 @@ class TransferEngine:
                 t.files.append(FileItem(src, "", name, is_dir=True, top=top, state=FAILED,
                                         error="Can't put a folder inside itself"))
                 continue
+            problem = name_problem(name, windows=IS_WINDOWS and dst_fs.is_local)
+            if problem:
+                t.files.append(FileItem(src, "", name, entry.size, entry.is_dir, top=top, state=FAILED,
+                                        error=f"Can't be made here: {problem}"))
+                continue
             parent = src_fs.parent(src)
             if parent:
                 changed.add(parent)
@@ -240,26 +246,47 @@ class TransferEngine:
             self._expand(t, src_fs, dst_fs, entry, target, dst_fs.basename(target), top, policy)
 
     def _expand(self, t: Transfer, src_fs, dst_fs, entry, target: str, rel: str, top: int, policy: dict) -> None:
+        """Every file and folder of ``entry`` as FileItems, each folder before what it holds.
+        A loop, not recursion: folders can nest deeper than Python's recursion goes."""
         both_local = src_fs.is_local and dst_fs.is_local
-        if entry.is_link and both_local:
-            t.files.append(FileItem(entry.path, target, rel, 0, False, action="link", top=top))
-            return
-        if not entry.is_dir or entry.is_link:
-            t.files.append(FileItem(entry.path, target, rel, entry.size, False, top=top))
-            t.total_bytes += entry.size
-            if len(t.files) % 500 == 0:
-                t.current = f"Looking for files… {len(t.files):,} found"
-            return
-        t.files.append(FileItem(entry.path, target, rel, 0, True, action="mkdir", top=top))
-        merging = dst_fs.exists(target)
-        try:
-            children = list(src_fs.list_dir(entry.path))
-        except OSError as exc:
-            t.files[-1].state = FAILED
-            t.files[-1].error = f"Couldn't read this folder: {exc}"
-            return
+        stack = [iter([(entry, target, rel)])]
+        while stack:
+            item = next(stack[-1], None)
+            if item is None:
+                stack.pop()
+                continue
+            entry, target, rel = item
+            if entry.is_link and both_local:
+                t.files.append(FileItem(entry.path, target, rel, 0, False, action="link", top=top))
+                continue
+            if not entry.is_dir or entry.is_link:
+                t.files.append(FileItem(entry.path, target, rel, entry.size, False, top=top))
+                t.total_bytes += entry.size
+                if len(t.files) % 500 == 0:
+                    t.current = f"Looking for files… {len(t.files):,} found"
+                continue
+            t.files.append(FileItem(entry.path, target, rel, 0, True, action="mkdir", top=top))
+            merging = dst_fs.exists(target)
+            try:
+                children = list(src_fs.list_dir(entry.path))
+            except OSError as exc:
+                t.files[-1].state = FAILED
+                t.files[-1].error = f"Couldn't read this folder: {exc}"
+                continue
+            stack.append(self._children(t, dst_fs, children, target, rel, top, policy, merging))
+
+    def _children(self, t: Transfer, dst_fs, children, target: str, rel: str, top: int, policy: dict,
+                  merging: bool):
+        """(child, its target, its rel) for each child that goes ahead; the others are added
+        as SKIPPED (a name conflict, the user's choice) or FAILED (a name that can't be made here)."""
         for child in children:
             self._checkpoint(t)
+            problem = name_problem(child.name, windows=IS_WINDOWS and dst_fs.is_local)
+            if problem:                         # a server's "../../x": never joined to a real folder
+                t.files.append(FileItem(child.path, dst_fs.join(target, safe_name(child.name)),
+                                        f"{rel}/{child.name}", child.size, child.is_dir and not child.is_link,
+                                        top=top, state=FAILED, error=f"Can't be made here: {problem}"))
+                continue
             child_target = dst_fs.join(target, child.name)
             if merging and not child.is_dir:
                 resolved = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict)
@@ -268,7 +295,7 @@ class TransferEngine:
                                             top=top, state=SKIPPED, error="Skipped: the name already exists"))
                     continue
                 child_target = resolved
-            self._expand(t, src_fs, dst_fs, child, child_target, f"{rel}/{dst_fs.basename(child_target)}", top, policy)
+            yield child, child_target, f"{rel}/{dst_fs.basename(child_target)}"
 
     @staticmethod
     def _disk_usage(fs, path: str):
@@ -305,7 +332,7 @@ class TransferEngine:
                     src_fs.rename(f.src, f.dst)
                     f.state = MOVED
                 elif f.action == "link":
-                    os.symlink(os.readlink(f.src), f.dst)
+                    os.symlink(os.readlink(f.src), f.dst, target_is_directory=os.path.isdir(f.src))
                     f.state = COPIED
                 else:
                     self._copy_file(t, f, src_fs, dst_fs, opts)

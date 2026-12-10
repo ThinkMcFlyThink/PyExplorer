@@ -36,7 +36,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from ..core.paths import is_inside
+from ..core.paths import is_inside, make_private
 from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
 from ..core.tasks import CancelToken
 from .file_index import (DIR, HIDDEN, LINK, BuildStatus, Cancelled, FileIndex, build_from_entries, build_local,
@@ -279,16 +279,14 @@ class IndexManager:
 
     def _save(self, idx: FileIndex) -> None:
         try:
-            os.makedirs(self._cache_dir, exist_ok=True)
+            make_private(self._cache_dir)               # file names can be private: 700, files 600
             path = self._file_for(idx.root)
             tmp = path + ".tmp"
-            with open(tmp, "wb") as fh:
+            # (O_BINARY: Windows would otherwise write "\n" bytes of the pickle as "\r\n")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as fh:
                 pickle.dump(idx.to_state(), fh, protocol=pickle.HIGHEST_PROTOCOL)
             os.replace(tmp, path)
-            try:
-                os.chmod(path, 0o600)                   # file names can be private
-            except OSError:
-                pass
         except OSError:
             log.warning("Could not save the search index for %s", idx.root, exc_info=True)
 
@@ -318,8 +316,8 @@ class IndexManager:
         for path in files:
             try:
                 with open(path, "rb") as fh:
-                    idx = FileIndex.from_state(pickle.load(fh))
-            except Exception:  # noqa: BLE001 - old format / damaged file: just rebuild later
+                    idx = FileIndex.from_state(_StateUnpickler(fh).load())
+            except Exception:  # noqa: BLE001 - old format / damaged file / not ours: just rebuild later
                 _remove(path)
                 continue
             if not os.path.isdir(idx.root):
@@ -346,6 +344,16 @@ class IndexManager:
         with self._lock:
             if self._patch_timer is not None:
                 self._patch_timer.cancel()
+
+
+class _StateUnpickler(pickle.Unpickler):
+    """Reads a saved index - and nothing else. A pickle can name any Python function to call
+    while it loads, so a file planted in the index folder could run code in PyExplorer. A saved
+    index holds only plain dicts, lists, strings, bytes and numbers, which need no names at
+    all: any name asked for is refused."""
+
+    def find_class(self, module: str, name: str):
+        raise pickle.UnpicklingError(f"a saved index doesn't name {module}.{name}")
 
 
 def _remove(path: str) -> None:

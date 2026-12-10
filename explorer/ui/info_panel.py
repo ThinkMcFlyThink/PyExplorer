@@ -559,7 +559,7 @@ class InfoPanel(QWidget):
                 rows = "".join(
                     f'<tr><td width="{key_width}" style="color:{p["fg_dim"]}; padding:1px 8px 1px 0;" valign="top">'
                     f'{html.escape(k)}</td><td style="padding:1px 0;">'
-                    f'{_breakable(html.escape(v)).replace(chr(10), "<br>")}</td></tr>' for k, v in s.rows)
+                    f'{html.escape(_breakable(v)).replace(chr(10), "<br>")}</td></tr>' for k, v in s.rows)
                 label = QLabel(f'<table cellspacing="0" cellpadding="0" width="100%">{rows}</table>', self.sections)
                 label.setTextFormat(Qt.TextFormat.RichText)
                 label.setWordWrap(True)

@@ -99,6 +99,7 @@ class StreamServer:
 class _Handler(BaseHTTPRequestHandler):
     server_owner: StreamServer = None
     protocol_version = "HTTP/1.1"
+    timeout = 900            # a connection left idle this long closes (players reconnect to seek)
 
     def log_message(self, fmt, *args) -> None:      # keep the console quiet
         pass

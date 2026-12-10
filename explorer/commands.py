@@ -1243,12 +1243,20 @@ class Commands:
         if not path:
             return
         try:
-            self.ctx.settings.import_from(path)
-        except (OSError, ValueError) as exc:
+            data = self.ctx.settings.read_file(path)
+        except ValueError as exc:
             dialogs.show_errors(self._window(), "Could not import the settings", [str(exc)])
             return
+        commands = self.ctx.settings.new_commands(data)
+        take = not commands or dialogs.confirm(
+            self._window(), "Import settings",
+            "This file also sets programs PyExplorer runs:\n\n"
+            + "\n".join(f"{key}:  {value}" for key, value in commands.items())
+            + "\n\nOnly use them if you trust where the file came from. If you don't, everything else "
+              "is imported and your own stay.", "Use them too", danger=True)
+        self.ctx.settings.import_data(data, take_commands=take)
         self.apply_all()
-        self.status("Settings imported")
+        self.status("Settings imported" + ("" if take else " (your own terminal commands kept)"))
 
     def reset_settings(self) -> None:
         if dialogs.confirm(self._window(), "Reset all settings",

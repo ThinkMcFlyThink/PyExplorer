@@ -56,6 +56,7 @@ def _setup_logging() -> None:
     handlers = [logging.StreamHandler(sys.stderr)]
     try:
         handlers.append(logging.FileHandler(config_file("pyexplorer.log"), mode="w", encoding="utf-8"))
+        os.chmod(config_file("pyexplorer.log"), 0o600)          # (it names folders and servers)
     except OSError:
         pass
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -113,6 +114,10 @@ def build_context(app) -> AppContext:
     from .ui.qt_bridge import QtDispatcher, qt_schedule
     from .ui.theme import ThemeManager
     from .ui.thumbnails import ThumbnailProvider
+
+    # File names and tags are shown as text, never as HTML (before any widget exists).
+    from .ui import safe_text
+    safe_text.install(app)
 
     ctx = AppContext()
     ctx.app = app

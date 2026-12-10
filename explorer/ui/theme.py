@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 from typing import Dict, Optional
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory
 
 from ..core.events import Topics
+from ..core.paths import private_dir
 from .themes import PALETTES, build, display_name, grouped, mix  # noqa: F401 - re-exported for menus/dialogs
 
 THEME_NAMES = ["system"] + list(PALETTES)
@@ -67,11 +67,16 @@ def _palette_from_qt(pal: QPalette) -> Dict[str, str]:
     return p
 
 
+_svg_folder: Optional[str] = None
+
+
 def _svg_icon(name: str, color: str, svg: str) -> str:
     """Write a tiny SVG (stylesheets need image FILES) and return its path, with
     forward slashes as Qt style sheets expect. One file per colour, reused."""
-    folder = os.path.join(tempfile.gettempdir(), f"pyexplorer-theme-{os.getuid() if hasattr(os, 'getuid') else 0}")
-    os.makedirs(folder, exist_ok=True)
+    global _svg_folder
+    if _svg_folder is None:
+        _svg_folder = private_dir("theme")          # (not the shared /tmp: see core/paths.py)
+    folder = _svg_folder
     digest = hashlib.md5(f"{name}{color}{svg}".encode()).hexdigest()[:10]
     path = os.path.join(folder, f"{name}-{digest}.svg")
     if not os.path.exists(path):

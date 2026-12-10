@@ -23,6 +23,12 @@ later read comes from there (unless it is very big: then each read streams).
 Extracting never writes outside the destination (names like "../x" or "/etc/x"
 are skipped), and plan_extract() decides every item's fate up front, so what the
 Extract dialog previews is exactly what happens.
+
+Safety, since an archive can come from anyone:
+  * links inside archives are never extracted (a link could point anywhere, and a
+    later file "link/x" would then be written THROUGH it);
+  * a header claiming a gigabyte-long file name (tar) is refused, not read into memory;
+  * passwords reach 7-Zip through its input, never its command line (see _start_7z).
 """
 from __future__ import annotations
 
@@ -46,7 +52,11 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Dict, Iterable, List, Optional, Tuple
 
+from ..core.paths import private_dir, prune
+from ..core.platform_info import NO_WINDOW
 from ..core.tasks import Cancelled
+
+_WINDOWS = sys.platform.startswith("win")
 
 # -- formats ------------------------------------------------------------------------------
 ZIP_EXTS = {"zip", "jar", "war", "ear", "apk", "aab", "xpi", "whl", "nupkg", "vsix", "ipa", "crx", "kmz", "cbz",
@@ -62,11 +72,22 @@ FOLDER_LIKE = {"zip", "7z", "rar", "cab", "tar", "tgz", "tbz", "tbz2", "txz", "g
 
 SEP = "!/"                       # archive:///home/me/x.zip!/docs/a.txt
 CACHE_LIMIT = 2 * 1024 ** 3      # unpack at most this much to read files from compressed tars / solid 7z
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform.startswith("win") else 0
+
+
+_seven: Tuple[float, Optional[str]] = (-1e9, None)
 
 
 def seven_zip() -> Optional[str]:
-    """The 7-Zip program, or None."""
+    """The 7-Zip program, or None. Looked up at most every 30 s: a lookup costs ~0.1 ms, and
+    every 7z / rar / iso name asks (a menu for 10,000 of them would wait a second)."""
+    global _seven
+    now = time.monotonic()
+    if now - _seven[0] > 30:
+        _seven = (now, _find_seven_zip())
+    return _seven[1]
+
+
+def _find_seven_zip() -> Optional[str]:
     for name in ("7z", "7zz", "7za"):
         found = shutil.which(name)
         if found:
@@ -122,13 +143,20 @@ def stem(name: str) -> str:
 
 def clean_name(name: str) -> Optional[str]:
     """An inner path made safe: "/"-separated, no leading "/" or "./", no "..", no drive
-    letters. None for a name that would point outside the archive's folder."""
+    letters. None for a name that would point outside the archive's folder.
+
+    Also refused: parts made only of dots and spaces ("...", ". .": Windows trims trailing
+    dots and spaces, which can turn them into ".."), NUL characters, and on Windows a ":"
+    anywhere (a drive, or a hidden "alternate data stream" of another file)."""
+    if "\0" in name:
+        return None
     name = name.replace("\\", "/")
     parts = []
     for part in name.split("/"):
         if part in ("", "."):
             continue
-        if part == ".." or (len(part) >= 2 and part[1] == ":" and not parts):
+        if not part.strip(". ") or (len(part) >= 2 and part[1] == ":" and not parts) \
+                or (_WINDOWS and ":" in part):
             return None
         parts.append(part)
     return "/".join(parts) if parts else None
@@ -160,6 +188,7 @@ class Index:
     solid: bool = False
     compressed_tar: bool = False
     format: str = ""
+    left_out: int = 0            # entries not offered: links, names that would lead outside
 
     def add(self, member: Member) -> None:
         name = member.name
@@ -184,12 +213,18 @@ class Index:
         return [self.members[n] for n in self.children.get(folder, [])]
 
     def walk(self, folder: str = "") -> Iterable[Member]:
-        """Every member below ``folder`` (folders before their contents)."""
-        for name in self.children.get(folder, []):
+        """Every member below ``folder`` (folders before their contents). A loop, not
+        recursion: an archive can nest folders thousands deep."""
+        stack = [iter(self.children.get(folder, []))]
+        while stack:
+            name = next(stack[-1], None)
+            if name is None:
+                stack.pop()
+                continue
             m = self.members[name]
             yield m
             if m.is_dir:
-                yield from self.walk(name)
+                stack.append(iter(self.children.get(name, [])))
 
     @property
     def files(self) -> int:
@@ -261,6 +296,25 @@ def _index_zip(path: str, token) -> Index:
     return index
 
 
+class SafeTarInfo(tarfile.TarInfo):
+    """Python's tarfile reads a long-name or "pax" header whole, whatever size it claims: a
+    small .tar.gz claiming a header of a few gigabytes (zeros compress to nothing) would fill
+    the memory. Real ones are a few hundred bytes. Use with ``tarfile.open(tarinfo=SafeTarInfo)``."""
+    MAX_HEADER = 16 * 1024 * 1024
+    _HEADERS = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.XGLTYPE,
+                tarfile.SOLARIS_XHDTYPE)
+
+    def _proc_member(self, tarfile_):
+        if self.type in self._HEADERS and self.size > self.MAX_HEADER:
+            raise tarfile.HeaderError(f"a header of {self.size:,} bytes: damaged or not a real archive")
+        return super()._proc_member(tarfile_)
+
+
+def open_tar(path: Optional[str] = None, mode: str = "r:*", fileobj=None) -> tarfile.TarFile:
+    """tarfile.open for READING, with the header size check above."""
+    return tarfile.open(path, mode, fileobj=fileobj, tarinfo=SafeTarInfo)
+
+
 def _tar_compression(path: str) -> str:
     with open(path, "rb") as fh:
         head = fh.read(6)
@@ -277,7 +331,7 @@ def _index_tar(path: str, token) -> Index:
     compression = _tar_compression(path)
     index = Index(path, "tar", compressed_tar=bool(compression),
                   format="TAR" + (f" + {compression}" if compression else ""))
-    with tarfile.open(path, "r:*") as tf:
+    with open_tar(path) as tf:
         for n, info in enumerate(tf):
             if n % 500 == 0:
                 _check(token)
@@ -298,12 +352,73 @@ def _pairs(block: str):
             yield key.strip(), value.strip()
 
 
-def _run_7z(args: List[str], token=None, timeout: float = 300.0) -> str:
+# Linux and macOS show every process's command line to every user (ps, /proc/<pid>/cmdline).
+# Windows doesn't show other users' command lines, and its 7-Zip reads a typed password in the
+# console's code page: there the password stays a switch.
+_PASSWORD_ON_STDIN = not _WINDOWS
+
+
+def _start_7z(args: List[str], password: str = "", create: bool = False, **popen) -> subprocess.Popen:
+    """Start 7-Zip with ``args`` (switches first, then "--" and the names).
+
+    ``password``: given to 7-Zip through its input, as if typed at its prompt - never on its
+    command line, where other users of the computer could read it while 7-Zip runs. 7-Zip
+    starts in a session of its own, so it can't ask the terminal PyExplorer was started from
+    instead. No password: "-p" (an empty one), so 7-Zip never waits for one."""
     exe = seven_zip()
     if not exe:
         raise OSError("7-Zip is not installed")
-    proc = subprocess.Popen([exe] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
+    at = args.index("--") if "--" in args else len(args)
+    piped = bool(password) and _PASSWORD_ON_STDIN
+    if not password:
+        switch = [] if create else ["-p"]
+    elif piped:
+        switch = ["-p"] if create else []      # creating: "-p" asks for one; reading asks when it needs it
+    else:
+        switch = [f"-p{password}"]
+    popen.setdefault("stdout", subprocess.PIPE)
+    popen.setdefault("stderr", subprocess.PIPE)
+    proc = subprocess.Popen([exe] + args[:at] + switch + args[at:],
+                            stdin=subprocess.PIPE if piped else subprocess.DEVNULL, creationflags=NO_WINDOW,
+                            start_new_session=not _WINDOWS, **popen)
+    if piped:
+        try:                                    # (some versions ask twice when creating: "Verify")
+            proc.stdin.write(((password + "\n") * (2 if create else 1)).encode("utf-8"))
+            proc.stdin.close()
+        except OSError:                         # it ended already (a broken archive): its error says why
+            pass
+    return proc
+
+
+def _follow_7z(proc: subprocess.Popen, token, on_percent: Callable[[int], None]) -> bytes:
+    """Wait for 7-Zip (started with "-bsp1"), passing on its "42%" progress; returns what it
+    wrote to stderr. Cancelling ``token`` kills it."""
+    err_chunks: List[bytes] = []
+    reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    try:
+        buf = b""
+        while True:
+            chunk = proc.stdout.read1(256) if hasattr(proc.stdout, "read1") else proc.stdout.read(256)
+            if not chunk:
+                break
+            buf = (buf + chunk)[-64:]
+            found = _PERCENT.findall(buf)
+            if found:
+                on_percent(min(100, int(found[-1])))
+            if token is not None and getattr(token, "cancelled", False):
+                raise Cancelled()
+        proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    reader.join(timeout=5)
+    return b"".join(err_chunks)
+
+
+def _run_7z(args: List[str], token=None, timeout: float = 300.0) -> str:
+    proc = _start_7z(args)
     deadline = time.monotonic() + timeout
     try:
         while True:
@@ -336,8 +451,16 @@ def _seven_error(lines: List[str]) -> str:
     return lines[-1] if lines else "7-Zip failed"
 
 
+def _is_link_7z(item: Dict[str, str]) -> bool:
+    """A link, by 7-Zip's listing: "Symbolic Link = target" (tar, rar...) or a Unix mode
+    starting with "l" in Attributes ("A lrwxrwxrwx")."""
+    if item.get("Symbolic Link") or item.get("Hard Link") or item.get("Link"):
+        return True
+    return any(len(t) == 10 and t[0] == "l" for t in item.get("Attributes", "").split())
+
+
 def _index_7z(path: str, token) -> Index:
-    text = _run_7z(["l", "-slt", "-sccUTF-8", "-p", "--", path], token)   # -p: no password prompt
+    text = _run_7z(["l", "-slt", "-sccUTF-8", "--", path], token)     # (no password: "-p", no prompt)
     head, _, body = text.partition("\n----------\n")
     props = dict(_pairs(head.split("\n--\n", 1)[-1]))
     index = Index(path, "7z", solid=props.get("Solid") == "+", format=props.get("Type", "").upper())
@@ -346,7 +469,8 @@ def _index_7z(path: str, token) -> Index:
             _check(token)
         item = dict(_pairs(block))
         name = clean_name(item.get("Path", ""))
-        if name is None:
+        if name is None or _is_link_7z(item):
+            index.left_out += bool(item.get("Path"))  # links are not offered (as with tar)
             continue
         is_dir = item.get("Folder") == "+" or item.get("Attributes", "")[:1] == "D"
         mtime = 0.0
@@ -474,7 +598,7 @@ def open_member(path: str, inner: str, password: str = "") -> BinaryIO:
     if (index.kind == "tar" or index.solid) and index.total_size <= CACHE_LIMIT:
         return open(os.path.join(unpacked_copy(path, password), *inner.split("/")), "rb")
     if index.kind == "tar":
-        tf = tarfile.open(path, "r:*")
+        tf = open_tar(path)
         stream = tf.extractfile(member.raw)
         if stream is None:
             tf.close()
@@ -484,31 +608,39 @@ def open_member(path: str, inner: str, password: str = "") -> BinaryIO:
 
 
 def _stream_7z(path: str, member: Member, password: str = "") -> BinaryIO:
-    exe = seven_zip()
-    if not exe:
-        raise OSError("7-Zip is not installed")
-    args = [exe, "e", "-so", "-spd", "-sccUTF-8", f"-p{password}", "--", path, member.raw or member.name]
-    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            creationflags=_NO_WINDOW)
+    proc = _start_7z(["e", "-so", "-spd", "-sccUTF-8", "--", path, member.raw or member.name], password,
+                     stderr=subprocess.DEVNULL)
     return _Closing(proc.stdout, proc)
 
 
 # -- the private unpacked copies (compressed tar / solid 7z) ----------------------------------
-_CACHE_ROOT = os.path.join(tempfile.gettempdir(), f"pyexplorer-archives-{os.getpid()}")
+_cache_root: Optional[str] = None
 _CACHE_LOCKS: Dict[str, threading.Lock] = {}
 _CACHE_LOCKS_LOCK = threading.Lock()
+
+
+def _cache_folder() -> str:
+    """This run's folder of unpacked copies: made on first use in the user's private
+    temporary folder (core/paths.py), removed when PyExplorer quits. Copies a crashed run
+    left behind go after a day."""
+    global _cache_root
+    with _CACHE_LOCKS_LOCK:
+        if _cache_root is None or not os.path.isdir(_cache_root):
+            parent = private_dir("archives")
+            prune(parent, older_than=24 * 3600)
+            _cache_root = tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=parent)
+        return _cache_root
 
 
 def unpacked_copy(path: str, password: str = "") -> str:
     """A folder holding everything in the archive (made once, removed when PyExplorer quits)."""
     key = hashlib.sha1(repr(_key(path)).encode()).hexdigest()[:16]
-    folder = os.path.join(_CACHE_ROOT, key)
+    folder = os.path.join(_cache_folder(), key)
     with _CACHE_LOCKS_LOCK:
         lock = _CACHE_LOCKS.setdefault(key, threading.Lock())
     with lock:
         if os.path.isdir(folder):
             return folder
-        os.makedirs(_CACHE_ROOT, exist_ok=True)
         partial = folder + ".partial"
         shutil.rmtree(partial, ignore_errors=True)
         plan = plan_extract(read_index(path), partial, exists=lambda p: False)
@@ -518,7 +650,8 @@ def unpacked_copy(path: str, password: str = "") -> str:
 
 
 def forget_unpacked() -> None:
-    shutil.rmtree(_CACHE_ROOT, ignore_errors=True)
+    if _cache_root:
+        shutil.rmtree(_cache_root, ignore_errors=True)
 
 
 atexit.register(forget_unpacked)
@@ -730,7 +863,7 @@ def _extract_with_python(plan: Plan, password: str, token, report, decide, resul
     items = plan.items
     if index.kind == "tar" and index.compressed_tar:
         by_raw = {i.member.raw: i for i in items}
-        with tarfile.open(index.path, "r|*") as tf:          # one pass, in the archive's order
+        with open_tar(index.path, "r|*") as tf:              # one pass, in the archive's order
             for info in tf:
                 item = by_raw.get(info.name)
                 if item is None:
@@ -809,18 +942,23 @@ def _make_dirs(plan: Plan, items: List[PlanItem], result: Result, tops: set) -> 
 _PERCENT = re.compile(rb"(\d{1,3})%")
 
 
+def _inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
 def _extract_with_7z(plan: Plan, password: str, token, report, decide, result: Result, done: list,
                      tops: set) -> None:
     """7-Zip unpacks into a hidden folder inside the destination (same drive), then each item
     is moved into place by the plan - so conflicts are handled exactly as previewed."""
-    exe = seven_zip()
-    if not exe:
+    if not seven_zip():
         raise OSError("7-Zip is not installed")
     staging = tempfile.mkdtemp(prefix=".pyexplorer-extract-", dir=plan.dest)
+    staging_real = os.path.realpath(staging)
     try:
-        everything = len(plan.items) >= len(plan.index.members)
-        list_file = None
-        args = [exe, "x", "-y", "-spd", "-sccUTF-8", "-bsp1", "-bb0", f"-p{password}", f"-o{staging}"]
+        # Everything: no list of names needed - unless the archive holds entries left out of
+        # the index (links...), which 7-Zip must not be asked to make at all.
+        everything = len(plan.items) >= len(plan.index.members) and not plan.index.left_out
+        args = ["x", "-y", "-spd", "-sccUTF-8", "-bsp1", "-bb0", f"-o{staging}"]
         if not everything:
             list_file = os.path.join(staging, ".list")
             with open(list_file, "w", encoding="utf-8") as fh:
@@ -830,33 +968,16 @@ def _extract_with_7z(plan: Plan, password: str, token, report, decide, result: R
             args += ["-scsUTF-8", f"-i@{list_file}", "--", plan.index.path]     # (after "--", "@list" is a name)
         else:
             args += ["--", plan.index.path]
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
         total = max(1, plan.bytes_to_write)
-        err_chunks: List[bytes] = []
-        reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
-        reader.start()
-        try:
-            buf = b""
-            while True:
-                chunk = proc.stdout.read1(256) if hasattr(proc.stdout, "read1") else proc.stdout.read(256)
-                if not chunk:
-                    break
-                buf = (buf + chunk)[-64:]
-                found = _PERCENT.findall(buf)
-                if found:
-                    done[0] = total * min(100, int(found[-1])) // 100 // 2      # unpacking: the first half
-                    report("")
-                if token is not None and getattr(token, "cancelled", False):
-                    raise Cancelled()
-            proc.wait()
-        except BaseException:
-            proc.kill()
-            proc.wait()
-            raise
-        reader.join(timeout=5)
+
+        def unpacking(percent: int) -> None:                    # unpacking is the first half
+            done[0] = total * percent // 100 // 2
+            report("")
+
+        proc = _start_7z(args, password)
+        err = _follow_7z(proc, token, unpacking)
         if proc.returncode not in (0, 1):
-            raise OSError(_seven_error(b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()))
+            raise OSError(_seven_error(err.decode("utf-8", "replace").strip().splitlines()))
         # Move each file into place (renames: instant).
         half = total // 2
         moved = 0
@@ -867,6 +988,11 @@ def _extract_with_7z(plan: Plan, password: str, token, report, decide, result: R
             source = os.path.join(staging, *item.member.name.split("/"))
             if not os.path.lexists(source):
                 result.errors.append(f"{item.member.name}: was not extracted (wrong password?)")
+                continue
+            # Never a link, and never through one: a link in the archive ("d" -> ~/.ssh) followed
+            # by "d/key" would otherwise make this move one of YOUR files into the destination.
+            if os.path.islink(source) or not _inside(os.path.realpath(os.path.dirname(source)), staging_real):
+                result.errors.append(f"{item.member.name}: a link - links are not extracted")
                 continue
             rel = decide(item)
             moved += item.member.size
@@ -1070,11 +1196,20 @@ def _create_with_7z(sources: List[str], target: str, options: CreateOptions, tok
         raise OSError("Passwords and splitting work with ZIP and 7z archives only")
     folder = os.path.dirname(os.path.abspath(sources[0]))
     names = [os.path.relpath(os.path.abspath(s), folder) for s in sources]
+    excluding = any(options.exclude) or not options.include_hidden
+    # 7-Zip reads "*" and "?" in the names it is given as wildcards: a file called "*" would
+    # pack its whole folder. "-spd" takes names literally - but it also stops the "leave out"
+    # patterns from working, so the two can't be combined.
+    literal = any(c in name for name in names for c in "*?")
+    if literal and excluding:
+        raise OSError("7-Zip can't leave items out while packing a name with * or ? in it: "
+                      "turn off the exclusions (and include hidden items), or rename that item")
     partial_dir = tempfile.mkdtemp(prefix=".pyexplorer-pack-", dir=os.path.dirname(os.path.abspath(target)))
     partial = os.path.join(partial_dir, os.path.basename(target))
-    args = [exe, "a", f"-t{kind}", f"-mx={options.level}", "-y", "-bsp1", "-bb0", "-sccUTF-8", "-ssw"]
+    args = ["a", f"-t{kind}", f"-mx={options.level}", "-y", "-bsp1", "-bb0", "-sccUTF-8", "-ssw"]
+    if literal:
+        args.append("-spd")
     if options.password:
-        args.append(f"-p{options.password}")
         if kind == "7z" and options.encrypt_names:
             args.append("-mhe=on")
         if kind == "zip":
@@ -1089,27 +1224,16 @@ def _create_with_7z(sources: List[str], target: str, options: CreateOptions, tok
     if not options.include_hidden:
         args.append("-xr!.*")
     args += ["--", partial] + names
-    proc = subprocess.Popen(args, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, creationflags=_NO_WINDOW)
-    err_chunks: List[bytes] = []
-    reader = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
-    reader.start()
+
+    def packing(percent: int) -> None:
+        if progress is not None:
+            progress(total * percent // 100, total, "")
+
     try:
-        buf = b""
-        while True:
-            chunk = proc.stdout.read1(256) if hasattr(proc.stdout, "read1") else proc.stdout.read(256)
-            if not chunk:
-                break
-            buf = (buf + chunk)[-64:]
-            found = _PERCENT.findall(buf)
-            if found and progress is not None:
-                progress(total * min(100, int(found[-1])) // 100, total, "")
-            if token is not None and getattr(token, "cancelled", False):
-                raise Cancelled()
-        proc.wait()
-        reader.join(timeout=5)
+        proc = _start_7z(args, options.password, create=True, cwd=folder)
+        err = _follow_7z(proc, token, packing)
         if proc.returncode not in (0, 1):
-            raise OSError(_seven_error(b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()))
+            raise OSError(_seven_error(err.decode("utf-8", "replace").strip().splitlines()))
         made = sorted(os.listdir(partial_dir))
         if not made:
             raise OSError("7-Zip made no archive")
@@ -1120,9 +1244,5 @@ def _create_with_7z(sources: List[str], target: str, options: CreateOptions, tok
             result.created.append(final)
         result.files = sum(1 for _f, _a, is_dir, _s in items if not is_dir)
         result.folders = sum(1 for _f, _a, is_dir, _s in items if is_dir)
-    except BaseException:
-        proc.kill()
-        proc.wait()
-        raise
     finally:
         shutil.rmtree(partial_dir, ignore_errors=True)

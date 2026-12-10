@@ -14,6 +14,9 @@ from typing import List, Optional, Tuple
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = not IS_WINDOWS and not IS_MAC
+# Windows: start helper programs (7-Zip, attrib, a shell command...) without flashing a console
+# window. 0 elsewhere, where there is no such thing.
+NO_WINDOW = 0x08000000 if IS_WINDOWS else 0          # subprocess.CREATE_NO_WINDOW
 
 
 def home() -> str:

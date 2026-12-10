@@ -25,12 +25,20 @@ from typing import Callable, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
 from ..core.formatting import human_size
-from ..core.paths import is_inside
+from ..core.paths import is_inside, name_problem, safe_name
+from ..core.platform_info import IS_WINDOWS
 from ..core.tasks import CANCELLED, Cancelled, Job, JobManager, TaskRunner
 from .platform_ops import move_to_trash, temp_download_dir
 
 CHUNK = 1024 * 1024
 FAST_LOCAL_COPY_LIMIT = 64 * 1024 * 1024     # below this, use shutil.copy2 (kernel-accelerated)
+
+
+def _bad_name(name: str, dst_fs) -> Optional[str]:
+    """Why an item called ``name`` (from a listing: a server's, an archive's) can't be made in
+    ``dst_fs``, or None. A name like "../../.bashrc" or, on Windows, "a\\..\\b" must never
+    lead a copy out of the folder it goes into."""
+    return name_problem(name, windows=IS_WINDOWS and dst_fs.is_local)
 
 
 class Conflict:
@@ -113,6 +121,10 @@ class FileOperations:
         dst_fs = self._vfs.resolve(dest_dir)
         tops: List[dict] = []               # one per source: what the History tab records
         steps_left: List[int] = []          # plan steps of each top still to finish
+        # A move between drives copies file by file: each original goes once ITS copy is made,
+        # and the source folders go at the end if that left them empty. Whatever was skipped or
+        # failed stays where it was - a move never deletes something it didn't move.
+        emptied: List[Tuple[object, str]] = []    # (fs, source folder), parents first
         try:
             # ---- phase 1: plan ------------------------------------------
             self._jobs.update(job, None, "Preparing…")
@@ -137,6 +149,10 @@ class FileOperations:
                 if same_folder and move:
                     continue                                    # moving onto itself: nothing to do
                 name = entry.name
+                problem = _bad_name(name, dst_fs)
+                if problem:
+                    errors.append(f"{name}: can't be made here ({problem})")
+                    continue
                 target = dst_fs.join(dest_dir, name)
                 if same_folder:                                 # copy into same folder = duplicate
                     target = dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, name, entry.is_dir))
@@ -161,11 +177,15 @@ class FileOperations:
                     steps_left.append(1)
                     continue
                 for kind, s_entry, d_path in self._expand(src_fs, entry, target, dst_fs, job, policy):
+                    if kind == "skip":                          # (d_path: why, if it isn't the user's choice)
+                        if d_path:
+                            errors.append(f"{s_entry.name}: not {'moved' if move else 'copied'} ({d_path})")
+                        continue
                     plan.append((kind, src_fs, s_entry, d_path, top))
                     if kind == "file":
                         total += s_entry.size
-                if move:
-                    plan.append(("delete_source", src_fs, entry, None, top))
+                    elif kind == "mkdir" and move:
+                        emptied.append((src_fs, s_entry.path))
                 steps_left.append(len(plan) - start)
                 created.append(target)
 
@@ -186,13 +206,21 @@ class FileOperations:
                         self._jobs.update(job, done_bytes / total if total else None,
                                           f"{entry.name}  ({human_size(done_bytes)} of {human_size(total)})")
                         done_bytes = self._copy_file(src_fs, entry, dst_fs, dst, job, done_bytes, total)
-                    elif kind == "delete_source":
-                        src_fs.remove_tree(entry.path, job.token)
+                        if move:                                 # its copy is made: now the original goes
+                            if entry.is_link and src_fs.is_local:
+                                src_fs.remove_tree(entry.path)   # (the link only - a folder link too)
+                            else:
+                                src_fs.remove_file(entry.path)
                     steps_left[top] -= 1
                 except Cancelled:
                     raise
                 except OSError as exc:
                     errors.append(f"{entry.name}: {exc}")
+            for fs, folder in reversed(emptied):                # deepest first
+                try:
+                    fs.remove_dir(folder)
+                except OSError:
+                    pass                                         # it still holds what wasn't moved
         except Cancelled:
             errors.append(CANCELLED)
         finally:
@@ -214,15 +242,31 @@ class FileOperations:
         yield ("mkdir", entry, target)
         for child in src_fs.list_dir(entry.path):
             job.token.check()
+            problem = _bad_name(child.name, dst_fs)
+            if problem:
+                yield ("skip", child, problem)                # (the caller reports it)
+                continue
             child_target = dst_fs.join(target, child.name)
             if not child.is_dir:
                 child_target = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict) \
                     if dst_fs.exists(target) else child_target
                 if child_target is None:
+                    yield ("skip", child, None)                   # the user chose to skip it
                     continue
             yield from self._expand(src_fs, child, child_target, dst_fs, job, policy)
 
     def _copy_file(self, src_fs, entry: FileEntry, dst_fs, dst: str, job: Job, done: int, total: int) -> int:
+        if entry.is_link and src_fs.is_local and dst_fs.is_local:
+            if os.path.lexists(dst) and not os.path.isdir(dst):
+                os.remove(dst)                           # (the user chose to replace it)
+            points_to_folder = os.path.isdir(entry.path)
+            try:                                         # a link stays a link (as in the transfer window)
+                os.symlink(os.readlink(entry.path), dst, target_is_directory=points_to_folder)
+                return done
+            except OSError:
+                if points_to_folder or not IS_WINDOWS:
+                    raise
+                # Windows makes links only in Developer Mode: copy the file it points at instead
         if src_fs.is_local and dst_fs.is_local and entry.size < FAST_LOCAL_COPY_LIMIT:
             shutil.copy2(entry.path, dst)
             return done + entry.size
@@ -512,6 +556,8 @@ class FileOperations:
         done = 0
         for kind, e, dst in steps:
             job.token.check()
+            if kind == "skip":
+                raise OSError(f"{e.name}: {dst or 'skipped'}")
             if kind == "mkdir":
                 dst_fs.mkdir(dst)
             else:
@@ -541,7 +587,7 @@ class FileOperations:
         def work() -> str:
             try:
                 entry = fs.stat(uri)
-                target = os.path.join(temp_download_dir(), entry.name)
+                target = os.path.join(temp_download_dir(), safe_name(entry.name))
                 self._copy_file(fs, entry, local_fs, target, job, 0, entry.size)
                 return target
             finally:

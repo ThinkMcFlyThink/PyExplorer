@@ -36,6 +36,7 @@ from ..core.categories import AUTO_SECTIONS
 from ..core.platform_info import user_dirs
 from . import dialogs, eject_button, symbols
 from .models.file_model import INTERNAL_MIME, paths_from_mime
+from .safe_text import plain_tip
 from .usage_bar import ROW_EXTRA, bar_rect, paint_usage_bar, text_margin
 
 ITEM_MIME = "application/x-pyexplorer-sidebar-item"
@@ -146,7 +147,7 @@ class SidebarDelegate(QStyledItemDelegate):
         if usage is None:
             return super().helpEvent(event, view, option, index)
         tip = index.data(Qt.ItemDataRole.ToolTipRole) or ""
-        QToolTip.showText(event.globalPos(), (tip + "\n" if tip else "") + usage.tooltip, view)
+        QToolTip.showText(event.globalPos(), plain_tip((tip + "\n" if tip else "") + usage.tooltip), view)
         return True
 
 

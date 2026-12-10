@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from ..core import cloud
 from ..core.formatting import human_size, human_time
 from ..core.tasks import CancelToken
+from .safe_text import plain_message
 
 
 def _window(parent) -> Optional[QWidget]:
@@ -35,6 +36,7 @@ def ask_string(parent, title: str, prompt: str, initial: str = "", select_stem: 
     dlg.setLabelText(prompt)
     dlg.setTextValue(initial)
     dlg.setTextEchoMode(QLineEdit.EchoMode.Password if password else QLineEdit.EchoMode.Normal)
+    plain_message(dlg)                              # (the prompt may hold a file name)
     dlg.resize(420, dlg.sizeHint().height())
     if select_stem:
         edit = dlg.findChild(QLineEdit)
@@ -83,6 +85,7 @@ def ask_login(parent, title: str, message: str, user: str = "", remember_where: 
 
 def confirm(parent, title: str, message: str, ok_text: str = "OK", danger: bool = False) -> bool:
     box = QMessageBox(_window(parent))
+    plain_message(box)                              # (messages hold file names: text, never HTML)
     box.setWindowTitle(title)
     box.setText(message)
     box.setIcon(QMessageBox.Icon.Warning if danger else QMessageBox.Icon.Question)
@@ -94,11 +97,15 @@ def confirm(parent, title: str, message: str, ok_text: str = "OK", danger: bool 
 
 
 def info(parent, title: str, message: str) -> None:
-    QMessageBox.information(_window(parent), title, message)
+    box = QMessageBox(QMessageBox.Icon.Information, title, "", QMessageBox.StandardButton.Ok, _window(parent))
+    plain_message(box)
+    box.setText(message)
+    box.exec()
 
 
 def show_errors(parent, title: str, errors: List[str]) -> None:
     box = QMessageBox(_window(parent))
+    plain_message(box)
     box.setWindowTitle(title)
     box.setIcon(QMessageBox.Icon.Warning)
     box.setText(title)
@@ -112,6 +119,7 @@ def ask_conflict(parent, src, dst) -> Tuple[str, bool]:
     """'X already exists' -> (choice, apply_to_all). choice from fileops.Conflict."""
     from ..services.fileops import Conflict
     box = QMessageBox(_window(parent))
+    plain_message(box)
     box.setWindowTitle("File already exists")
     box.setIcon(QMessageBox.Icon.Question)
     box.setText(f"“{dst.name}” already exists in this folder.")

@@ -4,19 +4,46 @@ FTPFileSystem - plain FTP and FTPS (FTP over TLS). Uses Python's built-in
 
 One "control" connection is kept for listings; every file transfer opens
 its own short-lived connection so a big download never blocks browsing.
+
+FTPS checks the server's certificate the way a web browser does. A server
+whose certificate no authority vouches for (a NAS's own, self-made one) is
+shown to you once - its fingerprint - and remembered if you trust it, in
+ftps_certificates.json in the settings folder. If it ever changes, we refuse
+to connect, as for SSH server keys (vfs/sftp.py): someone may be in between.
 """
 from __future__ import annotations
 
 import calendar
 import ftplib
+import hashlib
 import posixpath
+import ssl
 import threading
 import time
 from typing import BinaryIO, Iterator, Optional
 
 from ..core.fileinfo import FileEntry
-from .base import RemoteFileSystem
+from ..core.paths import config_file
+from ..core.storage import JsonStore
+from .base import RemoteFileSystem, plain_name
 from .sftp import CredentialsProvider
+
+_pins_lock = threading.Lock()
+
+
+def _pins() -> JsonStore:
+    return JsonStore(config_file("ftps_certificates.json"))
+
+
+def certificate_fingerprint(der: bytes) -> str:
+    return hashlib.sha256(der).digest().hex(":")
+
+
+def _unverified_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE         # (checked by its fingerprint instead)
+    return context
 
 
 class _TransferStream:
@@ -60,10 +87,48 @@ class FTPFileSystem(RemoteFileSystem):
         self._ftp: Optional[ftplib.FTP] = None
         self._mlsd_ok = True
 
+    def _tls_connection(self, host: str, port: int) -> ftplib.FTP_TLS:
+        """Connected and encrypted (before any password is sent), with the certificate checked."""
+        ftp = ftplib.FTP_TLS(timeout=20, context=ssl.create_default_context())
+        try:
+            ftp.connect(host, port)
+            ftp.auth()
+            return ftp                              # a certificate an authority vouches for
+        except ssl.SSLCertVerificationError:
+            ftp.close()
+        ftp = ftplib.FTP_TLS(timeout=20, context=_unverified_context())
+        ftp.connect(host, port)
+        ftp.auth()
+        fingerprint = certificate_fingerprint(ftp.sock.getpeercert(binary_form=True) or b"")
+        key = f"{host.lower()}:{port}"
+        with _pins_lock:
+            known = (_pins().load(default={}) or {}).get(key)
+        if known == fingerprint:
+            return ftp
+        if known:
+            ftp.close()
+            raise OSError(f"The certificate of {host} is not the one you trusted before. Someone may be "
+                          "intercepting the connection, so PyExplorer won't connect. If the server really has "
+                          "a new certificate, remove its line from ftps_certificates.json in the settings folder.")
+        if not self._credentials.confirm_host_key(host, "TLS certificate (no authority vouches for it)",
+                                                  fingerprint):
+            ftp.close()
+            raise OSError("Certificate rejected")
+        with _pins_lock:
+            store = _pins()
+            pins = store.load(default={}) or {}
+            pins[key] = fingerprint
+            store.save(pins)
+        return ftp
+
     def _new_connection(self) -> ftplib.FTP:
         tls = self.scheme == "ftps"
-        ftp = ftplib.FTP_TLS(timeout=20) if tls else ftplib.FTP(timeout=20)
-        ftp.connect(self.conn["host"], int(self.conn.get("port") or 21))
+        host, port = self.conn["host"], int(self.conn.get("port") or 21)
+        if tls:
+            ftp = self._tls_connection(host, port)
+        else:
+            ftp = ftplib.FTP(timeout=20)
+            ftp.connect(host, port)
         if not self.conn.get("password"):
             saved = self._credentials.saved_login(self.conn)          # remembered in the keyring?
             if saved:
@@ -107,7 +172,7 @@ class FTPFileSystem(RemoteFileSystem):
             try:
                 for name, facts in ftp.mlsd(remote, facts=["type", "size", "modify"]):
                     kind = facts.get("type", "file")
-                    if kind in ("cdir", "pdir") or name in (".", ".."):
+                    if kind in ("cdir", "pdir") or not plain_name(name):
                         continue
                     mtime = 0.0
                     if "modify" in facts:
@@ -123,9 +188,11 @@ class FTPFileSystem(RemoteFileSystem):
         ftp.retrlines("LIST " + remote, lines.append)
         for line in lines:                     # unix style: drwxr-xr-x 1 o g 4096 Jan 1 12:00 name
             parts = line.split(None, 8)
-            if len(parts) < 9 or parts[8] in (".", ".."):
+            if len(parts) < 9:
                 continue
             name = parts[8].split(" -> ")[0]
+            if not plain_name(name):
+                continue
             size = int(parts[4]) if parts[4].isdigit() else 0
             results.append((name, line.startswith("d"), size, 0.0))
         return results

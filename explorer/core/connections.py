@@ -6,8 +6,9 @@ Each connection has a URI prefix such as ``sftp://alice@example.com:22``.
 Any path starting with that prefix is served by that connection, which is
 how a sidebar item like ``sftp://alice@example.com:22/var/www`` works.
 
-Passwords are only saved when the user ticks "remember password", and they
-are stored as plain text in connections.json (clearly warned in the UI).
+Passwords are never stored here: a remembered one goes into the system
+keyring (services/credential_store.py). Files from older versions that still
+hold one are emptied at start and the password moved (take_plaintext_passwords).
 SSH keys / ssh-agent are used automatically for SFTP, which is the better
 option.
 """

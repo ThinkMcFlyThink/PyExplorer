@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 from typing import Dict, List, Optional, Tuple
 
@@ -82,13 +83,19 @@ class CredentialStore:
             return {}
 
     def _write_file(self, data: Dict[str, dict]) -> None:
-        fd = os.open(self._file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
+        """Atomically (a crash mid-write must not lose every saved login), and readable by
+        this user only from the first byte (mkstemp makes the file 600)."""
+        fd, tmp = tempfile.mkstemp(prefix="credentials", suffix=".tmp", dir=os.path.dirname(self._file_path))
         try:
-            os.chmod(self._file_path, 0o600)
-        except OSError:
-            pass
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, self._file_path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     # -- public ------------------------------------------------------------------------
     def get(self, key: str) -> Optional[Tuple[str, str]]:

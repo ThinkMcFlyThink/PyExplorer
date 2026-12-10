@@ -19,7 +19,7 @@ import threading
 from typing import BinaryIO, Iterator, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
-from .base import RemoteFileSystem
+from .base import RemoteFileSystem, plain_name
 from .sftp import CredentialsProvider
 
 FILE_ATTRIBUTE_HIDDEN = 0x2
@@ -173,12 +173,16 @@ class SMBFileSystem(RemoteFileSystem):
         folder_uri = self.to_uri(self.to_remote(path))
         if not self._parts(path):                              # server root: its shares
             for name, comment in self.list_shares():
+                if not plain_name(name, backslash=True):
+                    continue
                 label = "Network share" + (f" — {comment}" if comment else "")
                 yield FileEntry(name, self.to_uri("/" + name), folder_uri, True,
                                 extra={"kind": "share", "type_label": label})
             return
         entries = []
         for de in self._call("scandir", self._unc(path)):
+            if not plain_name(de.name, backslash=True):
+                continue
             info = de.smb_info
             is_dir = de.is_dir()
             mtime = info.last_write_time.timestamp() if info.last_write_time else 0.0

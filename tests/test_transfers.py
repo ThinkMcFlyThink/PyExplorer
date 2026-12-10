@@ -13,7 +13,6 @@ from explorer.core import transfer_model as tm
 from explorer.core.transfer_model import Transfer, TransferLog, FileItem
 from explorer.vfs.registry import VfsRegistry
 from explorer.vfs.sftp import CredentialsProvider
-from explorer.services import transfer_engine as te
 from explorer.services.transfer_engine import TransferEngine, space_needed, is_disk_full
 
 cfg = os.environ["PYEXPLORER_CONFIG_DIR"]
