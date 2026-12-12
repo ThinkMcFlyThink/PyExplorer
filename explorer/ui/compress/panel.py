@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ..columns import manage_columns
 from ...core.fileinfo import FileEntry
 from ...core.formatting import human_size
 from ...services import archives
@@ -209,9 +210,8 @@ class CompressPanel(QWidget):
         self.list.setHeaderLabels(["Archive", "From", "Size", "Result"])
         self.list.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.list.header().setStretchLastSection(True)
-        self.list.setColumnWidth(0, 240)
-        self.list.setColumnWidth(1, 200)
-        self.list.setColumnWidth(2, 170)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
+        manage_columns(self.list, self.ctx, "compress", widths={0: 240, 1: 200, 2: 170})
         self.list.currentItemChanged.connect(lambda *_: self.refresh())
         jl.addWidget(self.list, 1)
         detail = QHBoxLayout()

@@ -4,8 +4,8 @@ TreeView    - the same columns, plus expandable folders (Konqueror/Dolphin style
 
 Click a column header to sort, drag its edge to resize, drag the header itself
 to move the column, right-click it to choose and arrange the columns
-(ui/column_list.py). Widths, columns and their order are global settings;
-Name stays first.
+(ui/columns.py, as every list with columns does). Widths, columns and their
+order are global settings; Name stays first.
 
 Why two different Qt classes? Details uses QTableView, which only ever looks
 at the rows on screen - a 100,000-file folder refreshes in milliseconds.
@@ -22,23 +22,46 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeV
 
 from ...core.events import Topics
 from .base import _ACTIVE_I, _ENABLED_I, _SELECTED_I, CellRect, ViewBehaviour
-from .header import match_file_view_header
-
 OPTIONAL_COLUMNS = ["badges", "size", "type", "modified", "status"]
+DEFAULT_ORDER = ["name", "badges", "size", "type", "modified", "status"]
+
+
+def file_view_columns(visible: List[str]):
+    """The file views' columns as the column list shows them (ui/columns.py): Name first and
+    fixed, the shown ones in their order, then the others."""
+    from ..columns import Column
+    from ..models.file_model import COLUMN_TITLES
+    shown = [c for c in visible if c in OPTIONAL_COLUMNS]
+    hidden = [c for c in DEFAULT_ORDER if c in OPTIONAL_COLUMNS and c not in shown]
+    return ([Column("name", COLUMN_TITLES["name"], True, True)] +
+            [Column(c, COLUMN_TITLES.get(c, c), c in shown) for c in shown + hidden])
+
+
+class FileViewColumns:
+    """The Details / Tree columns for the column popup (ui/columns.py). They are chosen in
+    the model, one set for every view: "view.visible_columns"."""
+
+    def __init__(self, ctx) -> None:
+        self.ctx = ctx
+
+    def entries(self):
+        return file_view_columns(list(self.ctx.settings.get("view.visible_columns", DEFAULT_ORDER[:5])))
+
+    def apply(self, shown: List[str], _order: List[str]) -> None:
+        self.ctx.settings.set("view.visible_columns", shown)
 
 
 class _ColumnsMixin:
     """Header behaviour shared by DetailsView and TreeView."""
 
     def setup_columns(self) -> None:
-        header = self.column_header()
-        header.setSectionsMovable(True)          # drag a header to move its column...
-        header.setFirstSectionMovable(False)     # ...except Name, which stays first
+        from ..columns import prepare_header
+        # Drag a header to move its column (all but Name, which stays first), right-click it to
+        # choose the columns; bold titles, the scroll bar below the header - as every list.
+        header = prepare_header(self, self.column_layout)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
         header.setStretchLastSection(True)
-        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        header.customContextMenuRequested.connect(self._header_menu)
         header.sectionClicked.connect(self._on_header_clicked)
         header.sectionResized.connect(self._on_section_resized)
         header.sectionMoved.connect(self._on_section_moved)
@@ -47,8 +70,9 @@ class _ColumnsMixin:
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save_widths)
         unsub = self.ctx.bus.subscribe(Topics.SORT_CHANGED, lambda **_: self.update_sort_indicator())
         self.destroyed.connect(lambda *_: unsub())
-        # Bold titles, and the scroll bar starts below the header (see views/header.py).
-        self._header_cap = match_file_view_header(self)
+
+    def column_layout(self) -> FileViewColumns:
+        return FileViewColumns(self.ctx)
 
     def column_header(self) -> QHeaderView:
         raise NotImplementedError
@@ -105,12 +129,6 @@ class _ColumnsMixin:
         finally:
             self._moving_back = False
         self.ctx.commands.set_column_order(order)
-
-    def _header_menu(self, pos) -> None:
-        from ..column_list import ColumnsPopup
-        popup = ColumnsPopup(self.ctx, self)
-        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        popup.show_at(self.column_header().mapToGlobal(pos))
 
 
 class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):

@@ -33,8 +33,8 @@ import time
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMenu,
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QMenu,
                                QProgressBar, QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QToolButton,
                                QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -44,6 +44,7 @@ from ...core.formatting import ago, human_size
 from ...core.tasks import Cancelled, CancelToken
 from ...services.disk_usage import Node, Scan, from_index
 from ...services.file_index import Cancelled as IndexCancelled
+from ..columns import manage_columns
 from .base import UtilityTab
 
 COLUMNS = ["Name", "% of folder", "Size", "On disk", "Files", "Folders"]
@@ -242,9 +243,29 @@ class _PercentDelegate(QStyledItemDelegate):
         fill.setAlphaF(0.75)
         painter.fillRect(QRect(r.left(), r.top(), round(r.width() * max(0.0, min(1.0, fraction))), r.height()), fill)
         painter.setPen(QColor(pal.get("fg", "#ddd")))
-        painter.drawText(r.adjusted(4, 0, -4, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
+        painter.setFont(self._label_font(painter.font(), r.height()))
+        painter.drawText(r.adjusted(6, 0, -6, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
                          f"{fraction * 100:.1f} %")
         painter.restore()
+
+    def _label_font(self, base: QFont, bar_height: int) -> QFont:
+        """The "12.3 %" font: smaller than the list's, so the text sits inside the bar with a
+        little room above and below it (worked out once per font and bar height)."""
+        cache = self.__dict__.setdefault("_fonts", {})
+        key = (base.key(), bar_height)
+        font = cache.get(key)
+        if font is None:
+            font = QFont(base)
+            size = base.pointSizeF() if base.pointSizeF() > 0 else 9.0
+            size *= 0.85
+            font.setPointSizeF(size)
+            while size > 7.0 and QFontMetrics(font).height() > bar_height - 2:     # (a pixel above and below)
+                size -= 0.5
+                font.setPointSizeF(size)
+            if len(cache) > 16:
+                cache.clear()
+            cache[key] = font
+        return font
 
 
 # ======================================================================
@@ -601,26 +622,22 @@ class UsageTab(UtilityTab):
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.selectionModel().currentChanged.connect(self._on_current)
         self.tree.doubleClicked.connect(self._on_double_click)
-        header = self.tree.header()
-        header.setStretchLastSection(False)
-        for col, width in ((0, 240), (2, 84), (3, 84), (4, 64), (5, 64)):
-            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
-            self.tree.setColumnWidth(col, width)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)     # the bar takes what is left
-        header.setMinimumSectionSize(48)
+        self.tree.header().setMinimumSectionSize(48)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the bar
+        # takes the room left.
+        self.tree_columns = manage_columns(self.tree, ctx, "usage.folders",
+                                           widths={0: 240, 2: 84, 3: 84, 4: 64, 5: 64}, stretch=1)
         side = QTabWidget(top)
         self.types = QTreeWidget(side)
         self.types.setRootIsDecorated(False)
         self.types.setHeaderLabels(["Type", "Size", "%", "Files"])
-        self.types.setColumnWidth(0, 150)
-        self.types.setColumnWidth(1, 80)
-        self.types.setColumnWidth(2, 52)
+        manage_columns(self.types, ctx, "usage.types", widths={0: 150, 1: 80, 2: 52})
         self.types.currentItemChanged.connect(self._on_type)
         side.addTab(self.types, "Types")
         self.largest = QTreeWidget(side)
         self.largest.setRootIsDecorated(False)
         self.largest.setHeaderLabels(["File", "Size", "Folder"])
-        self.largest.setColumnWidth(0, 200)
+        manage_columns(self.largest, ctx, "usage.largest", widths={0: 200})
         self.largest.itemClicked.connect(self._on_largest)
         self.largest.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.largest.customContextMenuRequested.connect(self._largest_menu)
@@ -840,7 +857,7 @@ class UsageTab(UtilityTab):
         self.idle.hide()
         self.main.show()
         self.model.set_scan(s)
-        self.tree.setColumnHidden(3, not s.has_alloc)
+        self.tree_columns.set_available(3, s.has_alloc)          # (On disk: only where it is known)
         self.types.clear()
         total = s.root.size or 1
         from ..icons import CATEGORY_COLORS

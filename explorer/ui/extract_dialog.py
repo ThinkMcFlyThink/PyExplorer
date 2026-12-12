@@ -31,8 +31,9 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+                               QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
+from .columns import manage_columns
 from ..core.fileinfo import FileEntry
 from ..core.formatting import human_size
 from ..core.sorting import natural_key
@@ -167,11 +168,9 @@ class ExtractDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         self.tree.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        header = self.tree.header()
-        header.setStretchLastSection(True)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.tree.setColumnWidth(0, 300)
-        self.tree.setColumnWidth(1, 80)
+        self.tree.header().setStretchLastSection(True)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
+        manage_columns(self.tree, ctx, "extract", widths={0: 300, 1: 80})
         layout.addWidget(self.tree, 1)
         self.legend = QLabel(self)
         self.legend.setTextFormat(Qt.TextFormat.RichText)

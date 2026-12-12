@@ -727,7 +727,7 @@ class Commands:
     def toggle_column(self, column: str) -> None:
         """Show or hide a column. Shown again, it goes back near its usual place among the
         columns now shown (they keep the order you gave them)."""
-        from .ui.column_list import DEFAULT_ORDER
+        from .ui.views.details import DEFAULT_ORDER
         cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
         if column in cols:
             if column != "name":

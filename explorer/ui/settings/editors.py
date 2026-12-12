@@ -263,15 +263,16 @@ def _paths(s: Setting, ctx, on_change) -> Editor:
 
 
 def _columns(s: Setting, ctx, on_change) -> Editor:
-    """Tick the columns to show; drag a row up or down to move its column (ui/column_list.py)."""
-    from ..column_list import ColumnChecklist
+    """Tick the columns to show; drag a row up or down to move its column (ui/columns.py)."""
+    from ..columns import ColumnChecklist
+    from ..views.details import file_view_columns
     w = ColumnChecklist(ctx)
     w.setMinimumWidth(EDITOR_WIDTH)
     w.changed.connect(on_change)
 
     def set_(v) -> None:
         if list(v or []) != w.value():
-            w.set_value(list(v or []))
+            w.set_columns(file_view_columns(list(v or [])))
     return Editor(w, w.value, set_)
 
 

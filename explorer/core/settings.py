@@ -118,6 +118,7 @@ DEFAULTS: Dict[str, Any] = {
         "live": True,             # search as you type
         "max_results": 250_000,   # a search stops listing after this many results
     },
+    "lists": {},                  # each utility list's columns: {list: {order, hidden, widths}} (ui/columns.py)
     "usage": {
         # Disk usage (ui/utility/usage_tab.py).
         "share_index": True,      # read folders through the search indexes: what one has read, the other reuses

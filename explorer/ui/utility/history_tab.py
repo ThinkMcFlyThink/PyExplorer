@@ -21,14 +21,14 @@ from typing import Dict, List, Optional, Set
 
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPoint, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QMenu, QPushButton, QTreeView, QVBoxLayout)
 
 from ...core.events import Topics
 from ...core.file_history import Record, can_undo_kind
 from ...core.formatting import human_time, items_label
 from ...core.platform_info import home
-from ..views.header import match_file_view_header
+from ..columns import manage_columns
 from .base import UtilityTab
 
 
@@ -299,12 +299,8 @@ class HistoryTab(UtilityTab):
         self.tree.customContextMenuRequested.connect(self._context_menu)
         self.tree.doubleClicked.connect(self._open_location)
         self.tree.selectionModel().selectionChanged.connect(lambda *_: self._update_buttons())
-        h = self.tree.header()
-        h.setStretchLastSection(False)
-        match_file_view_header(self.tree)             # bold titles, scroll bar below the header
-        for col, width in enumerate((170, 300, 360, 130, 190)):
-            self.tree.setColumnWidth(col, width)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
+        manage_columns(self.tree, self.ctx, "history", widths=dict(enumerate((170, 300, 360, 130, 190))), stretch=2)
         body.addWidget(self.tree, 1)
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo_selected,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)

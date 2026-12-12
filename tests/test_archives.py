@@ -361,11 +361,14 @@ if ctx.transfer_ui.window is not None:
 
 print("the Extract dialog")
 from explorer.ui.extract_dialog import ExtractDialog  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 os.makedirs(os.path.join(here, "keep"))
 dlg = ExtractDialog(ctx, zip_here, None, "", here)
 dlg.show()
 check(spin(lambda: dlg.plan is not None and dlg.extract_btn.isEnabled()), "the preview is ready")
 check(not dlg.into_check.isChecked(), "one folder at the top: no extra folder proposed")
+check(dlg.tree.header().sectionsMovable() and dlg.tree.header().contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
+      "its columns can be moved and chosen, as in every list (ui/columns.py)")
 top = [dlg.tree.topLevelItem(i).text(0) for i in range(dlg.tree.topLevelItemCount())]
 check("project" in top and "keep" in top and "project.zip" in top, "the preview shows the folder as it will be")
 row = next(dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())

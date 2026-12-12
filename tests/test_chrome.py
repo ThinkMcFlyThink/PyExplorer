@@ -343,7 +343,7 @@ check(launched == ['explorer.exe "\\\\nas\\media\\Films\\movie, part 1.mkv"'],
       "a media file is started by Explorer, not as PyExplorer's child (quoted: commas are safe)")
 
 print("columns: drag them into order")
-from explorer.ui.column_list import ColumnChecklist, ColumnsPopup  # noqa: E402
+from explorer.ui.columns import ColumnChecklist, ColumnsPopup  # noqa: E402
 
 ctx.settings.set("view.mode", "details")
 ctx.commands.apply_view_mode() if hasattr(ctx.commands, "apply_view_mode") else None
@@ -364,7 +364,7 @@ check(all(header.visualIndex(i) == i for i in range(header.count())), "...and th
 header.moveSection(header.visualIndex(tab.qmodel.columns.index("size")), 0)
 spin(timeout=0.2)
 check(tab.qmodel.columns[0] == "name", "nothing goes before Name")
-popup = ColumnsPopup(ctx, tab.view)
+popup = ColumnsPopup(tab.view.column_layout(), tab.view)
 listing = popup.list
 check(listing.order() == ["name", "modified", "size", "badges", "type", "status"] or
       listing.order()[:1] == ["name"], "right-click a header: the columns in their order")
@@ -422,6 +422,39 @@ check(found.qmodel.columns == ["name", "location", "modified", "size"],
       "a search shows them in the same order (its Location right after the name)")
 found.panel.close_tab(found)
 ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+
+print("every list with columns arranges them the same way (ui/columns.py)")
+from PySide6.QtWidgets import QAbstractItemView, QTableView  # noqa: E402
+from explorer.ui.compress.controller import CompressWindow  # noqa: E402
+from explorer.ui.compress.panel import CompressPanel  # noqa: E402
+ctx.commands.open_history()
+ctx.commands.open_activity()
+ctx.commands.open_rename([os.path.join(root, "notes.txt")])
+ctx.commands.open_transfers()
+ctx.commands.open_disk_usage(root)
+compress = CompressWindow(ctx)
+compress.set_panel(CompressPanel(ctx, compress))
+compress.show()
+spin(timeout=0.6)
+lists = []
+for top in app.topLevelWidgets():
+    if not top.isVisible():
+        continue
+    for view in top.findChildren(QAbstractItemView):
+        header = view.horizontalHeader() if isinstance(view, QTableView) else getattr(view, "header", lambda: None)()
+        if header is None or header.isHidden() or view.objectName() == "SettingsTable":
+            continue                               # (no titles to arrange; Settings' two-column tables are fields)
+        lists.append((type(view).__name__, view.window().windowTitle() or type(view.window()).__name__, header))
+odd = [(kind, where) for kind, where, header in lists
+       if not (header.sectionsMovable() and header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
+               and header.font().bold())]
+check(any(where == "Compress" for _k, where, _h in lists), "(the Compress window's list is among them)")
+check(len(lists) >= 8 and not odd, f"{len(lists)} lists with columns in the utilities: each can move its columns, "
+      f"choose them with a right-click, and has bold titles {odd}")
+compress.close()
+for window in list(ctx.utilities.windows):
+    window.close()
+spin(timeout=0.2)
 
 print("terminal colours")
 from explorer.core import terminal_colors as tc  # noqa: E402

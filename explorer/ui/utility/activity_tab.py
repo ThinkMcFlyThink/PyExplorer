@@ -25,13 +25,13 @@ from typing import Dict, List, Optional
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QMenu, QPushButton, QStyle, QStyledItemDelegate,
+from PySide6.QtWidgets import (QAbstractItemView, QMenu, QPushButton, QStyle, QStyledItemDelegate,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from ...core.events import Topics
 from ...core.formatting import human_time
 from ...core.tasks import Job
-from ..views.header import match_file_view_header
+from ..columns import manage_columns
 from .base import UtilityTab
 
 JOB_ROLE = Qt.ItemDataRole.UserRole           # the job's id
@@ -142,13 +142,11 @@ class ActivityTab(UtilityTab):
         self.tree.itemDoubleClicked.connect(lambda item, _col: self._open(item))
         self.tree.itemSelectionChanged.connect(self._update_buttons)
         self.tree.setItemDelegateForColumn(COL_PROGRESS, ProgressDelegate(self))
-        h = self.tree.header()
-        h.setStretchLastSection(False)
-        match_file_view_header(self.tree)             # bold titles, scroll bar below the header
-        for col, width in ((COL_MARK, 28), (COL_TITLE, 260), (COL_PROGRESS, 200), (COL_NOW, 320),
-                           (COL_STARTED, 120), (COL_STATUS, 150)):
-            self.tree.setColumnWidth(col, width)
-        h.setSectionResizeMode(COL_NOW, QHeaderView.ResizeMode.Stretch)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the mark and
+        # the operation stay first.
+        manage_columns(self.tree, self.ctx, "activity", fixed=2, stretch=COL_NOW,
+                       widths={COL_MARK: 28, COL_TITLE: 260, COL_PROGRESS: 200, COL_NOW: 320,
+                               COL_STARTED: 120, COL_STATUS: 150})
         body.addWidget(self.tree, 1)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tree, activated=self.cancel_selected)
 

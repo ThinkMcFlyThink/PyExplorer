@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, 
 
 from ...core import transfer_model as tm
 from ...core.formatting import human_size, human_time
-from ..views.header import match_file_view_header
+from ..columns import manage_columns
 from .files_model import FILTERS, TransferFilesModel
 from .speed_plot import SpeedPlot
 
@@ -124,14 +124,12 @@ class TransferPanel(QWidget):
         self.list.setUniformRowHeights(True)
         self.list.setAlternatingRowColors(True)
         self.list.setHeaderLabels(["", "Transfer", "Files", "Size", "Average speed", "Started", "Result"])
-        h = self.list.header()
-        h.setStretchLastSection(False)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        for col, width in ((0, 28), (2, 70), (3, 80), (4, 110), (5, 120), (6, 110)):
-            self.list.setColumnWidth(col, width)
         for col in (2, 3, 4):                         # numbers: right-aligned, titles too
             self.list.headerItem().setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        match_file_view_header(self.list)             # like the file views: bold titles, scroll bar below them
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the mark and
+        # the transfer stay first.
+        manage_columns(self.list, ctx, "transfers", fixed=2, stretch=1,
+                       widths={0: 28, 2: 70, 3: 80, 4: 110, 5: 120, 6: 110})
         self.list.currentItemChanged.connect(lambda cur, _: self._select_item(cur))
         split.addWidget(self.list)
 
@@ -209,12 +207,10 @@ class TransferPanel(QWidget):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
         th = self.table.horizontalHeader()
-        match_file_view_header(self.table)
-        th.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(0, 30)
-        self.table.setColumnWidth(1, 420)
-        self.table.setColumnWidth(2, 90)
         th.setStretchLastSection(True)
+        manage_columns(self.table, ctx, "transfer_files", fixed=2, widths={1: 420, 2: 90})
+        th.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        th.resizeSection(0, 30)
         self.table.doubleClicked.connect(self._open_file_folder)
         self.table.setVisible(self.files_cb.isChecked())
         d.addWidget(self.table, 1)

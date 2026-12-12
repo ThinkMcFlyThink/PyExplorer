@@ -363,6 +363,7 @@ PAGES: List[Page] = [
 
 # Settings that are deliberately NOT on any page: remembered state, not preferences.
 INTERNAL = {
+    "lists",                                     # each utility list's columns (ui/columns.py)
     "view.zoom", "view.columns", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
     "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",

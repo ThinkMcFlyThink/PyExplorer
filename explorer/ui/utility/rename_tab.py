@@ -38,7 +38,7 @@ from ...core.platform_info import home
 from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
 from ...services.bulk_rename import rename_all, undo_pairs
-from ..views.header import match_file_view_header
+from ..columns import manage_columns
 from .base import UtilityTab
 
 PREVIEW_DELAY_MS = 60
@@ -260,15 +260,13 @@ class RenameTab(UtilityTab):
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 8)
         h = self.table.horizontalHeader()
         h.setHighlightSections(False)
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(0, 30)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        h.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(1, 340)
-        self.table.setColumnWidth(2, 380)
         h.setStretchLastSection(True)
-        match_file_view_header(self.table)            # bold titles, scroll bar below the header
-        self.table.setColumnHidden(3, True)
+        # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the tick and
+        # the current name stay first. Folder only when the files come from more than one.
+        self.columns = manage_columns(self.table, self.ctx, "rename", fixed=2, widths={1: 340, 2: 380})
+        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        h.resizeSection(0, 30)
+        self.columns.set_available(3, False)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self.table, activated=self._toggle_selected)
         split.addWidget(self.table)
 
@@ -619,7 +617,7 @@ class RenameTab(UtilityTab):
         self._taken = taken
         self._apply_mask(preview=False)
         self.model.show_folder = self.folder is None or self.sub_cb.isChecked()
-        self.table.setColumnHidden(3, not self.model.show_folder)
+        self.columns.set_available(3, self.model.show_folder)
         self._preview()
 
     def _apply_mask(self, preview: bool = True) -> None:

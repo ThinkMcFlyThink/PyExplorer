@@ -446,5 +446,48 @@ check(spin(lambda: tab.scan.root_path == third and not tab._scanning) and reads 
       "sharing turned off: Disk usage reads on its own and leaves the search indexes alone")
 ctx.settings.set("usage.share_index", True)
 manager.build, Scan.run = real_build, real_run
+
+print("columns: as in the file views (ui/columns.py)")
+columns = tab.tree_columns
+header = tab.tree.header()
+check(header.sectionsMovable() and not header.isFirstSectionMovable()
+      and header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
+      "headers can be dragged (all but Name) and right-clicked")
+header.moveSection(header.visualIndex(4), 1)                       # Files next to Name
+spin(timeout=0.1)
+check(ctx.settings.get("lists.usage.folders")["order"][:2] == ["name", "files"], "dragging a header moves the column (remembered)")
+header.moveSection(header.visualIndex(2), 0)
+check(header.logicalIndex(0) == 0, "nothing goes before Name")
+from explorer.ui.columns import ColumnsPopup  # noqa: E402
+popup = ColumnsPopup(columns, tab.tree)
+ids = popup.list.order()
+check(ids[0] == "name" and ids == [columns.column_id(header.logicalIndex(v)) for v in range(header.count())],
+      "right-click: the columns in their order")
+shown = [c for c in popup.list.value() if c != "folders"]
+columns.apply(shown, popup.list.order())                            # untick Folders
+check(header.isSectionHidden(5) and "folders" in ctx.settings.get("lists.usage.folders")["hidden"],
+      "unticked: the column is hidden (remembered)")
+popup.close()
+columns.set_available(3, False)
+check(header.isSectionHidden(3) and "on disk" not in [c.id for c in columns.entries()],
+      "a column with nothing to show (On disk, size on disk unknown) is hidden, and not offered")
+columns.set_available(3, True)
+check(not header.isSectionHidden(3), "...and back when there is")
+header.resizeSection(0, 333)
+spin(timeout=0.6)
+check(ctx.settings.get("lists.usage.folders")["widths"]["name"] == 333, "widths are remembered")
+ctx.commands.open_disk_usage(second)
+check(spin(lambda: ctx.utilities.windows and ctx.utilities.windows[-1].tab is not None
+           and ctx.utilities.windows[-1].tab is not tab), "another Disk usage")
+other = ctx.utilities.windows[-1].tab.tree.header()
+check([other.logicalIndex(v) for v in range(other.count())] == [header.logicalIndex(v) for v in range(header.count())]
+      and other.isSectionHidden(5) and other.sectionSize(0) == 333,
+      "...opens with the columns as you left them")
+ctx.utilities.windows[-1].close()
+ctx.settings.set("lists.usage.folders", {})
+for name, widget in (("Types", tab.types), ("Largest files", tab.largest)):
+    h = widget.header()
+    check(h.sectionsMovable() and h.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
+          f"{name}: its columns can be moved and chosen too")
 window.close()
 print("\nDISK USAGE TESTS PASSED")
