@@ -293,6 +293,42 @@ def single_colour(image: QImage) -> Optional[str]:
     return "#{:02x}{:02x}{:02x}".format(*(round(v) for v in means))
 
 
+class KeptIconEngine(QIconEngine):
+    """An icon from the operating system, each picture asked for once and then kept.
+
+    Qt doesn't keep the icons of files that have one of their own (programs, shortcuts,
+    .ico files - on Windows it reads them out of the file every time it is asked), and
+    PyExplorer asks on every repaint: a folder of programs, or every file in OneDrive (the
+    Badges column shows OneDrive's own icon), was read again on every frame - a drag box
+    over them lagged."""
+
+    def __init__(self, base: QIcon) -> None:
+        super().__init__()
+        self.base = base
+        self._cache: Dict[tuple, QPixmap] = {}
+
+    def clone(self):
+        return KeptIconEngine(self.base)
+
+    def actualSize(self, size: QSize, mode, state) -> QSize:
+        return self.base.actualSize(size, mode, state)
+
+    def availableSizes(self, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
+        return self.base.availableSizes(mode, state)
+
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        key = (size.width(), size.height(), _mode_key(mode), _mode_key(state))
+        pm = self._cache.get(key)
+        if pm is None:
+            if len(self._cache) > 16:
+                self._cache.clear()
+            pm = self._cache[key] = self.base.pixmap(size, mode, state)
+        return pm
+
+    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
+        _blit_cached(self, p, rect, mode, state)
+
+
 class ReadableIconEngine(QIconEngine):
     """A desktop icon (icon theme, Windows, macOS), kept visible on the theme's colours.
 
@@ -681,6 +717,12 @@ class IconProvider:
         # copy of the picture at the size shown) - so bounded by bytes, not by count.
         self._badged = IconCache(48 * 1024 * 1024)
         self._apps: Dict[str, QIcon] = {}
+        self._per_file = IconCache(16 * 1024 * 1024, min_cost=16 * 1024)   # programs' own icons... (file())
+
+    def os_icon(self, path: str) -> QIcon:
+        """The operating system's icon for the file at ``path``, its pictures kept (KeptIconEngine)."""
+        icon = self._os.icon(QFileInfo(path))
+        return icon if icon.isNull() else QIcon(KeptIconEngine(icon))
 
     def clear(self) -> None:
         """Forget cached icons (after a theme change)."""
@@ -802,7 +844,7 @@ class IconProvider:
         if icon is None:
             icon = QIcon()
             if isinstance(key, str) and key and os.path.exists(key):
-                icon = self._os.icon(QFileInfo(key))
+                icon = self.os_icon(key)
             for name in names:
                 if not icon.isNull():
                     break
@@ -851,7 +893,11 @@ class IconProvider:
             return self._painted_file(entry)
         local = "://" not in entry.path
         if local and entry.ext in PER_FILE_ICON_EXTS:
-            icon = self._os.icon(QFileInfo(entry.path))
+            # Its own icon (a program, a shortcut...): one per file, kept while it is unchanged.
+            key = (entry.path, entry.mtime)
+            icon = self._per_file.get(key)
+            if icon is None:
+                icon = self._per_file.put(key, self.os_icon(entry.path))
             return icon if not icon.isNull() else self._painted_file(entry)
         key = "sys:" + (entry.ext or ("" if local else "remote"))
         icon = self._files.get(key)

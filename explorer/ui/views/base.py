@@ -43,6 +43,17 @@ _HALIGN = int(Qt.AlignmentFlag.AlignHorizontal_Mask)
 _ICON_NORMAL, _ICON_SELECTED = QIcon.Mode.Normal, QIcon.Mode.Selected
 _ICON_ON, _ICON_OFF = QIcon.State.On, QIcon.State.Off
 _TEXT_CACHE = 4000                  # shortened / wrapped names remembered per view
+_CLIP_INTERSECT = Qt.ClipOperation.IntersectClip
+
+
+def _clip_to(painter: QPainter, rect: QRect) -> None:
+    """Clip to a cell, within any clip already set (a Tree row's indent). Replacing is
+    a third of the cost of intersecting, and the same when there was no clip (the paint
+    event's own area is kept apart, as the system clip)."""
+    if painter.hasClipping():
+        painter.setClipRect(rect, _CLIP_INTERSECT)
+    else:
+        painter.setClipRect(rect)
 # The same flags as plain numbers: a test on Qt's enum flags costs ~1 us in Python, on an int 0.06.
 _SELECTED_I, _MOUSE_OVER_I, _ACTIVE_I, _ENABLED_I, _OPEN_I = (
     f.value for f in (_SELECTED, _MOUSE_OVER, _ACTIVE, _ENABLED, _OPEN))
@@ -165,8 +176,14 @@ class FileDelegate(QStyledItemDelegate):
             icon = style.subElementRect(QStyle.SubElement.SE_ItemViewItemDecoration, opt, view).translated(-origin)
             text = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view).translated(-origin)
             margin = style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, None, view) + 1
-            layout = (icon, text.adjusted(margin, 0, -margin, 0), opt.displayAlignment.value,
-                      opt.textElideMode, bool(opt.features & _WRAP), QFontMetricsF(opt.font).height())
+            text = text.adjusted(margin, 0, -margin, 0)
+            # Can the icon or the text's box reach outside the cell? (A column narrower than
+            # the icon, or than a Tree row's indent.) Then the cell is always clipped.
+            cell = QRect(0, 0, rect.width(), rect.height())
+            spills = rect.width() <= 0 or (has_icon and not cell.contains(icon)) or \
+                (text.width() > 0 and not cell.contains(text))
+            layout = (icon, text, opt.displayAlignment.value, opt.textElideMode, bool(opt.features & _WRAP),
+                      QFontMetricsF(opt.font).height(), spills)
             if len(self._geometry) > 64:
                 self._geometry.clear()
             self._geometry[key] = layout
@@ -195,9 +212,16 @@ class FileDelegate(QStyledItemDelegate):
             fill = hover
         else:
             fill = None
-        icon_rect, text_rect, align, elide, wrap, line_height = self._layout(
+        icon_rect, text_rect, align, elide, wrap, line_height, spills = self._layout(
             view, rect, index, icon is not None, model.columns[index.column()], decoration, fm.height(), make_option)
         painter.save()
+        # Nothing leaves the cell, as with Qt's own drawing (its style clips each cell): a name
+        # in a column too narrow for it, a Tree row's icon when the column is narrower than its
+        # indent, text a little wider than measured at 125% / 150%. Spilling into the next
+        # column, it overlapped that column's text - or was cut off by its row background.
+        # (Clipped only when something could spill: clipping every cell cost ~10% of a repaint.)
+        if spills:
+            _clip_to(painter, rect)
         if fill is not None:
             if self._radius:
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -215,6 +239,8 @@ class FileDelegate(QStyledItemDelegate):
             painter.setFont(font)
             box = text_rect.translated(x, y)
             if wrap:
+                if not spills:
+                    _clip_to(painter, rect)
                 self._draw_wrapped(painter, font, fm, text, box, align, elide)
             else:
                 # Placed as Qt's style places it: the line's box (whole pixels) aligned in the text
@@ -228,15 +254,13 @@ class FileDelegate(QStyledItemDelegate):
                     top = box.top() + box.height() - whole
                 else:
                     top = box.top()
-                static, width = self._static(font, fm, text, box.width(), elide)
-                halign = align & _HALIGN
-                if halign & _RIGHT_I:
-                    left = box.left() + box.width() - width
-                elif halign & _HCENTER_I:
-                    left = box.left() + (box.width() - width) / 2
-                else:
-                    left = box.left()
-                painter.drawStaticText(QPointF(left, top), static)
+                # (Right-aligned or centred: placed by the text's own layout across the box, as
+                # Qt's style does - with fractional widths at 125% / 150% that differs from
+                # "box width minus text width" by part of a pixel.)
+                static, natural = self._static(font, fm, text, box.width(), elide, align & _HALIGN)
+                if not spills and natural * 1.1 + 1 >= box.width():      # (near the edge: may reach past it)
+                    _clip_to(painter, rect)
+                painter.drawStaticText(QPointF(box.left(), top), static)
         painter.restore()
         return True
 
@@ -257,19 +281,25 @@ class FileDelegate(QStyledItemDelegate):
         if not pixmap.isNull():
             painter.drawPixmap(target.translated(x, y), pixmap)
 
-    def _static(self, font, fm, text: str, width: int, mode) -> tuple:
-        """(QStaticText, its width) for ``text`` shortened to ``width``. Cached: the shortening
-        and the text's shaping are done once, not on every frame. (Cleared with the colours:
-        a new theme or font comes with a new palette.)"""
-        key = (text, width, mode)
+    def _static(self, font, fm, text: str, width: int, mode, halign: int = 0) -> tuple:
+        """(QStaticText, its measured width) of ``text`` shortened to ``width``, aligned in that
+        width (``halign``: Qt alignment flags as a number; 0 = left). Cached: the shortening and
+        the text's shaping are done once, not on every frame. (Cleared with the colours: a new
+        theme or font comes with a new palette.)"""
+        key = (text, width, mode, halign)
         found = self._texts.get(key)
         if found is None:
             shown = text if fm.horizontalAdvance(text) <= width else fm.elidedText(text, mode, width)
             static = QStaticText(shown)
             static.setTextFormat(Qt.TextFormat.PlainText)
             static.setPerformanceHint(QStaticText.PerformanceHint.ModerateCaching)
+            if halign & (_RIGHT_I | _HCENTER_I) and width > 0:
+                option = QTextOption(Qt.AlignmentFlag(halign))
+                option.setWrapMode(QTextOption.WrapMode.ManualWrap)
+                static.setTextWidth(width)
+                static.setTextOption(option)
             static.prepare(QTransform(), font)
-            found = (static, static.size().width())
+            found = (static, fm.horizontalAdvance(shown))
             if len(self._texts) > _TEXT_CACHE:
                 self._texts.clear()
             self._texts[key] = found

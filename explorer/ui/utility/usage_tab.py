@@ -32,8 +32,8 @@ import os
 import time
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMenu,
                                QProgressBar, QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QToolButton,
                                QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -237,15 +237,10 @@ class _PercentDelegate(QStyledItemDelegate):
         pal = self.ctx.theme.palette
         r = option.rect.adjusted(4, 4, -4, -4)
         painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        track = QColor(pal.get("border", "#444"))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track)
-        painter.drawRoundedRect(QRectF(r), 3, 3)
+        painter.fillRect(r, QColor(pal.get("border", "#444")))              # (square, like the treemap)
         fill = QColor(pal.get("accent", "#3d8ee8"))
         fill.setAlphaF(0.75)
-        painter.setBrush(fill)
-        painter.drawRoundedRect(QRectF(r.left(), r.top(), max(0.0, r.width() * min(1.0, fraction)), r.height()), 3, 3)
+        painter.fillRect(QRect(r.left(), r.top(), round(r.width() * max(0.0, min(1.0, fraction))), r.height()), fill)
         painter.setPen(QColor(pal.get("fg", "#ddd")))
         painter.drawText(r.adjusted(4, 0, -4, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
                          f"{fraction * 100:.1f} %")
@@ -300,6 +295,15 @@ def squarify(areas: List[float], rect: QRectF) -> List[QRectF]:
     if row:
         place(row)
     return out
+
+
+def _box(rect: QRectF) -> QRect:
+    """What a block covers on screen: its rect on whole pixels (square edges stay crisp),
+    less one pixel at the right and bottom - the gap that sets it apart from the next."""
+    left, top = round(rect.left()), round(rect.top())
+    width, height = round(rect.right()) - left, round(rect.bottom()) - top
+    gap = 1 if width > 2 and height > 2 else 0
+    return QRect(left, top, max(0, width - gap), max(0, height - gap))
 
 
 class _Block:
@@ -397,6 +401,10 @@ class Treemap(QWidget):
                 self._blocks.append(_Block(r, node, index, False, category_colour(name), name))
 
     def _render(self) -> QPixmap:
+        """The blocks, flat like the rest of the interface: files in their type's colour (the
+        colours of the file icons), folders as panels in the theme's colours, square like the
+        rest of the window, and a small gap between blocks instead of outlines."""
+        from ..themes import best_text_on, mix
         self._layout()
         # At the screen's own pixel density (2x, 150%...): a pixmap of the widget's size in
         # logical pixels was stretched to fit, and its text came out blurry.
@@ -404,43 +412,56 @@ class Treemap(QWidget):
         pm = QPixmap(self.size() * ratio)
         pm.setDevicePixelRatio(ratio)
         pal = self.ctx.theme.palette
-        pm.fill(QColor(pal.get("bg", "#202020")))
+        bg, surface = pal.get("bg", "#202020"), pal.get("surface", "#2a2a2a")
+        pm.fill(QColor(bg))
         p = QPainter(pm)
-        frame = QColor(pal.get("border", "#555"))
-        folder_fill = QColor(pal.get("surface", "#2a2a2a"))
+        p.setPen(Qt.PenStyle.NoPen)
+        frame = QColor(pal.get("line_soft") or pal.get("border", "#555"))
+        folder_fill = QColor(surface)
         title = QColor(pal.get("fg_dim", "#999"))
+        faded = QColor(mix(pal.get("surface2", "#333333"), bg, 0.3))       # files not of the chosen type
+        many = QColor(mix(pal.get("fg_dim", "#888888"), surface, 0.55))     # "(many small items)"
         small = p.font()
-        small.setPointSizeF(max(6.0, small.pointSizeF() * 0.8))
+        small.setPointSizeF(max(6.0, small.pointSizeF() * 0.85))
         p.setFont(small)
+        metrics = p.fontMetrics()
         ext = self.highlight_ext
+        inks = {}                                                             # fill -> readable text colour
+        left_top = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         for b in self._blocks:
             r = b.rect
+            box = _box(r)
             if b.folder:
-                p.fillRect(r, folder_fill)
+                p.fillRect(box, folder_fill)
                 p.setPen(QPen(frame, 1))
-                p.drawRect(r.adjusted(0, 0, -1, -1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(box.adjusted(0, 0, -1, -1))
+                p.setPen(Qt.PenStyle.NoPen)
                 if r.height() > 48 and r.width() > 60:
                     p.setPen(title)
-                    p.drawText(r.adjusted(4, 1, -4, 0).toRect(), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                               p.fontMetrics().elidedText(b.name, Qt.TextElideMode.ElideRight, int(r.width() - 8)))
+                    p.drawText(r.adjusted(5, 1, -5, 0).toRect(), left_top,
+                               metrics.elidedText(b.name, Qt.TextElideMode.ElideRight, int(r.width() - 10)))
+                    p.setPen(Qt.PenStyle.NoPen)
                 continue
-            colour = QColor(b.colour)
-            if ext is not None and b.index >= 0:
-                dot = b.name.rfind(".")
-                mine = b.name[dot + 1:].lower() if dot > 0 else ""
-                if mine != ext:
-                    colour = QColor(pal.get("surface2", "#333"))       # not the chosen type: in the background
-            grad = QLinearGradient(r.topLeft(), r.bottomRight())     # a little cushion, so blocks read apart
-            grad.setColorAt(0, colour.lighter(125))
-            grad.setColorAt(1, colour.darker(135))
-            p.fillRect(r, QBrush(grad))
-            if r.width() > 4 and r.height() > 4:
-                p.setPen(QPen(QColor(0, 0, 0, 60), 1))
-                p.drawRect(r.adjusted(0, 0, -1, -1))
+            if b.index == -2:
+                colour = many
+            else:
+                colour = QColor(b.colour)
+                if ext is not None and b.index >= 0:
+                    dot = b.name.rfind(".")
+                    mine = b.name[dot + 1:].lower() if dot > 0 else ""
+                    if mine != ext:
+                        colour = faded                                        # not the chosen type: in the background
+            p.fillRect(box, colour)
             if r.width() > 70 and r.height() > 18:
-                p.setPen(QColor("#ffffff"))
-                p.drawText(r.adjusted(3, 1, -3, -1).toRect(), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop),
-                           p.fontMetrics().elidedText(b.name, Qt.TextElideMode.ElideRight, int(r.width() - 6)))
+                key = colour.rgb()
+                ink = inks.get(key)
+                if ink is None:
+                    ink = inks[key] = QColor(best_text_on(colour.name()))
+                p.setPen(ink)
+                p.drawText(r.adjusted(5, 2, -5, -1).toRect(), left_top,
+                           metrics.elidedText(b.name, Qt.TextElideMode.ElideRight, int(r.width() - 10)))
+                p.setPen(Qt.PenStyle.NoPen)
         p.end()
         return pm
 
@@ -456,19 +477,18 @@ class Treemap(QWidget):
         if self._pixmap is None or self._pixmap_for != drawn_for:
             self._pixmap, self._pixmap_for = self._render(), drawn_for
         p.drawPixmap(0, 0, self._pixmap)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         accent = QColor(pal.get("accent", "#3d8ee8"))
         node, index = self.selected
         for b in self._blocks:
             if b.node is node and ((index is None and b.folder) or (index is not None and b.index == index
                                                                     and not b.folder)):
                 p.setPen(QPen(accent, 2))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRect(b.rect.adjusted(1, 1, -1, -1))
+                p.drawRect(QRectF(_box(b.rect)).adjusted(1, 1, -1, -1))     # (2 px, inside the block)
                 break
         if self._hover is not None:
             p.setPen(QPen(QColor(pal.get("fg", "#ddd")), 1))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(self._hover.rect.adjusted(0, 0, -1, -1))
+            p.drawRect(_box(self._hover.rect).adjusted(0, 0, -1, -1))
 
     # -- mouse ---------------------------------------------------------------------------
     def block_at(self, pos) -> Optional[_Block]:

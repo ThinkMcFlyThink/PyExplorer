@@ -177,6 +177,66 @@ ctx.thumbnails.get = orig_get
 for e in m.top_entries():
     e.cloud = states.get(e.name, cloud.NONE)
 
+print("the system's icons are read once, not on every repaint")
+# Windows doesn't keep the icons of programs (each has its own), so asking for one reads it
+# out of the file again. The Badges column shows OneDrive's own icon on every OneDrive file,
+# and a folder can hold programs: both were read again on every frame (a laggy drag box).
+from PySide6.QtCore import QSize  # noqa: E402
+from PySide6.QtGui import QIcon, QIconEngine, QPixmap  # noqa: E402
+reads = []
+
+
+class _UncachedEngine(QIconEngine):            # like Qt's Windows icon engine for a program
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    def clone(self):
+        return _UncachedEngine(self.path)
+
+    def pixmap(self, size, mode, state):
+        reads.append(self.path)
+        pm = QPixmap(size)
+        pm.fill(QColor("#2f7ad9"))
+        return pm
+
+    def paint(self, painter, rect, mode, state):
+        painter.drawPixmap(rect, self.pixmap(rect.size(), mode, state))
+
+    def actualSize(self, size, mode, state):
+        return size
+
+
+class _SystemIcons:
+    def icon(self, info):
+        return QIcon(_UncachedEngine(info.filePath() if hasattr(info, "filePath") else str(info)))
+
+
+app_exe = os.path.join(base, "OneDrive.exe")
+open(app_exe, "w").close()
+open(os.path.join(od, "setup.exe"), "w").close()
+ctx.icons._os = _SystemIcons()
+ctx.icons._apps.clear()
+ctx.cloud.set_roots([CloudRoot("OneDrive", "OneDrive", od, app_exe, can_pin=True)])
+ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
+ctx.commands.set_view_mode("details")
+tab.navigate(od)
+check(spin(lambda: not tab._loading and any(e.name == "setup.exe" for e in tab.listing.all_entries)),
+      "a program in the OneDrive folder")
+for e in tab.listing.all_entries:
+    e.cloud = states.get(e.name, cloud.NONE) if e.name != "setup.exe" else cloud.LOCAL
+m._cloud_roots.clear()                         # (the folder's root now has its app)
+viewport = tab.view.viewport()
+viewport.repaint()
+check(any(r == app_exe for r in reads) and any(r.endswith("setup.exe") for r in reads),
+      "OneDrive's icon (Badges column) and the program's own icon are drawn")
+reads.clear()
+for _ in range(5):
+    viewport.repaint()
+check(reads == [], f"...and not read again on later repaints ({len(reads)} reads in 5 repaints)")
+e = next(e for e in m.top_entries() if e.name == "setup.exe")
+check(ctx.icons.for_entry(e).cacheKey() == ctx.icons.for_entry(e).cacheKey(), "a program's icon is the same icon each time")
+
 from explorer.ui.context_menu import build_item_menu  # noqa: E402
 entries = [e for e in m.top_entries() if e.name == "report.pdf"]
 labels = [a.text() for a in build_item_menu(ctx, tab, entries).actions()]

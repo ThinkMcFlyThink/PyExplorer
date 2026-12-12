@@ -110,16 +110,22 @@ for mode in ["icons", "list", "tree", "details"]:
 
 print("views draw their items as Qt would")
 # The views draw all their visible items in one go (views/base.py: paint_items, details.py:
-# _paint_rows) instead of Qt calling the delegate per item. Same picture either way.
+# _paint_rows), each cell with FileDelegate.draw_cell, instead of Qt calling the delegate per
+# item and its style drawing each cell. Same picture either way.
 
 
 def drawn(view, own: bool):
+    """The view as it draws itself (own) or as Qt and its style draw it."""
+    delegate = view.itemDelegate()
     for name in ("draws_items", "_draws_rows"):
         if hasattr(view, name):
             setattr(view, name, (lambda: True) if own else (lambda: False))
+    if not own:
+        delegate._paint_fast = lambda *a: False
     image = view.viewport().grab().toImage()
     for name in ("draws_items", "_draws_rows"):
         view.__dict__.pop(name, None)
+    delegate.__dict__.pop("_paint_fast", None)
     return image
 
 
@@ -142,6 +148,25 @@ for mode in ["details", "icons", "list", "columns"]:
     ctx.commands.zoom(-1)
     view.clearSelection()
     view.verticalScrollBar().setValue(0)
+# Regression: a Name column too narrow for the names (or, in Tree, for a sub-folder's indent):
+# names and icons spilled into the next column - overlapping it, or cut off by its row background.
+for mode in ("tree", "details"):
+    ctx.commands.set_view_mode(mode)
+    spin(timeout=0.15)
+    view = tab.view
+    if mode == "tree":
+        view.expand(tab.qmodel.index_for_path(f1))
+        spin(lambda: tab.qmodel.rowCount(tab.qmodel.index_for_path(f1)) > 0, 3)
+    header = view.column_header()
+    wide = header.sectionSize(0)
+    for width in (24, 44, 70):
+        header.resizeSection(0, width)
+        spin(timeout=0.05)
+        check(drawn(view, True) == drawn(view, False), f"{mode} view with a {width} px Name column: nothing spills "
+              "into the next column (as Qt draws it)")
+    header.resizeSection(0, wide)
+    if mode == "tree":
+        view.collapseAll()
 ctx.commands.set_view_mode("details")
 spin(timeout=0.1)
 
@@ -513,9 +538,13 @@ def terminal_on_screen_matches() -> bool:
     spin(timeout=0.1)
     vp = term.viewport()
     origin = vp.mapTo(main, QPoint(0, 0))
-    screen = app.primaryScreen().grabWindow(main.winId(), origin.x(), origin.y(), vp.width(), vp.height()).toImage()
-    fresh = vp.grab().toImage()
-    return screen.convertToFormat(fresh.format()) == fresh
+
+    def on_screen():
+        return app.primaryScreen().grabWindow(main.winId(), origin.x(), origin.y(), vp.width(), vp.height()).toImage()
+    now = on_screen()
+    vp.repaint()                                  # (both read the same way: right at any screen scale)
+    spin(timeout=0.05)
+    return now == on_screen()
 
 
 term.feed("".join(f"\x1b[3{n % 8}mline {n}\x1b[0m {'x' * (n % 50)}\r\n" for n in range(120)))
