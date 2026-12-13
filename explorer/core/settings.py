@@ -79,7 +79,7 @@ DEFAULTS: Dict[str, Any] = {
         # Where each utility opens: window (its own, the default) | tab. Its button moves it any time.
         # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
         "search": "window", "rename": "window", "history": "window", "activity": "window",
-        "settings": "window", "usage": "window",
+        "settings": "window", "usage": "window", "duplicates": "window",
         "geometry": {},           # each window's size and place
     },
     "tabs": {
@@ -119,6 +119,27 @@ DEFAULTS: Dict[str, Any] = {
         "max_results": 250_000,   # a search stops listing after this many results
     },
     "lists": {},                  # each utility list's columns: {list: {order, hidden, widths}} (ui/columns.py)
+    "duplicates": {
+        # Duplicates (ui/duplicates/): what you set in it, remembered.
+        "match": "name",          # name (name and size) | content (checksums: finds renamed files)
+        "similar": 80,            # %: folders at least this alike are a match...
+        "climb": 90,              # %: ...folded into their parents' match when those are at least this alike
+        "ignore": ["Thumbs.db", "desktop.ini", ".DS_Store", "._*", ".localized", "ehthumbs.db"],
+        "ignore_under_kb": 4,     # files smaller than this don't count when comparing folders
+        "min_folder_mb": 1,       # folders smaller than this are left out
+        "group_parents": True,    # group matches whose parents hold several of them
+        "files_min_mb": 1,        # Files: files smaller than this are left out
+        "files_kind": "all",      # all | image | video | audio | document | archive | code | executable
+        "files_skip_folders": True,   # skip files inside the duplicate folders listed
+        "files_skip_cloud": True, # skip cloud-only files (checking them would download them)
+        "files_links": False,     # count hard links to one file as duplicates
+        "files_hidden": False,    # hidden and system files
+        "keep": "oldest",         # Files: tick all but the oldest | newest | shortest | first
+        "keep_in": [],            # Files: always keep copies in these folders
+        "rule": "newest",         # Merge: if a file differs, keep newest | largest | target (the copy merged into) | all | manual
+        "naming": "letter",       # Merge: extra versions named with the copy's letter "x (B).ext" | date | folder
+        "treemap": True,          # Merge: show the treemap
+    },
     "usage": {
         # Disk usage (ui/utility/usage_tab.py).
         "share_index": True,      # read folders through the search indexes: what one has read, the other reuses

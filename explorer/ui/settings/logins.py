@@ -7,7 +7,7 @@ press Forget.
 """
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core.settings_schema import matches
@@ -28,8 +28,9 @@ class LoginsPage(QWidget):
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        from ..columns import FillColumn
+        self.table.setColumnWidth(1, 160)
+        FillColumn(self.table, lambda: 0)        # (the server takes the room left; both can be resized)
         self.table.itemSelectionChanged.connect(self._update)
         layout.addWidget(self.table)
         row = QHBoxLayout()

@@ -27,14 +27,16 @@ DEFAULT_ORDER = ["name", "badges", "size", "type", "modified", "status"]
 
 
 def file_view_columns(visible: List[str]):
-    """The file views' columns as the column list shows them (ui/columns.py): Name first and
-    fixed, the shown ones in their order, then the others."""
+    """The file views' columns as the column list shows them (ui/columns.py): the shown ones in
+    their order - Name among them, always shown, wherever you put it - then the others."""
     from ..columns import Column
     from ..models.file_model import COLUMN_TITLES
-    shown = [c for c in visible if c in OPTIONAL_COLUMNS]
+    shown = [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS or c == "name"]
+    if "name" not in shown:
+        shown.insert(0, "name")
     hidden = [c for c in DEFAULT_ORDER if c in OPTIONAL_COLUMNS and c not in shown]
-    return ([Column("name", COLUMN_TITLES["name"], True, True)] +
-            [Column(c, COLUMN_TITLES.get(c, c), c in shown) for c in shown + hidden])
+    return [Column(c, COLUMN_TITLES.get(c, c), True, c == "name") for c in shown] + \
+        [Column(c, COLUMN_TITLES.get(c, c), False) for c in hidden]
 
 
 class FileViewColumns:
@@ -55,13 +57,14 @@ class _ColumnsMixin:
     """Header behaviour shared by DetailsView and TreeView."""
 
     def setup_columns(self) -> None:
-        from ..columns import prepare_header
-        # Drag a header to move its column (all but Name, which stays first), right-click it to
-        # choose the columns; bold titles, the scroll bar below the header - as every list.
+        from ..columns import FillColumn, prepare_header
+        # Drag a header to move its column (any of them, Name too), right-click it to choose the
+        # columns; bold titles, the scroll bar below the header - as every list. Every column can
+        # be resized; the last one takes the room left (FillColumn).
         header = prepare_header(self, self.column_layout)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(True)
-        header.setStretchLastSection(True)
+        self._filler = FillColumn(self)
         header.sectionClicked.connect(self._on_header_clicked)
         header.sectionResized.connect(self._on_section_resized)
         header.sectionMoved.connect(self._on_section_moved)
@@ -86,8 +89,32 @@ class _ColumnsMixin:
         for i, col in enumerate(self.columns()):
             self.column_header().setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
             self.setColumnWidth(i, int(widths.get(col, 120)))
+        self.place_name()
+        self._filler.fill()
         self._applying_widths = False
         self.update_sort_indicator()
+
+    def place_name(self) -> None:
+        """Show Name where you put it. The model always has it first (column 0 is the name, for
+        renaming, dragging and the tree's arrows); only where the header SHOWS it moves. A search's
+        Location and Matching line stay right after it."""
+        header, cols = self.column_header(), self.columns()
+        if not cols or header.count() != len(cols):
+            return
+        visible = list(self.ctx.settings.get("view.visible_columns", DEFAULT_ORDER[:5]))
+        before = [c for c in visible[:visible.index("name")] if c in cols] if "name" in visible else []
+        group = [0] + [i for i, c in enumerate(cols) if c in ("location", "match")]
+        rest = [i for i in range(len(cols)) if i not in group]
+        first = [cols.index(c) for c in before]
+        target = first + group + [i for i in rest if i not in first]
+        moving, self._moving_back = self._moving_back, True
+        try:
+            for v, logical in enumerate(target):
+                if header.visualIndex(logical) != v:
+                    header.moveSection(header.visualIndex(logical), v)
+        finally:
+            self._moving_back = moving
+        self._filler.fill()
 
     def update_sort_indicator(self) -> None:
         if self.model() is None:
@@ -108,10 +135,13 @@ class _ColumnsMixin:
             self._save_timer.start()
 
     def _save_widths(self) -> None:
+        from ..columns import last_shown
         widths = dict(self.ctx.settings.get("view.columns", {}))
         cols = self.columns()
-        for i, col in enumerate(cols[:-1]):          # the last column stretches; don't store it
-            widths[col] = self.columnWidth(i)
+        filled = last_shown(self.column_header())
+        for i, col in enumerate(cols):
+            if i != filled:                          # the last column fills the room left; don't store it
+                widths[col] = self.columnWidth(i)
         self.ctx.settings.set("view.columns", widths)
 
     def _on_section_moved(self, _logical: int, _old: int, _new: int) -> None:
@@ -129,6 +159,7 @@ class _ColumnsMixin:
         finally:
             self._moving_back = False
         self.ctx.commands.set_column_order(order)
+        self.place_name()                            # (the model keeps Name first: show it where it went)
 
 
 class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
@@ -211,8 +242,8 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
                 columns.append((logical, x, width))
         if not columns:
             return
-        span_left = columns[0][1]
-        span_width = columns[-1][1] + columns[-1][2] - span_left
+        span_left = min(x for _l, x, _w in columns)              # (columns can be in any order on screen)
+        span_width = max(x + w for _l, x, w in columns) - span_left
         delegate = self.itemDelegate()
         palette = delegate._palette(self)
         hover_colour = palette[5]
@@ -264,6 +295,7 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
         self.setSortingEnabled(False)            # the tab sorts (folders-first, natural order)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.setIndentation(18)
+        self.setTreePosition(0)                  # the arrows go with Name (column 0), wherever it is shown
         self.setup_columns()
         self._expanded = set()
         self.expanded.connect(self._on_expanded)

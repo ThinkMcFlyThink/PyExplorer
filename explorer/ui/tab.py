@@ -579,6 +579,8 @@ class BrowserTab(ViewHost, QWidget):
     def _on_setting_changed(self, key: str, value=None) -> None:
         if key == "view.visible_columns":
             self._update_columns()
+            if self.view is not None and hasattr(self.view, "place_name"):
+                self.view.place_name()               # (Name moved, the others not: no new model columns)
         elif key in ("view.thumbnails", "view.list_cell_width") and self.view is not None:
             self.view.apply_zoom()
         elif key == "view.alternate_rows" and self.view is not None and self.view_mode in ("details", "tree"):

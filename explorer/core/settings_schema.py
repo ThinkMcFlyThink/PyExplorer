@@ -191,6 +191,7 @@ PAGES: List[Page] = [
             S("utilities.history", "History (Ctrl+H)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.activity", "Activity (Ctrl+Shift+J)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.usage", "Disk usage", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.duplicates", "Duplicates", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.settings", "Settings (Ctrl+,)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("transfers.show_in", "Transfers (Ctrl+J)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("archives.compress_in", "Compress", "", kind="choice", options=_WINDOW_OR_TAB),
@@ -368,7 +369,10 @@ INTERNAL = {
     "info_panel.visible", "info_panel.collapsed",
     "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",
     "terminal.colors",            # (Settings -> Terminal -> Colours: ui/settings/terminal_colours.py)
-}
+} | {f"duplicates.{key}" for key in (     # (set in the Duplicates utility itself, and remembered)
+    "match", "similar", "climb", "ignore", "ignore_under_kb", "min_folder_mb", "group_parents", "files_min_mb",
+    "files_kind", "files_skip_folders", "files_skip_cloud", "files_links", "files_hidden", "keep", "keep_in",
+    "rule", "naming", "treemap")}
 
 
 def pages(platform: Optional[str] = None) -> List[Page]:

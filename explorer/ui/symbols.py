@@ -665,6 +665,12 @@ def _treemap(c: Canvas) -> None:
     c.line((11.5, 7), (11.5, 13.5))
 
 
+@shape("duplicates")
+def _duplicates(c: Canvas) -> None:
+    c.rect(1.75, 1.75, 8.5, 9.5, 1.5)            # two pages, one over the other: copies
+    c.line((12.25, 5), (14.25, 5), (14.25, 14.25), (5.75, 14.25), (5.75, 13.25))
+
+
 @shape("link-arrow")
 def _link_arrow(c: Canvas) -> None:
     c.line((4, 12), (12, 4))

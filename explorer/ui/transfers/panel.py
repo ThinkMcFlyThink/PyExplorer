@@ -25,13 +25,13 @@ from typing import Dict, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, 
                                QLabel, QProgressBar, QPushButton, QSplitter, QTableView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from ...core import transfer_model as tm
 from ...core.formatting import human_size, human_time
-from ..columns import manage_columns
+from ..columns import SORT_ROLE, manage_columns
 from .files_model import FILTERS, TransferFilesModel
 from .speed_plot import SpeedPlot
 
@@ -206,11 +206,7 @@ class TransferPanel(QWidget):
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
-        th = self.table.horizontalHeader()
-        th.setStretchLastSection(True)
-        manage_columns(self.table, ctx, "transfer_files", fixed=2, widths={1: 420, 2: 90})
-        th.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        th.resizeSection(0, 30)
+        manage_columns(self.table, ctx, "transfer_files", fixed=2, widths={0: 30, 1: 420, 2: 90})
         self.table.doubleClicked.connect(self._open_file_folder)
         self.table.setVisible(self.files_cb.isChecked())
         d.addWidget(self.table, 1)
@@ -245,6 +241,9 @@ class TransferPanel(QWidget):
             for col, text in enumerate(values):
                 if item.text(col) != text:
                     item.setText(col, text)
+            item.setData(3, SORT_ROLE, t.total_bytes)                  # (sorting: by value, not by text)
+            item.setData(4, SORT_ROLE, t.average_speed if t.done_bytes else None)
+            item.setData(5, SORT_ROLE, t.started)
             for col in (0, 6):
                 item.setForeground(col, QColor(pal.get(colour, "#888888")))
             item.setToolTip(1, "\n".join(t.sources) + f"\n→ {t.dest}")

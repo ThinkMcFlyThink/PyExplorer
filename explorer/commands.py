@@ -524,6 +524,16 @@ class Commands:
             path = dirs[0].path if len(dirs) == 1 else (tab.current_folder if tab else None)
         self.area.active_panel.open_utility("usage", {"path": path or home(), "scan": True})
 
+    def open_duplicates(self, paths: Optional[List[str]] = None) -> None:
+        """Duplicates: copies of folders (to merge into one) and duplicate files, in the selected
+        folders (or the current folder) - a window of its own or a tab."""
+        if paths is None:
+            dirs = [e.path for e in self._selection() if e.is_dir]
+            tab = self.active_tab()
+            paths = dirs or ([tab.current_folder] if tab is not None and tab.current_folder else [])
+        paths = [p for p in paths if p and self.ctx.vfs.resolve(p).is_local] or [home()]
+        self.area.active_panel.open_utility("duplicates", {"places": paths, "scan": True})
+
     def compress_selected(self, paths: Optional[List[str]] = None) -> None:
         """The Compress window / tab with the selected items (or empty, to add some)."""
         paths = [p for p in self._selected_paths(paths) if self.ctx.vfs.resolve(p).is_local]
@@ -741,12 +751,14 @@ class Commands:
 
     def set_column_order(self, order: List[str]) -> None:
         """The columns were dragged into a new order (a header, or the column list): every
-        Details and Tree view follows. Name stays first; columns only some views have (a
+        Details and Tree view follows. Name can be anywhere; columns only some views have (a
         search's Location) are not part of it."""
         cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
-        moved = [c for c in order if c in cols and c != "name"]
-        rest = [c for c in cols if c not in moved and c != "name"]
-        new = ["name"] + moved + rest
+        if "name" not in cols:
+            cols.insert(0, "name")
+        moved = [c for c in order if c in cols]
+        rest = [c for c in cols if c not in moved]
+        new = moved + rest
         if new != cols:
             self.ctx.settings.set("view.visible_columns", new)
 

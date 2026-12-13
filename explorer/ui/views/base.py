@@ -235,7 +235,8 @@ class FileDelegate(QStyledItemDelegate):
             self._draw_icon(painter, icon, icon_rect, x, y, _ICON_SELECTED if selected else _ICON_NORMAL,
                             _ICON_ON if state & _OPEN_I else _ICON_OFF)
         if text:
-            painter.setPen((select_fg if state & _ACTIVE_I else fg) if selected else dim if dimmed else fg)
+            painter.setPen((select_fg if state & _ACTIVE_I else fg) if selected else
+                           dimmed if isinstance(dimmed, QColor) else dim if dimmed else fg)
             painter.setFont(font)
             box = text_rect.translated(x, y)
             if wrap:

@@ -1,6 +1,6 @@
 """
 Utility windows - any utility tab (Search, Rename, History, Activity, Settings,
-Disk usage) in a window of its own, like Transfers and Compress.
+Disk usage, Duplicates) in a window of its own, like Transfers and Compress.
 
     ctx.utilities.wants_window("search")       Settings -> Behaviour -> Utilities: window or tab?
     ctx.utilities.open_window(kind, state)     a new window (or the open one, for those there is one of)
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QVBoxLayout, QWidget
 from ... import APP_NAME
 
 # Utilities that can live in a window this way (Transfers and Compress have their own).
-WINDOWABLE = ("search", "rename", "history", "activity", "settings", "usage")
+WINDOWABLE = ("search", "rename", "history", "activity", "settings", "usage", "duplicates")
 SINGLE = ("history", "activity", "settings")          # only one of these at a time
 
 

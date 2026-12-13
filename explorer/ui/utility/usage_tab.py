@@ -44,7 +44,8 @@ from ...core.formatting import ago, human_size
 from ...core.tasks import Cancelled, CancelToken
 from ...services.disk_usage import Node, Scan, from_index
 from ...services.file_index import Cancelled as IndexCancelled
-from ..columns import manage_columns
+from ..columns import manage_columns, sort_spec, sorted_by
+from ..treemap_layout import pixel_box as _box, squarify  # noqa: F401 - (squarify: shared, and tested here)
 from .base import UtilityTab
 
 COLUMNS = ["Name", "% of folder", "Size", "On disk", "Files", "Folders"]
@@ -93,15 +94,32 @@ class _Row:
     def path(self) -> str:
         return self.node.path if self.node is not None else self.owner.file_path(self.index)
 
-    def children(self) -> List["_Row"]:
+    def children(self, spec: Optional[tuple] = None) -> List["_Row"]:
+        """The folder's rows: biggest first - or as a click on a header asked (``spec``)."""
         if self._children is None:
             node = self.node
             items: List[Tuple[int, int, object]] = [(d.size, 0, d) for d in node.dirs]
             items += [(size, 1, i) for i, size in enumerate(node.fsizes)]
             items.sort(key=lambda t: t[0], reverse=True)
+            if spec is not None:
+                items = sorted_by(items, lambda t, col: _cell_key(node, t, col), spec)
             self._children = [_Row(node, ref if kind == 0 else None, ref if kind == 1 else -1, self, n)
                               for n, (_s, kind, ref) in enumerate(items)]
         return self._children
+
+
+def _cell_key(node: Node, item: tuple, column: int):
+    """What a row of the tree sorts by, per column (Name, % of folder, Size, On disk, Files, Folders)."""
+    size, kind, ref = item
+    if column == 0:
+        return ref.name if kind == 0 else node.fnames[ref]
+    if column in (1, 2):
+        return size
+    if column == 3:
+        return ref.alloc if kind == 0 else node.fallocs[ref]
+    if column == 4:
+        return ref.files if kind == 0 else None
+    return ref.folders if kind == 0 else None
 
 
 class UsageModel(QAbstractItemModel):
@@ -111,6 +129,11 @@ class UsageModel(QAbstractItemModel):
         self.scan: Optional[Scan] = None
         self._top: List[_Row] = []
         self._entries = {}
+        self._sort: Optional[tuple] = None        # a click on a header (ui/columns.py); None: biggest first
+
+    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
+        self._sort = sort_spec(column, order)
+        self.set_scan(self.scan)                  # (rows are sorted as they are made)
 
     def set_scan(self, scan: Optional[Scan]) -> None:
         self.beginResetModel()
@@ -123,7 +146,7 @@ class UsageModel(QAbstractItemModel):
         return index.internalPointer() if index.isValid() else None
 
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
-        rows = self._top if not parent.isValid() else parent.internalPointer().children()
+        rows = self._top if not parent.isValid() else parent.internalPointer().children(self._sort)
         if 0 <= row < len(rows) and 0 <= column < len(COLUMNS):
             return self.createIndex(row, column, rows[row])
         return QModelIndex()
@@ -140,7 +163,7 @@ class UsageModel(QAbstractItemModel):
         if parent.column() > 0:
             return 0
         row = parent.internalPointer()
-        return len(row.children()) if row.is_dir else 0
+        return len(row.children(self._sort)) if row.is_dir else 0
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return len(COLUMNS)
@@ -213,12 +236,12 @@ class UsageModel(QAbstractItemModel):
         row = self._top[0]
         index = self.createIndex(0, 0, row)
         for step in chain[1:]:
-            row = next((r for r in row.children() if r.node is step), None)
+            row = next((r for r in row.children(self._sort) if r.node is step), None)
             if row is None:
                 return QModelIndex()
             index = self.createIndex(row.number, 0, row)
         if file_index is not None:
-            row = next((r for r in row.children() if r.node is None and r.index == file_index), None)
+            row = next((r for r in row.children(self._sort) if r.node is None and r.index == file_index), None)
             if row is None:
                 return index
             index = self.createIndex(row.number, 0, row)
@@ -271,62 +294,6 @@ class _PercentDelegate(QStyledItemDelegate):
 # ======================================================================
 # The treemap
 # ======================================================================
-def squarify(areas: List[float], rect: QRectF) -> List[QRectF]:
-    """Rectangles for ``areas`` (biggest first, adding up to rect's area), as square as possible
-    (Bruls, Huizing & van Wijk's "squarified treemaps")."""
-    out: List[QRectF] = []
-    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
-    i, row = 0, []
-
-    def worst(items: List[float], side: float) -> float:
-        s = sum(items)
-        if s <= 0 or side <= 0:
-            return float("inf")
-        return max(max(side * side * a / (s * s), (s * s) / (side * side * a)) for a in items if a > 0)
-
-    def place(items: List[float]) -> None:
-        nonlocal x, y, w, h
-        s = sum(items)
-        if w >= h:                                     # a column along the left
-            width = s / h if h else 0
-            yy = y
-            for a in items:
-                hh = a / width if width else 0
-                out.append(QRectF(x, yy, width, hh))
-                yy += hh
-            x, w = x + width, w - width
-        else:                                          # a row along the top
-            height = s / w if w else 0
-            xx = x
-            for a in items:
-                ww = a / height if height else 0
-                out.append(QRectF(xx, y, ww, height))
-                xx += ww
-            y, h = y + height, h - height
-
-    while i < len(areas):
-        side = min(w, h)
-        candidate = row + [areas[i]]
-        if not row or worst(candidate, side) <= worst(row, side):
-            row = candidate
-            i += 1
-        else:
-            place(row)
-            row = []
-    if row:
-        place(row)
-    return out
-
-
-def _box(rect: QRectF) -> QRect:
-    """What a block covers on screen: its rect on whole pixels (square edges stay crisp),
-    less one pixel at the right and bottom - the gap that sets it apart from the next."""
-    left, top = round(rect.left()), round(rect.top())
-    width, height = round(rect.right()) - left, round(rect.bottom()) - top
-    gap = 1 if width > 2 and height > 2 else 0
-    return QRect(left, top, max(0, width - gap), max(0, height - gap))
-
-
 class _Block:
     __slots__ = ("rect", "node", "index", "folder", "colour", "name")
 
@@ -551,6 +518,56 @@ class Treemap(QWidget):
             self.opened.emit(block.node)
 
 
+def load_tree(ctx, root: str, token: CancelToken, report=lambda text: None, fresh: bool = False,
+              updating: bool = False) -> Tuple[Scan, bool]:
+    """(the folder tree of ``root``, whether it is older than "Re-read the disk after"), for Disk
+    usage and Duplicates. Shared with Search (the default), it comes from a search index that holds
+    the folder, without reading the disk; otherwise the disk is read (and becomes an index Search
+    uses). ``fresh``: read the disk now. ``report(text)``: progress, from the worker thread.
+    Blocking: run it in a worker. Raises Cancelled / OSError."""
+    fs = ctx.vfs.resolve(root)
+    remote = None if fs.is_local else fs
+    search = getattr(ctx, "search", None)
+    manager = search.indexes if search is not None and ctx.settings.get("usage.share_index", True) else None
+    lead = ["Reading the disk again · " if updating else "Read "]
+
+    def scan_progress(s: Scan) -> None:
+        report(f"{lead[0]}{s.files:,} files in {s.folders:,} folders ({human_size(s.bytes)}) · {s.current}")
+
+    def index_progress(st) -> None:
+        files = max(0, st.entries - st.folders)
+        report(f"{lead[0]}{files:,} files in {st.folders:,} folders ({human_size(st.bytes)}) · {st.current}")
+
+    began = time.time()
+    if manager is None:                            # sharing is off: a scan of its own
+        return Scan(root, remote).run(token, scan_progress), False
+    if not remote:
+        try:
+            os.stat(root)
+        except OSError as exc:
+            raise OSError(f"Can't read {root}: {exc.strerror or exc}") from exc
+    if not manager.ensure_loaded(lambda: token.cancelled):
+        raise Cancelled()
+    if not fresh:
+        idx = manager.index_for(root)
+        if idx is not None:
+            scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
+            if scan is not None:
+                return scan, manager.is_stale(idx)
+    if manager.building(root):
+        lead[0] = "Search is reading this folder - sharing it · "
+    try:
+        idx = manager.build(root, token, index_progress)
+    except IndexCancelled:
+        raise Cancelled() from None
+    manager.announce(root)                          # open Search tabs: a new index is there
+    scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
+    if scan is None:                                # (not something an index can hold)
+        return Scan(root, remote).run(token, scan_progress), False
+    scan.source, scan.started = "disk", began
+    return scan, False
+
+
 # ======================================================================
 # The utility
 # ======================================================================
@@ -614,6 +631,7 @@ class UsageTab(UtilityTab):
         self.model = UsageModel(ctx, self)
         self.tree = QTreeView(top)
         self.tree.setModel(self.model)
+        self.model.modelReset.connect(lambda: self.tree.expand(self.model.index(0, 0)))    # (re-sorted: open)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -722,11 +740,6 @@ class UsageTab(UtilityTab):
             self.cancel()
         self.root_path = path or self.root_path
         root = self.root_path
-        fs = self.ctx.vfs.resolve(root)
-        remote = None if fs.is_local else fs
-        search = getattr(self.ctx, "search", None)
-        manager = search.indexes if search is not None and self.ctx.settings.get("usage.share_index", True) \
-            else None
         token = self._token = CancelToken()
         self._scanning = True
         updating = self.scan is not None and self.scan.root_path == root     # it stays on show meanwhile
@@ -738,48 +751,11 @@ class UsageTab(UtilityTab):
             self.header.set_subtitle(root)
         self.updated()
         post = self.ctx.dispatcher.post
-        lead = ["Reading the disk again · " if updating else "Read "]
 
-        def scan_progress(s: Scan) -> None:
-            text = f"{lead[0]}{s.files:,} files in {s.folders:,} folders ({human_size(s.bytes)}) · {s.current}"
+        def report(text: str) -> None:
             post(lambda: self._progress(token, text))
 
-        def index_progress(st) -> None:
-            files = max(0, st.entries - st.folders)
-            text = f"{lead[0]}{files:,} files in {st.folders:,} folders ({human_size(st.bytes)}) · {st.current}"
-            post(lambda: self._progress(token, text))
-
-        def work():
-            began = time.time()
-            if manager is None:                            # sharing is off: a scan of its own
-                return Scan(root, remote).run(token, scan_progress), False
-            if not remote:
-                try:
-                    os.stat(root)
-                except OSError as exc:
-                    raise OSError(f"Can't read {root}: {exc.strerror or exc}") from exc
-            if not manager.ensure_loaded(lambda: token.cancelled):
-                raise Cancelled()
-            if not fresh:
-                idx = manager.index_for(root)
-                if idx is not None:
-                    scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
-                    if scan is not None:
-                        return scan, manager.is_stale(idx)
-            if manager.building(root):
-                lead[0] = "Search is reading this folder - sharing it · "
-            try:
-                idx = manager.build(root, token, index_progress)
-            except IndexCancelled:
-                raise Cancelled() from None
-            manager.announce(root)                          # open Search tabs: a new index is there
-            scan = from_index(idx, root, token, fs=remote, progress=scan_progress)
-            if scan is None:                                # (not something an index can hold)
-                return Scan(root, remote).run(token, scan_progress), False
-            scan.source, scan.started = "disk", began
-            return scan, False
-
-        self.ctx.runner.submit(work, pool="misc",
+        self.ctx.runner.submit(lambda: load_tree(self.ctx, root, token, report, fresh, updating), pool="misc",
                                on_done=lambda result: self._done(token, result),
                                on_error=lambda exc: self._failed(token, exc))
 

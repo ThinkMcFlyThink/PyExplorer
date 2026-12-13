@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QMenu,
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QKeySequenceEdit, QLabel, QMenu,
                                QPushButton, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...actions import plain_label
@@ -87,11 +87,9 @@ class KeyboardPage(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.installEventFilter(self)
-        h = self.tree.header()
-        h.setStretchLastSection(False)
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        h.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        from ..columns import FillColumn
         self.tree.setColumnWidth(1, 200)
+        FillColumn(self.tree, lambda: 0)         # (the command takes the room left; both can be resized)
         layout.addWidget(self.tree)
         self._items: Dict[str, QTreeWidgetItem] = {}
         self._fill()

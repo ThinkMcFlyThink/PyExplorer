@@ -30,7 +30,7 @@ pip install -r requirements.txt
 ```
 
 **Required:** `PySide6` (the interface) and `pyte` (the terminal).
-**Optional:** `smbprotocol` for SMB/Samba shares (TrueNAS, Synology, Windows...),
+**Optional:** `xxhash` for faster checksums in Duplicates, `smbprotocol` for SMB/Samba shares (TrueNAS, Synology, Windows...),
 `paramiko` for SFTP, `send2trash` for the most reliable trash, `pillow` for camera
 details (EXIF) in the Info panel, and on Windows `pywinpty` for a full terminal.
 Without them everything else still works. The network libraries are only loaded at the
@@ -44,7 +44,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 
 | | |
 |---|---|
-| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. **Drag box**: press on empty space (in Details and Tree, anywhere beside an item's icon and name) and drag. Everything the shaded box touches is selected; Ctrl or Shift adds to the selection, and holding it past an edge scrolls. It uses the theme's accent colour. **Columns**: drag a header to move its column, or right-click a header to tick columns on and off and drag them into order (Name stays first). Every list with columns works the same way - Disk usage, History, Activity, Rename, Transfers, Compress and Extract too - and each remembers its own columns, their order and widths. **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning and badges](#pinning-items-to-the-top-and-badges). |
+| **Views** | Icons, List, Details, **Tree** (expandable folders, like Konqueror/Dolphin), **Columns** (the folders above the current one side by side, like macOS Finder; see [Columns view](#columns-view)). The view mode is **global**: switching changes every tab. **Drag box**: press on empty space (in Details and Tree, anywhere beside an item's icon and name) and drag. Everything the shaded box touches is selected; Ctrl or Shift adds to the selection, and holding it past an edge scrolls. It uses the theme's accent colour. **Columns**: drag a header to move its column - any column, Name too - or right-click a header to tick columns on and off and drag them into order (Name is always shown). Every column can be resized; the last one also fills the room left when the window is resized. **Click a header to sort** by that column, again for the other way - sizes, numbers, percentages and dates in their order, names naturally ("file 9" before "file 10"). Every list with columns works the same way - Disk usage, Duplicates, History, Activity, Rename, Transfers, Compress and Extract too - and each remembers its own columns, their order, widths and sort. **Pin** files and folders to the top of their folder (right-click → *Pin to top*); see [Pinning and badges](#pinning-items-to-the-top-and-badges). |
 | **Zoom** | Ctrl + mouse wheel, Ctrl +/−/0, or the status-bar slider. Each view mode remembers its own size. Image thumbnails appear in Icons view. |
 | **Speed** | Listings, search and the filter run off the UI thread and *stream* results in. Qt's views only draw what is on screen, so 100,000-file folders and slow network shares don't freeze the window (measured worst pause ≈ 0.1–0.2 s while 100k files stream in). |
 | **Tabs** | Ctrl+T / Ctrl+W / Ctrl+Shift+T (reopen). Middle-click a folder to open it in a new tab. Drag tabs to reorder. **Drag a tab to another panel** (out of its bar - sideways towards the panel next door works too) and drop it on that panel's tabs, where a mark shows its place, or anywhere on its folder. A tab on another computer (SFTP, SMB, FTP, a mounted network share or mapped drive) has a small globe on its icon. **Vertical tabs**: the same tabs turned on their side, down the left or right of each panel, or a list with a row per tab (*Settings → Behaviour → Tabs*). |
@@ -64,6 +64,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Cloud files** | OneDrive, Dropbox, Google Drive and iCloud folders are detected automatically. Each file gets a small badge showing the sync app's own icon, taken from the installed program: **greyed out + faded file** = cloud only, **full colour** = on this device, **full colour + dot** = always kept on this device. The tooltip and an optional **Status** column (right-click the column header) say it in words. On Windows, right-click → *Always keep on this device* / *Free up space*. Thumbnails and checksums never download cloud-only files by accident. *Show in system file manager* opens Explorer/Finder for OneDrive extras like Share or Version history. See [Cloud files](#cloud-files) below. |
 | **Network** | **SMB/Samba** (TrueNAS, Synology, QNAP, Windows PCs), SFTP, FTP and FTPS, saved like WinSCP's site manager (Connect… button), or just typed in the address bar. Copy, paste, drag, search and the filter work like on any other folder. Shares already mounted by your system (Nemo/GVFS, `/etc/fstab`, `mount`, rclone) show up by themselves under Computer and in the sidebar's Network section. See [Network shares](#network-shares-smb--truenas). |
 | **Disk usage** | What takes up the space, in the spirit of WizTree: a folder tree biggest first with % bars, file types, the largest files and a **treemap**. Right-click a folder or drive → *Analyse disk usage*. See [Disk usage](#disk-usage). |
+| **Duplicates** | **Copies of folders**, even when they aren't exact (a Thumbs.db or a few extra photos don't hide a backup), listed as the **largest match** found, then **merged into one**: choose the copy to merge into, which version to keep when a file is different, and check every file in a table and a treemap. Also **duplicate files**, found in three passes. Right-click folders → *Find duplicates*. **Test build: nothing is merged or deleted yet.** See [Duplicates](#duplicates). |
 | **Pods** | Folders of **links**: copy or drop files and folders into a Pod and they appear there without moving; deleting a Pod removes only the links. See [Pods](#pods). |
 | **Archives** | Zip, 7z, RAR, tar, ISO… **open like folders** (double-click): browse, open files, copy things out. **Extract** with a preview of the result (new folders, files that already exist, what is renamed), or *Extract here*. **Compress** to zip, 7z or tar in a window or a tab, with level, password, split volumes and exclusions. See [Archives](#archives-zip-7z-tar). |
 | **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, conflict dialog (replace / skip / keep both), **pasted items are selected** when they arrive, progress + cancel in the status bar, properties with folder size and SHA-256. |
@@ -95,7 +96,7 @@ entry to insert it).
 
 ## Utility tabs
 
-Search, Rename, History, Activity, Settings and Disk usage open in **a window of their own** by
+Search, Rename, History, Activity, Settings, Disk usage and Duplicates open in **a window of their own** by
 default, like Transfers and Compress. Each has a button to move it into the main window **as a
 tab** ("Open as tab") and back ("Open in a window"), and *Settings → Behaviour → Utilities open
 in* chooses where each one starts. As tabs they sit in the tab bar beside folder tabs, can be
@@ -479,6 +480,115 @@ Folders the index leaves out (*Never index*) are still read, so the totals are a
 *Settings → Search → Share what is read with Disk usage* turns sharing off; Disk usage then
 reads on its own every time.
 
+## Duplicates
+
+*Tools → Duplicates…*, or right-click one or more folders (or empty space) → **Find duplicates**. It
+looks in any number of places (*Choose where to look…*), read like Disk usage reads them: through
+the [search index](#the-search-tab-ctrlf) when there is one, so an indexed folder opens at once.
+
+> **Test build.** Merging, moving to the trash, moving and hard links are worked out and shown,
+> but not carried out: those buttons say what they would do and change nothing (`CHANGES_ENABLED`
+> in `services/duplicates.py`). *Export list…* works.
+
+### Folders: the largest matches
+
+**Folders match when at least 80 % alike**, by size: the bytes in files both have, out of the bytes
+in either. A 90 KB `Thumbs.db` next to 6 GB of photos can't spoil a match, and the files on the list
+under *Leave out these files when comparing* (`Thumbs.db; desktop.ini; .DS_Store; ._*`…) and files
+smaller than 4 KB don't count at all. A folder whose files are all in another folder (an old backup)
+matches too. Files are compared by **name and size** - straight from the index, nothing is read - or
+by **content** (checksums: slower, but renamed files still match).
+
+**Match the parent folders instead when they are at least 90 % alike**: then the parents are the
+match, and the smaller matches inside them are included in it. So each row is the largest matching
+folder found, and a grey line under it says why it is where it is:
+
+| Match | Means |
+|---|---|
+| = **Identical** | every file identical (×3, ×4… for more copies) |
+| ≈ **Identical (ignored files differ)** | identical apart from files left out of the comparison |
+| ⊂ **One contains the other** | everything in one copy is also in the other |
+| ~ **Similar** | at least as alike as the 80 %, with differences |
+| ◫ **Parent folders partly match** | the parents aren't alike enough, but several folders in them match: those are listed under them, and a click merges the parent folders |
+| ↳ **Copy nested inside** | `Recipes\backup\Recipes`: nothing to merge; right-click → *Remove the nested copy* |
+
+Three copies or more are one row (A, B, C under it). A match whose copies are all inside a larger
+match is listed inside it; one with a copy outside it is listed separately, and says so.
+*Verify with checksums* reads the files that name and size say are identical, and marks the row
+*✓ Checksums* (or *Checksums differ*). *Files in every copy*: "1,840 of 1,902". *Merging frees*: what
+merging would move to the trash, counted once.
+
+### Merging copies
+
+A click on a row opens it. First **choose the copy to merge into**: a card per copy shows what it
+has, what only it has, and what happens to it; *Merge into this copy* picks it (the one with the
+most data and the newest changes is suggested). The other copies are merged into it, then moved to
+the trash. Then: **If a file is different in the copies, keep** the newest version, the largest
+version, *C's version (the copy you merge into)*, every version (the extra ones renamed), or the
+version you click in the table. **When more than one version is kept**, the extra ones get the
+copy's letter (`report (B).pdf`), the date (`report (2025-06-02).pdf`) or go in `Other versions\B\`.
+
+The **table** is the merged folder as a tree: a column per copy, the version kept **outlined**.
+Click a version to keep it instead, Ctrl+click to keep it as well. The **treemap** below (*▾ Treemap* hides it) is
+the merged folder itself: what the copy you merge into will hold after merging - only that (files
+left out, renamed or moved files not copied again and ignored files it doesn't have aren't in it),
+each file as big as the version kept, and a folder it doesn't have yet marked *(new, from B)*. Click
+a name (or a block of the treemap) for a panel with a **tick box per version** (or *Keep this
+file in the merged folder*), *Open*, *Show in folder* and *Use the rule again*. It opens in the
+middle of the page; drag its title to move it (it stays there for the next file). *Show* (All, Changes, Copied in, Different, Renamed or
+moved, Already in C, Ignored) filters both.
+
+**Browse the result** (the tab beside *Changes, file by file*) shows the merged folder as it will be,
+to browse like any folder - Icons, List, Details, Tree or Columns, the address bar, opening files -
+before anything is merged. Names are coloured by what happens to them, in the theme's colours: copied
+in or a new folder, a different version kept (or one still to choose), ignored, or already there.
+Point at a name to see where it comes from; opening a file opens the version that would be kept.
+It follows every change of the plan, and nothing in it can be changed (it is `merged://`, a
+read-only place like an archive: `vfs/merged.py`).
+
+At the bottom, what merging does in words, then **Cancel**, **Merge into a new folder…** (instead of
+merging into C: the merged result goes to a new folder you choose, and all the copies go to the
+trash) and **Merge B and C into A**. Merging copies in what the copy merged into lacks, checks each
+copy, and only then moves the other copies to the trash - one failure and nothing is trashed.
+Replaced versions go to the trash too.
+
+**Comparing without reading everything.** Being sure two files are identical means reading every
+byte of both, so the Merge page does it in two steps:
+
+- **Quick comparison, at once:** files with the same size and the same modification time are
+  assumed identical (what rsync and robocopy trust) - nothing is read. Where the dates differ, only
+  the start and end of the files (64 KB each) are read: an edited file almost always differs there.
+  The line above the table says how many files are assumed identical.
+- **Verify with checksums** (the button beside it): checksums of every file in more than one copy -
+  and of every file that has a twin of its size anywhere in the copies, which finds files that were
+  **renamed or moved** ("Already in A as report-final.pdf (renamed): not copied again"; tick one to
+  copy it in anyway). A file whose size no other file has is never read; hard links to one file
+  are read once; checksums already worked out this session (by Verify, Files or an earlier merge)
+  aren't read again; four files are read at a time, with *Pause* and *Stop*. The checksum is
+  xxHash3 when the optional `xxhash` package is installed (several times less work for the
+  processor), otherwise BLAKE2b. Merging always verifies first.
+- **What it found** is said in a line of its own: how many files are identical, how many are
+  different, and which **results changed** from the quick comparison ("1 assumed identical is
+  different after all (app.js)", "3 are renamed or moved copies") - with *Show them* to list just
+  those, marked ⚑.
+- The **Compared** column says for every file how its copies were compared, and whether that is
+  sure: *identical (checksum)*, *different (size)*, *different (start or end)*, or - not verified yet -
+  *probably identical (same size and date)*. A folder row counts what isn't verified yet. Sizes are
+  shown to the byte wherever rounding would make two different sizes look the same (2,730,000 B
+  and 2,730,017 B, not 2.6 MB twice); the panel for one file always gives the exact bytes, which
+  versions are identical ("identical to A"), and *newest* / *largest* only when one really is.
+
+### Files
+
+Duplicate files in **three steps, cheapest first**: the same size (from the index, free), the same
+start and end (64 KB each), the same checksum (xxHash3 if installed, else BLAKE2b). Only files still
+alike after a step are read further, with progress, *Pause* and *Stop*. Files in the matching
+folders are skipped (merging those deals with them, so nothing counts twice), cloud-only files are
+never read (it would download them), and hard links aren't counted as duplicates (they are one file).
+**In each group, keep the** oldest copy, newest copy, copy with the shortest path or first copy
+found **and tick the rest** - always keeping a copy in the folders you list - and every group keeps
+at least one copy unticked whatever you tick.
+
 ## Pods
 
 A **Pod** is a folder of links. *Right-click empty space → Create new → Pod…* (or *File → New Pod…*)
@@ -796,6 +906,7 @@ explorer/
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
     archive.py             archive:///path/x.zip!/inside - a zip, 7z, tar... as a read-only folder
+    merged.py              merged://… - a merge of folder copies (Duplicates), browsable before it is done
     local.py  computer.py  sftp.py  ftp.py   registry.py (path -> FileSystem)
     smb.py                 SMB/Samba shares (smb://)     smb_shares.py  lists a server's shares
     automount.py           mounts /etc/fstab network shares when you open them (Linux)
@@ -811,6 +922,8 @@ explorer/
     archives.py            zip / tar / 7-Zip: list, read, plan + extract (safely), create
     disk_usage.py          Disk usage: totals per folder, types, largest files - from a search index
                            (from_index, shared with Search) or its own parallel scan
+    duplicates.py          Duplicates: matching folders (votes that climb to parents), duplicate files in
+                           three passes, merge plans and carrying them out (switched off: CHANGES_ENABLED)
     pod_links.py           the links in a Pod (symlinks; junctions / hard links on Windows)
     transfer_engine.py     PyExplorer's copy/move: plan, space check, copy+checksum, verify, continue on errors
     block_devices.py       disks plugged in but not mounted (lsblk); mount / unmount / eject (udisksctl)
@@ -854,8 +967,11 @@ explorer/
                            are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
     utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
-                           activity_tab.py, usage_tab.py (Disk usage + its treemap), window.py (any of them in a
-                           window of its own) (+ the registry that also lists the Transfers and Settings tabs)
+                           activity_tab.py, usage_tab.py (Disk usage + its treemap; load_tree), window.py (any of
+                           them in a window of its own) (+ the registry that also lists the Transfers and Settings tabs)
+    duplicates/            the Duplicates utility: tab.py, folders_page.py, files_page.py, merge_page.py (cards,
+                           table, treemap, the panel for one file), common.py (the theme's colours for it)
+    treemap_layout.py      squarified treemap layout, shared by Disk usage and Duplicates
     transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, window.py, tab.py, controller.py
     taskbar.py             taskbar / dock progress (Windows, Unity launcher API, XApp)
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
@@ -932,6 +1048,7 @@ python tests/test_layouts.py       # Columns view, and panel layouts (split righ
 python tests/test_pins.py          # pinning: the store, pinned-first sorting, icons, Tree / Columns, renames
 python tests/test_pods.py          # Pods: links not copies, deleting never touches the originals, the UI
 python tests/test_usage.py         # Disk usage: totals, links not followed, rescans, treemap, sharing with Search, the UI
+python tests/test_duplicates.py    # Duplicates: climbing, grouping, three passes, merge rules and steps, nothing changed, UI
 python tests/test_chrome.py        # utility windows, vertical tabs, tab dragging, split button, outline, panes,
                                    # badges, graph, column order, terminal colours, pasted items selected
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed
@@ -969,6 +1086,9 @@ python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshot
 - Disk usage reads folders one by one (about a million files in 10 s on an SSD, or none at
   all when Search has indexed the folder); it can't read the NTFS master file table the way
   WizTree does.
+- Duplicates is a test build: nothing is merged, moved, linked or deleted. It looks in folders on
+  this computer and mounted drives (not SFTP / SMB addresses). Renamed and moved files are found by
+  *Verify with checksums*, not by the quick comparison.
 - Utility windows (Search, Rename… in a window of their own) are not reopened at start-up;
   as tabs they are.
 - Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them

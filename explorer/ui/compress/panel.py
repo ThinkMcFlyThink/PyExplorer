@@ -31,7 +31,7 @@ from typing import Dict, List
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..columns import manage_columns
@@ -208,8 +208,6 @@ class CompressPanel(QWidget):
         self.list.setRootIsDecorated(False)
         self.list.setUniformRowHeights(True)
         self.list.setHeaderLabels(["Archive", "From", "Size", "Result"])
-        self.list.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.list.header().setStretchLastSection(True)
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
         manage_columns(self.list, self.ctx, "compress", widths={0: 240, 1: 200, 2: 170})
         self.list.currentItemChanged.connect(lambda *_: self.refresh())

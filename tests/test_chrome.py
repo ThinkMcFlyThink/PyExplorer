@@ -343,6 +343,7 @@ check(launched == ['explorer.exe "\\\\nas\\media\\Films\\movie, part 1.mkv"'],
       "a media file is started by Explorer, not as PyExplorer's child (quoted: commas are safe)")
 
 print("columns: drag them into order")
+from PySide6.QtWidgets import QHeaderView  # noqa: E402
 from explorer.ui.columns import ColumnChecklist, ColumnsPopup  # noqa: E402
 
 ctx.settings.set("view.mode", "details")
@@ -353,21 +354,47 @@ spin(lambda: tab.path == root and not tab._loading and tab.view is not None)
 ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
 spin(timeout=0.2)
 header = tab.view.column_header()
-check(header.sectionsMovable() and not header.isFirstSectionMovable(),
-      "column headers can be dragged - all but Name, which stays first")
+check(header.sectionsMovable() and header.isFirstSectionMovable(),
+      "column headers can be dragged - Name too")
+check(all(header.sectionResizeMode(i) == QHeaderView.ResizeMode.Interactive for i in range(header.count())) and
+      not header.stretchLastSection(), "every column can be resized (the last one fills the room left, by hand too)")
+header.resizeSection(header.logicalIndex(header.count() - 1), 50)
+spin(timeout=0.1)
+check(header.sectionSize(header.logicalIndex(header.count() - 1)) == 50, "...the last one as well")
+tab.view.resize(tab.view.width() + 40, tab.view.height())
+spin(timeout=0.1)
+last = header.logicalIndex(header.count() - 1)
+check(header.sectionPosition(last) + header.sectionSize(last) >= tab.view.viewport().width() - 1,
+      "...and it fills the room left when the list is resized")
 header.moveSection(header.visualIndex(tab.qmodel.columns.index("modified")), 1)
 spin(timeout=0.2)
 check(ctx.settings.get("view.visible_columns") == ["name", "modified", "badges", "size", "type"]
       and tab.qmodel.columns == ["name", "modified", "badges", "size", "type"],
       "dragging Modified's header next to Name moves it there (saved, for every view)")
 check(all(header.visualIndex(i) == i for i in range(header.count())), "...and the header matches the columns again")
-header.moveSection(header.visualIndex(tab.qmodel.columns.index("size")), 0)
+header.moveSection(header.visualIndex(0), 2)                     # Name, dragged to third place
 spin(timeout=0.2)
-check(tab.qmodel.columns[0] == "name", "nothing goes before Name")
+check(ctx.settings.get("view.visible_columns") == ["modified", "badges", "name", "size", "type"] and
+      tab.qmodel.columns[0] == "name" and header.visualIndex(0) == 2,
+      "Name can be dragged anywhere: shown third (saved), while the model keeps it as column 0")
+ctx.commands.set_view_mode("tree")
+spin(lambda: tab.view is not None and tab.view.mode == "tree")
+tree_header = tab.view.column_header()
+check(tree_header.visualIndex(0) == 2 and tab.view.treePosition() == 0,
+      "the Tree view shows it there too, with its arrows in the Name column")
+ctx.commands.set_view_mode("details")
+spin(lambda: tab.view is not None and tab.view.mode == "details")
+header = tab.view.column_header()
 popup = ColumnsPopup(tab.view.column_layout(), tab.view)
 listing = popup.list
-check(listing.order() == ["name", "modified", "size", "badges", "type", "status"] or
-      listing.order()[:1] == ["name"], "right-click a header: the columns in their order")
+check(listing.order() == ["modified", "badges", "name", "size", "type", "status"],
+      "right-click a header: the columns in their order, Name among them")
+popup.close()
+ctx.settings.set("view.visible_columns", ["name", "modified", "badges", "size", "type"])
+spin(timeout=0.2)
+check(header.visualIndex(0) == 0, "...and back to the front")
+popup = ColumnsPopup(tab.view.column_layout(), tab.view)
+listing = popup.list
 check(listing.order() == ["name"] + [c for c in ctx.settings.get("view.visible_columns") if c != "name"] + ["status"],
       "...shown ones first, as they are, then the others")
 
@@ -432,6 +459,7 @@ ctx.commands.open_activity()
 ctx.commands.open_rename([os.path.join(root, "notes.txt")])
 ctx.commands.open_transfers()
 ctx.commands.open_disk_usage(root)
+ctx.commands.open_duplicates([root])
 compress = CompressWindow(ctx)
 compress.set_panel(CompressPanel(ctx, compress))
 compress.show()
@@ -446,10 +474,13 @@ for top in app.topLevelWidgets():
             continue                               # (no titles to arrange; Settings' two-column tables are fields)
         lists.append((type(view).__name__, view.window().windowTitle() or type(view.window()).__name__, header))
 odd = [(kind, where) for kind, where, header in lists
-       if not (header.sectionsMovable() and header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
-               and header.font().bold())]
+       if not (header.sectionsMovable() and header.isFirstSectionMovable() and
+               header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu and header.font().bold() and
+               not header.stretchLastSection() and header.sectionsClickable() and header.isSortIndicatorShown() and
+               all(header.sectionResizeMode(i) == QHeaderView.ResizeMode.Interactive for i in range(header.count())))]
 check(any(where == "Compress" for _k, where, _h in lists), "(the Compress window's list is among them)")
-check(len(lists) >= 8 and not odd, f"{len(lists)} lists with columns in the utilities: each can move its columns, "
+check(len(lists) >= 8 and not odd, f"{len(lists)} lists with columns in the utilities: each can move every column (the first too), resize every column, sort by "
+      f"any column with a click, "
       f"choose them with a right-click, and has bold titles {odd}")
 compress.close()
 for window in list(ctx.utilities.windows):

@@ -857,6 +857,8 @@ class SearchTab(ViewHost, UtilityTab):
     def _on_setting(self, key: str, value=None) -> None:
         if key == "view.visible_columns":
             self._update_columns(self.read_spec())
+            if self.view is not None and hasattr(self.view, "place_name"):
+                self.view.place_name()
         elif key in ("view.thumbnails", "view.list_cell_width") and self.view is not None:
             self.view.apply_zoom()
         elif key == "appearance.show_statusbar":

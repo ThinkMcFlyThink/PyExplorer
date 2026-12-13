@@ -1,14 +1,17 @@
 """
 Columns - one way to arrange the columns of every list in PyExplorer.
 
-    drag a header        moves its column (the first columns of a list can be fixed in place)
+    drag a header        moves its column - any column, Name too
     right-click a header the columns, to tick (shown or not) and drag into order (ColumnsPopup)
-    drag a header's edge resizes its column
+    drag a header's edge resizes its column - every column; one of them (the list says which, else the
+                         last) takes the room left when the list is resized (FillColumn)
+    click a header       sorts by that column; again, the other way (sort_key: numbers, sizes, percentages
+                         and dates in their order, names naturally; a list can give exact keys, SORT_ROLE)
     ...and the list remembers its columns: order, shown, widths.
 
 The pieces:
 
-    Column            one column as the list of columns shows it: id, title, shown, fixed
+    Column            one column as the list of columns shows it: id, title, shown, fixed (always shown)
     ColumnChecklist   the columns, ticked if shown; drag a row up or down to move its column
     ColumnsPopup      what a right-click on a header opens: that list, applied as you go
     prepare_header()  what every list's header gets: movable sections, the right-click, bold
@@ -29,15 +32,44 @@ loop of its own, which a pop-up (it closes when the mouse "leaves" it) doesn't s
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
-from PySide6.QtCore import QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QAbstractItemModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QListWidget,
-                               QListWidgetItem, QVBoxLayout)
+                               QListWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+
+from ..core.sorting import natural_key
 
 from .views.header import column_header, match_file_view_header
+
+# A cell's exact sort key, when its text isn't enough (a date written "Today 13:59"): any list can set it.
+SORT_ROLE = Qt.ItemDataRole.UserRole + 90
+# Set (True, column 0) on a QTreeWidget row whose children keep their order whatever the sort (copies A, B, C).
+KEEP_ORDER_ROLE = Qt.ItemDataRole.UserRole + 91
+_UNITS = {"b": 1, "bytes": 1, "byte": 1, "kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30, "tb": 1 << 40, "%": 1}
+_NUMBER = re.compile(r"^[^\w]*?(-?\d[\d,]*(?:\.\d+)?)\s*(bytes|byte|[kmgt]?b|%)?(?![\w:-])", re.IGNORECASE)
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+
+
+def sort_key(value) -> tuple:
+    """How a cell sorts: numbers by value - "1.2 MB" (and KB, GB...), "1,286 of 1,840", "98.9 %" -
+    ISO dates in order, other text naturally ("file 9" before "file 10"), empty cells last."""
+    if value is None or value == "":
+        return (3, 0, ())
+    if isinstance(value, (int, float)):
+        return (0, float(value), ())
+    text = str(value).strip()
+    if _DATE.match(text):
+        return (1, 0, (text,))
+    m = _NUMBER.match(text)
+    if m:
+        number = float(m.group(1).replace(",", ""))
+        return (0, number * _UNITS.get((m.group(2) or "").lower(), 1), natural_key(text))
+    return (2, 0, natural_key(text))
 
 
 @dataclass
@@ -45,7 +77,7 @@ class Column:
     id: str
     title: str
     shown: bool = True
-    fixed: bool = False             # stays where it is, always shown (Name)
+    fixed: bool = False             # always shown (Name) - it can still be moved
 
 
 # ----------------------------------------------------------------------------------- the list
@@ -65,7 +97,8 @@ def _grip_icon(colour: QColor) -> QIcon:
 
 
 class ColumnChecklist(QListWidget):
-    """The columns in their order, each ticked if shown. Fixed columns lead, always shown."""
+    """The columns in their order, each ticked if shown. Any row can be dragged; fixed columns
+    (Name) can't be unticked."""
     changed = Signal(list)          # the shown columns' ids, in order
 
     def __init__(self, ctx=None, parent=None) -> None:
@@ -80,28 +113,23 @@ class ColumnChecklist(QListWidget):
         self._press: Optional[QPoint] = None
         self._dragged: Optional[QListWidgetItem] = None
         self._filling = False
-        self._fixed = 0                                          # rows at the top that stay put
         self.itemChanged.connect(self._on_item_changed)
 
     # -- value ---------------------------------------------------------------------
     def set_columns(self, columns: Iterable[Column]) -> None:
         columns = list(columns)
-        columns = [c for c in columns if c.fixed] + [c for c in columns if not c.fixed]
         colour = QColor(self.palette().color(self.foregroundRole()))
         colour.setAlphaF(0.45)
         grip = _grip_icon(colour)
-        blank = QPixmap(QSize(12, 16))                           # (fixed rows line up with the others)
-        blank.fill(Qt.GlobalColor.transparent)
         self._filling = True
         self.clear()
-        self._fixed = sum(1 for c in columns if c.fixed)
         for col in columns:
-            item = QListWidgetItem(QIcon(blank) if col.fixed else grip, col.title, self)
+            item = QListWidgetItem(grip, col.title, self)
             item.setData(Qt.ItemDataRole.UserRole, col.id)
             if col.fixed:
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 item.setCheckState(Qt.CheckState.Checked)
-                item.setToolTip(f"The {col.title} column is always shown, where it is")
+                item.setToolTip(f"The {col.title} column is always shown; drag the row up or down to move it")
             else:
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked if col.shown else Qt.CheckState.Unchecked)
@@ -125,9 +153,9 @@ class ColumnChecklist(QListWidget):
 
     # -- dragging a row -----------------------------------------------------------------
     def move_row(self, src: int, dst: int) -> None:
-        """Move row ``src`` to ``dst`` (the fixed rows at the top stay where they are)."""
-        dst = max(self._fixed, min(dst, self.count() - 1))
-        if src < self._fixed or src == dst:
+        """Move row ``src`` to ``dst``."""
+        dst = max(0, min(dst, self.count() - 1))
+        if src == dst:
             return
         self._filling = True
         item = self.takeItem(src)
@@ -136,7 +164,7 @@ class ColumnChecklist(QListWidget):
 
     def mousePressEvent(self, event) -> None:
         item = self.itemAt(event.position().toPoint())
-        if event.button() == Qt.MouseButton.LeftButton and item is not None and self.row(item) >= self._fixed:
+        if event.button() == Qt.MouseButton.LeftButton and item is not None:
             self._press = event.position().toPoint()
             self._dragged = item
         super().mousePressEvent(event)
@@ -145,7 +173,7 @@ class ColumnChecklist(QListWidget):
         pos = event.position().toPoint()
         if self._dragged is None:
             item = self.itemAt(pos)
-            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor if item is not None and self.row(item) >= self._fixed
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor if item is not None
                                       else Qt.CursorShape.ArrowCursor)
             super().mouseMoveEvent(event)
             return
@@ -154,7 +182,7 @@ class ColumnChecklist(QListWidget):
         self._press = None                                       # now it is a drag: follow the mouse
         self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
         target = self.itemAt(QPoint(4, pos.y()))
-        row = self.row(target) if target is not None else (self.count() - 1 if pos.y() > 0 else self._fixed)
+        row = self.row(target) if target is not None else (self.count() - 1 if pos.y() > 0 else 0)
         src = self.row(self._dragged)
         if row != src:
             self.move_row(src, row)
@@ -166,7 +194,8 @@ class ColumnChecklist(QListWidget):
             super().mouseReleaseEvent(event)
             return
         if was_click:                                            # a click anywhere on a row ticks it, as in a menu
-            if self.itemAt(event.position().toPoint()) is dragged:
+            if self.itemAt(event.position().toPoint()) is dragged and \
+                    dragged.flags() & Qt.ItemFlag.ItemIsUserCheckable:      # (an always-shown column stays ticked)
                 checked = dragged.checkState() == Qt.CheckState.Checked
                 dragged.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
             return
@@ -212,25 +241,67 @@ def open_columns_popup(view: QAbstractItemView, columns, pos: QPoint) -> Columns
 
 
 # ----------------------------------------------------------------------------------- headers
-def prepare_header(view: QAbstractItemView, columns: Callable[[], object], first_fixed: bool = True) -> QHeaderView:
-    """What every list's header gets: its sections can be dragged (all but the first, if
-    ``first_fixed``), a right-click opens the columns popup for ``columns()``, the titles are
-    bold and the scroll bar starts below the header (views/header.py)."""
+def prepare_header(view: QAbstractItemView, columns: Callable[[], object]) -> QHeaderView:
+    """What every list's header gets: every section can be dragged (the first too), a right-click
+    opens the columns popup for ``columns()``, the titles are bold and the scroll bar starts below
+    the header (views/header.py)."""
     header = column_header(view)
     header.setSectionsMovable(True)
-    header.setFirstSectionMovable(not first_fixed)
+    header.setFirstSectionMovable(True)
     header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     header.customContextMenuRequested.connect(lambda pos: open_columns_popup(view, columns(), pos))
     view._header_cap = match_file_view_header(view)
     return header
 
 
+def last_shown(header: QHeaderView) -> int:
+    """The logical index of the right-most column on show (-1: none)."""
+    for visual in range(header.count() - 1, -1, -1):
+        logical = header.logicalIndex(visual)
+        if not header.isSectionHidden(logical):
+            return logical
+    return -1
+
+
+class FillColumn(QObject):
+    """One column takes the room left in the list whenever the list changes width - while every
+    column, that one too, stays resizable by hand (Qt's "stretch" modes can't be resized). Used by
+    every list: the ColumnManager lists and the file views."""
+
+    MIN = 60
+
+    def __init__(self, view: QAbstractItemView, column: Optional[Callable[[], int]] = None) -> None:
+        super().__init__(view)
+        self.view = view
+        self.header = column_header(view)
+        self.column = column or (lambda: last_shown(self.header))
+        self.header.setStretchLastSection(False)
+        view.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Resize:
+            self.fill()
+        return False
+
+    def fill(self) -> None:
+        h = self.header
+        col = self.column()
+        if col is None or not 0 <= col < h.count() or h.isSectionHidden(col):
+            return
+        if h.sectionResizeMode(col) != QHeaderView.ResizeMode.Interactive:
+            h.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
+        others = sum(h.sectionSize(i) for i in range(h.count()) if i != col and not h.isSectionHidden(i))
+        room = self.view.viewport().width() - others
+        h.resizeSection(col, max(self.MIN, room))
+
+
 class ColumnManager(QObject):
     """A list's columns arranged in its header (see the module docstring).
 
     ``key``     where they are remembered: settings "lists.<key>"
-    ``fixed``   how many columns at the start stay there and are always shown
+    ``fixed``   how many columns at the start are always shown (they can still be moved)
     ``widths``  {column: width} to start with; ``stretch``: the column that takes the room left
+                (FillColumn; None: the last one on show). Every column can be resized.
     """
 
     def __init__(self, view: QAbstractItemView, ctx, key: str, fixed: int = 1,
@@ -239,20 +310,51 @@ class ColumnManager(QObject):
         self.view, self.ctx, self.key = view, ctx, f"lists.{key}"
         self.fixed = fixed
         self.stretch = stretch
-        self.header = header = prepare_header(view, lambda: self, first_fixed=fixed > 0)
+        self.header = header = prepare_header(view, lambda: self)
         self._unavailable: Set[int] = set()       # hidden by the list itself (nothing to show in them)
         self._hidden: Set[str] = set()            # hidden by you
         self._busy = False
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self.save)
-        for logical, width in (widths or {}).items():
-            header.setSectionResizeMode(logical, QHeaderView.ResizeMode.Interactive)
-            header.resizeSection(logical, width)
-        if stretch is not None:
-            header.setStretchLastSection(False)
-            header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+        self.filler = FillColumn(view, self._fill_column)
+        self._sort: Optional[tuple] = None        # (column id, Qt.SortOrder) - by a click on a header
+        self._sorting = False
+        self._resort_timer = QTimer(self, singleShot=True, interval=0, timeout=self.apply_sort)
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self._lay_out(widths, stretch)
         self.restore()
         header.sectionMoved.connect(self._on_moved)
-        header.sectionResized.connect(lambda *_: None if self._busy else self._save_timer.start())
+        header.sectionResized.connect(self._on_resized)     # (a method: disconnected when this goes)
+        header.sectionClicked.connect(self._on_clicked)
+        if isinstance(view, QTreeWidget):                    # (filled again later: sorted again)
+            view.model().rowsInserted.connect(self._on_rows_inserted)
+
+    def _fill_column(self) -> int:
+        if self.stretch is not None and not self.header.isSectionHidden(self.stretch):
+            return self.stretch
+        return last_shown(self.header)
+
+    def _lay_out(self, widths: Optional[Dict[int, int]], stretch: Optional[int]) -> None:
+        header = self.header
+        self.stretch = stretch if stretch is None or stretch < header.count() else None
+        header.setStretchLastSection(False)
+        for logical in range(header.count()):              # every column can be resized by hand
+            header.setSectionResizeMode(logical, QHeaderView.ResizeMode.Interactive)
+        for logical, width in (widths or {}).items():
+            if logical < header.count():
+                header.resizeSection(logical, width)
+
+    def columns_changed(self, widths: Optional[Dict[int, int]] = None, stretch: Optional[int] = None) -> None:
+        """The list's model now has other columns (the Merge table: one per copy). Lay them out
+        afresh and put back what was remembered for them."""
+        self._unavailable.clear()
+        self._lay_out(widths, stretch)
+        self.restore()
+
+    def _on_resized(self, *_) -> None:
+        if not self._busy:
+            self._save_timer.start()
 
     # -- the columns --------------------------------------------------------------
     def _count(self) -> int:
@@ -282,27 +384,36 @@ class ColumnManager(QObject):
                               not self.header.isSectionHidden(logical), logical < self.fixed))
         return out
 
+    def _arrange(self, order: List[str]) -> None:
+        """Put the columns you can arrange in ``order`` (ids); untitled columns and those the
+        list hides itself keep their places, and columns ``order`` doesn't name follow in theirs."""
+        header = self.header
+        visual = [header.logicalIndex(v) for v in range(self._count())]
+        movable = [lg for lg in visual if self.title(lg) and lg not in self._unavailable]
+        wanted = []
+        for column in order:
+            logical = self._logical(column)
+            if logical in movable and logical not in wanted:
+                wanted.append(logical)
+        wanted += [lg for lg in movable if lg not in wanted]
+        slots = [v for v, lg in enumerate(visual) if lg in movable]
+        target = list(visual)
+        for slot, logical in zip(slots, wanted):
+            target[slot] = logical
+        for v, logical in enumerate(target):
+            if header.visualIndex(logical) != v:
+                header.moveSection(header.visualIndex(logical), v)
+
     def apply(self, shown: List[str], order: List[str]) -> None:
         """The popup changed: columns in ``order``, those in ``shown`` shown."""
         self._busy = True
         try:
-            at = self.fixed
-            for column in order:
-                logical = self._logical(column)
-                if logical < self.fixed:
-                    continue
-                while at < self._count() and (self.header.logicalIndex(at) < self.fixed or
-                                              not self.title(self.header.logicalIndex(at)) or
-                                              self.header.logicalIndex(at) in self._unavailable):
-                    at += 1                       # (columns not in the list keep their places)
-                if at >= self._count():
-                    break
-                self.header.moveSection(self.header.visualIndex(logical), at)
-                at += 1
+            self._arrange(order)
             self._hidden = {c for c in order if c not in shown and self._logical(c) >= self.fixed}
             self._show_hide()
         finally:
             self._busy = False
+        self.filler.fill()
         self.save()
 
     def set_available(self, logical: int, available: bool) -> None:
@@ -313,6 +424,7 @@ class ColumnManager(QObject):
         else:
             self._unavailable.add(logical)
         self._show_hide()
+        self.filler.fill()
 
     def _show_hide(self) -> None:
         for logical in range(self._count()):
@@ -320,35 +432,66 @@ class ColumnManager(QObject):
             if self.header.isSectionHidden(logical) != hide:
                 self.header.setSectionHidden(logical, hide)
 
+    # -- sorting: a click on a header -----------------------------------------------------
+    def _on_clicked(self, logical: int) -> None:
+        if not self.title(logical):
+            return
+        column = self.column_id(logical)
+        ascending = Qt.SortOrder.AscendingOrder
+        order = Qt.SortOrder.DescendingOrder if self._sort == (column, ascending) else ascending
+        self._sort = (column, order)
+        self.apply_sort()
+        self.save()
+
+    def apply_sort(self) -> None:
+        """Sort the list as last asked (header click): a QTreeWidget here, item by item (children within
+        their parents); a model that can sort (its sort()) by itself."""
+        if self._sort is None or self._sorting:
+            return
+        logical = self._logical(self._sort[0])
+        if logical < 0:
+            return
+        order = self._sort[1]
+        self.header.setSortIndicator(logical, order)
+        self._sorting = True
+        try:
+            if isinstance(self.view, QTreeWidget):
+                sort_tree_widget(self.view, logical, order)
+            else:
+                model = self.view.model()
+                if model is not None and type(model).sort is not QAbstractItemModel.sort:
+                    model.sort(logical, order)
+        finally:
+            self._sorting = False
+        self._resort_timer.stop()
+
+    def _on_rows_inserted(self, *_a) -> None:
+        if self._sort is not None and not self._sorting:
+            self._resort_timer.start()
+
     # -- dragging a header ------------------------------------------------------------
     def _on_moved(self, *_) -> None:
-        if self._busy:
-            return
-        self._busy = True
-        try:                                      # the fixed columns stay first, in their order
-            for logical in range(self.fixed):
-                if self.header.visualIndex(logical) != logical:
-                    self.header.moveSection(self.header.visualIndex(logical), logical)
-        finally:
-            self._busy = False
-        self.save()
+        if not self._busy:
+            self.filler.fill()                    # (another column may be the last now)
+            self.save()
 
     # -- remembering ------------------------------------------------------------------
     def save(self) -> None:
         header = self.header
         order = [self.column_id(header.logicalIndex(v)) for v in range(self._count())]
-        last = max((v for v in range(self._count()) if not header.isSectionHidden(header.logicalIndex(v))), default=-1)
+        filled = self._fill_column()
         widths = {}
         for logical in range(self._count()):
-            if header.isSectionHidden(logical) or logical == self.stretch or \
-                    header.sectionResizeMode(logical) != QHeaderView.ResizeMode.Interactive or \
-                    (header.stretchLastSection() and header.visualIndex(logical) == last):
-                continue                          # (stretched to fill: its width isn't yours)
+            if header.isSectionHidden(logical) or logical == filled:
+                continue                          # (it fills the room left: its width isn't yours)
             widths[self.column_id(logical)] = header.sectionSize(logical)
         saved = dict(self.ctx.settings.get(self.key, {}) or {})
         saved_widths = dict(saved.get("widths", {}))
         saved_widths.update(widths)
-        self.ctx.settings.set(self.key, {"order": order, "hidden": sorted(self._hidden), "widths": saved_widths})
+        state = {"order": order, "hidden": sorted(self._hidden), "widths": saved_widths}
+        if self._sort is not None:
+            state["sort"] = [self._sort[0], 1 if self._sort[1] == Qt.SortOrder.DescendingOrder else 0]
+        self.ctx.settings.set(self.key, state)
 
     def restore(self) -> None:
         saved = self.ctx.settings.get(self.key, {}) or {}
@@ -356,18 +499,78 @@ class ColumnManager(QObject):
         try:
             for column, width in (saved.get("widths") or {}).items():
                 logical = self._logical(column)
-                if logical >= 0 and logical != self.stretch:
+                if logical >= 0:
                     self.header.resizeSection(logical, int(width))
-            at = self.fixed
-            for column in saved.get("order") or []:
-                logical = self._logical(column)
-                if logical >= self.fixed:
-                    self.header.moveSection(self.header.visualIndex(logical), min(at, self._count() - 1))
-                    at += 1
+            if saved.get("order"):
+                self._arrange(list(saved["order"]))
             self._hidden = {c for c in saved.get("hidden") or [] if self._logical(c) >= self.fixed}
             self._show_hide()
         finally:
             self._busy = False
+        self.filler.fill()
+        sort = saved.get("sort")
+        if sort and self._logical(sort[0]) >= 0:
+            self._sort = (sort[0], Qt.SortOrder.DescendingOrder if sort[1] else Qt.SortOrder.AscendingOrder)
+            self.apply_sort()
+
+
+def sorted_by(items, cell: Callable[[object, int], object], spec: Optional[tuple]) -> list:
+    """``items`` in the order a click on a header asked for - for models that sort their own rows.
+    ``spec``: (column, descending) or None (as they are); ``cell(item, column)``: what the cell shows
+    (or its exact key). Empty cells go last, either way."""
+    items = list(items)
+    if spec is None:
+        return items
+    column, descending = spec
+    keyed = [(sort_key(cell(item, column)), n, item) for n, item in enumerate(items)]
+    filled = [k for k in keyed if k[0][0] != 3]
+    filled.sort(key=lambda k: k[0], reverse=descending)
+    return [item for _k, _n, item in filled + [k for k in keyed if k[0][0] == 3]]
+
+
+def sort_spec(column: int, order) -> tuple:
+    return (column, order == Qt.SortOrder.DescendingOrder)
+
+
+def sort_tree_widget(tree: QTreeWidget, column: int, order) -> None:
+    """Sort a QTreeWidget by ``column`` (sort_key of each cell, or its SORT_ROLE): the top rows, and
+    each row's children among themselves. Open rows stay open, the current row stays current."""
+    reverse = order == Qt.SortOrder.DescendingOrder
+    current = tree.currentItem()
+    opened = []
+
+    def gather(item: QTreeWidgetItem) -> None:
+        for i in range(item.childCount()):
+            child = item.child(i)
+            if child.isExpanded():
+                opened.append(child)
+            gather(child)
+
+    gather(tree.invisibleRootItem())
+
+    def key(item: QTreeWidgetItem) -> tuple:
+        value = item.data(column, SORT_ROLE)
+        return sort_key(value if value is not None else item.text(column))
+
+    def sort(item: QTreeWidgetItem) -> None:
+        if item.childCount() < 1:
+            return
+        if item.data(0, KEEP_ORDER_ROLE):                  # (its children keep their order)
+            for i in range(item.childCount()):
+                sort(item.child(i))
+            return
+        children = item.takeChildren()
+        filled = [c for c in children if key(c)[0] != 3]
+        filled.sort(key=key, reverse=reverse)
+        item.addChildren(filled + [c for c in children if key(c)[0] == 3])    # (empty cells last, either way)
+        for child in children:
+            sort(child)
+
+    sort(tree.invisibleRootItem())
+    for item in opened:
+        item.setExpanded(True)
+    if current is not None:
+        tree.setCurrentItem(current)
 
 
 def manage_columns(view: QAbstractItemView, ctx, key: str, fixed: int = 1,

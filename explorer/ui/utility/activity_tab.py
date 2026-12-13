@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QMenu, QPushButton, QStyle, QS
 from ...core.events import Topics
 from ...core.formatting import human_time
 from ...core.tasks import Job
-from ..columns import manage_columns
+from ..columns import SORT_ROLE, manage_columns
 from .base import UtilityTab
 
 JOB_ROLE = Qt.ItemDataRole.UserRole           # the job's id
@@ -202,6 +202,8 @@ class ActivityTab(UtilityTab):
             if item.text(col) != text:
                 item.setText(col, text)
         item.setData(COL_PROGRESS, PROGRESS_ROLE, progress)
+        item.setData(COL_PROGRESS, SORT_ROLE, progress)                 # (sorting: by value, not by text)
+        item.setData(COL_STARTED, SORT_ROLE, job.started)
         for col in (COL_MARK, COL_STATUS):
             item.setForeground(col, QColor(pal.get(colour, "#888888")))
         if job.finished and job.error and not job.cancelled:

@@ -106,6 +106,7 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         if single.is_dir and not single.path.startswith(("device://", "computer://")) and \
                 ctx.vfs.resolve(single.path).is_local:
             _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
+            _add(menu, "Find duplicates", lambda: cmds.open_duplicates([single.path]), a("tools.duplicates").icon())
     if single and not single.is_dir:
         _open_with_menu(menu, ctx, single)
     archives_here = [e for e in entries if ops is not None and ops.is_archive(e)]
@@ -178,6 +179,9 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
              lambda: cmds.open_search(dir_paths), a("edit.search").icon())
         if single and local:
             _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
+        if local:
+            _add(menu, "Find duplicates" + (" in these folders" if not single else ""),
+                 lambda: cmds.open_duplicates(dir_paths), a("tools.duplicates").icon())
     menu.addSeparator()
     _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
     return menu
@@ -252,6 +256,8 @@ def build_background_menu(ctx, tab) -> QMenu:
         if ctx.vfs.resolve(folder).is_local:
             _add(menu, "Analyse disk usage of this folder", lambda: cmds.open_disk_usage(folder),
                  a("tools.usage").icon())
+            _add(menu, "Find duplicates in this folder", lambda: cmds.open_duplicates([folder]),
+                 a("tools.duplicates").icon())
         _add(menu, "Properties", lambda: cmds.properties_of_path(folder), a("file.properties").icon())
     ctx.actions.sync_checks()
     return menu

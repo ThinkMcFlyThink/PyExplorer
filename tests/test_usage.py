@@ -450,19 +450,22 @@ manager.build, Scan.run = real_build, real_run
 print("columns: as in the file views (ui/columns.py)")
 columns = tab.tree_columns
 header = tab.tree.header()
-check(header.sectionsMovable() and not header.isFirstSectionMovable()
+check(header.sectionsMovable() and header.isFirstSectionMovable()
       and header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
-      "headers can be dragged (all but Name) and right-clicked")
+      "headers can be dragged (Name too) and right-clicked")
 header.moveSection(header.visualIndex(4), 1)                       # Files next to Name
 spin(timeout=0.1)
 check(ctx.settings.get("lists.usage.folders")["order"][:2] == ["name", "files"], "dragging a header moves the column (remembered)")
-header.moveSection(header.visualIndex(2), 0)
-check(header.logicalIndex(0) == 0, "nothing goes before Name")
+header.moveSection(header.visualIndex(0), 2)                       # Name, third
+spin(timeout=0.6)
+check(header.visualIndex(0) == 2 and ctx.settings.get("lists.usage.folders")["order"][2] == "name",
+      "Name can be moved too (remembered)")
 from explorer.ui.columns import ColumnsPopup  # noqa: E402
 popup = ColumnsPopup(columns, tab.tree)
 ids = popup.list.order()
-check(ids[0] == "name" and ids == [columns.column_id(header.logicalIndex(v)) for v in range(header.count())],
+check(ids[2] == "name" and ids == [columns.column_id(header.logicalIndex(v)) for v in range(header.count())],
       "right-click: the columns in their order")
+check(not popup.list.item(2).flags() & Qt.ItemFlag.ItemIsUserCheckable, "...Name always shown")
 shown = [c for c in popup.list.value() if c != "folders"]
 columns.apply(shown, popup.list.order())                            # untick Folders
 check(header.isSectionHidden(5) and "folders" in ctx.settings.get("lists.usage.folders")["hidden"],
@@ -484,6 +487,14 @@ check([other.logicalIndex(v) for v in range(other.count())] == [header.logicalIn
       and other.isSectionHidden(5) and other.sectionSize(0) == 333,
       "...opens with the columns as you left them")
 ctx.utilities.windows[-1].close()
+ctx.settings.set("lists.usage.folders", {})
+tab.tree.header().sectionClicked.emit(0)                            # Name
+top = tab.model.index(0, 0)
+names = [tab.model.data(tab.model.index(r, 0, top)) for r in range(tab.model.rowCount(top))]
+check(tab.tree.isExpanded(top) and names == sorted(names, key=str.casefold),
+      f"a click on a header sorts each folder's rows (Name) {names}")
+tab.tree.header().sectionClicked.emit(2)                            # Size
+tab.tree.header().sectionClicked.emit(2)                            # (big first, as it was)
 ctx.settings.set("lists.usage.folders", {})
 for name, widget in (("Types", tab.types), ("Largest files", tab.largest)):
     h = widget.header()

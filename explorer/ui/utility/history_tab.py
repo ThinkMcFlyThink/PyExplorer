@@ -28,7 +28,7 @@ from ...core.events import Topics
 from ...core.file_history import Record, can_undo_kind
 from ...core.formatting import human_time, items_label
 from ...core.platform_info import home
-from ..columns import manage_columns
+from ..columns import manage_columns, sort_spec, sorted_by
 from .base import UtilityTab
 
 
@@ -63,14 +63,33 @@ class HistoryModel(QAbstractItemModel):
     def __init__(self, tab: "HistoryTab") -> None:
         super().__init__(tab)
         self.tab = tab
-        self.rows: List[Record] = []
+        self.rows: List[Record] = []             # as shown (sorted, if a header was clicked)
+        self._records: List[Record] = []         # as History keeps them
+        self._sort = None
         self._summary: Dict[str, tuple] = {}
 
     def set_records(self, records: List[Record]) -> None:
         self.beginResetModel()
-        self.rows = records
+        self._records = records
         self._summary = {}
+        self.rows = sorted_by(records, self._cell_key, self._sort)
         self.endResetModel()
+
+    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
+        """A click on a header (ui/columns.py): the actions in that column's order. (The files in an
+        action keep theirs: undoing them goes by it.)"""
+        self._sort = sort_spec(column, order)
+        self.set_records(self._records)
+
+    def _cell_key(self, rec: Record, column: int):
+        """What an action's row sorts by: the text it shows - and its time, for When."""
+        if column == 0:
+            return rec.label
+        if column in (1, 2):
+            return self._record_summary(rec)[column - 1]
+        if column == 3:
+            return rec.time
+        return self.record_status(rec)
 
     # -- structure -----------------------------------------------------------------
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:

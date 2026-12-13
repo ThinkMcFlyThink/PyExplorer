@@ -30,7 +30,7 @@ from typing import Dict, List, Optional, Set
 from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
                                QSizePolicy, QSpinBox, QSplitter, QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
@@ -38,7 +38,7 @@ from ...core.platform_info import home
 from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
 from ...services.bulk_rename import rename_all, undo_pairs
-from ..columns import manage_columns
+from ..columns import manage_columns, sort_spec, sorted_by
 from .base import UtilityTab
 
 PREVIEW_DELAY_MS = 60
@@ -53,10 +53,28 @@ class PreviewModel(QAbstractTableModel):
     def __init__(self, tab: "RenameTab") -> None:
         super().__init__(tab)
         self.tab = tab
-        self.rows: List[PlanRow] = []
+        self.rows: List[PlanRow] = []            # as shown (a sorted copy, if a header was clicked)
         self.show_folder = False
+        self._plan: List[PlanRow] = []          # as planned (the renaming goes by these, not the display)
+        self._sort = None
+
+    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
+        """A click on a header (ui/columns.py): the rows shown in that column's order. Only the display:
+        numbering and renaming still go by the order the files were given in."""
+        self._sort = sort_spec(column, order)
+        self.beginResetModel()
+        self.rows = sorted_by(self._plan, self._cell_key, self._sort)
+        self.endResetModel()
+
+    @staticmethod
+    def _cell_key(row: PlanRow, column: int):
+        if column == 0:
+            return 0 if row.item.checked else 1
+        return (row.item.name, row.new, row.item.parent)[column - 1]
 
     def set_rows(self, rows: List[PlanRow]) -> None:
+        self._plan = rows
+        rows = sorted_by(rows, self._cell_key, self._sort)
         if len(rows) == len(self.rows) and self.rows:
             self.rows = rows
             self.dataChanged.emit(self.index(0, 0), self.index(len(rows) - 1, len(self.COLUMNS) - 1))
@@ -260,12 +278,9 @@ class RenameTab(UtilityTab):
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 8)
         h = self.table.horizontalHeader()
         h.setHighlightSections(False)
-        h.setStretchLastSection(True)
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the tick and
-        # the current name stay first. Folder only when the files come from more than one.
-        self.columns = manage_columns(self.table, self.ctx, "rename", fixed=2, widths={1: 340, 2: 380})
-        h.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        h.resizeSection(0, 30)
+        # the current name are always shown. Folder only when the files come from more than one.
+        self.columns = manage_columns(self.table, self.ctx, "rename", fixed=2, widths={0: 30, 1: 340, 2: 380})
         self.columns.set_available(3, False)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self.table, activated=self._toggle_selected)
         split.addWidget(self.table)

@@ -355,7 +355,7 @@ class FileModel(QAbstractItemModel):
                 return None
         col = self.columns[index.column()]
         return (entry, self._display(entry, col) or "", self._decoration(entry) if col == "name" else None,
-                self._dimmed(entry, col))
+                self._ink(entry, col))
 
     def _display(self, entry: FileEntry, col: str):
         if col == "name":
@@ -376,11 +376,27 @@ class FileModel(QAbstractItemModel):
         if col == "match":                             # Search tab: the line that contains the text
             return (entry.extra or {}).get("snippet", "")
         if col == "status":
+            if entry.extra and entry.extra.get("status_text"):
+                return entry.extra["status_text"]           # (a merge preview: what happens to it)
             state, root = self.cloud_info(entry)
             if state == cloud.NONE:
                 return ""
             return f"{root.provider if root else 'Cloud'} · {cloud.SHORT_LABELS[state]}"
         return None
+
+    def _ink(self, entry: FileEntry, col: str):
+        """How a cell's text is drawn: a QColor of its own (a name in a merge preview, coloured by what
+        happens to it), else True (dimmed) or False (the normal colour)."""
+        extra = entry.extra
+        if extra is not None and col == "name":
+            ink = extra.get("ink")
+            if ink:
+                cache = self.__dict__.setdefault("_inks", {})
+                colour = cache.get(ink)
+                if colour is None:
+                    colour = cache[ink] = QColor(ink)
+                return colour
+        return self._dimmed(entry, col)
 
     def _dimmed(self, entry: FileEntry, col: str) -> bool:
         """Every column but Name is dim; so are hidden and cut items, and drives not mounted."""
@@ -433,7 +449,8 @@ class FileModel(QAbstractItemModel):
         if role == _DECORATION:
             return self._decoration(entry) if col == "name" else None
         if role == _FOREGROUND:
-            return self._dim_color() if self._dimmed(entry, col) else None
+            ink = self._ink(entry, col)
+            return ink if isinstance(ink, QColor) else (self._dim_color() if ink else None)
         if role == _ALIGNMENT:
             return _ALIGN_RIGHT if col == "size" else None
         if role == _EDIT and col == "name":
@@ -460,6 +477,8 @@ class FileModel(QAbstractItemModel):
                 usage = self.ctx.drive_usage.get(entry.path)
                 if usage is not None:
                     lines.append(usage.tooltip)
+            if entry.extra and entry.extra.get("tip"):
+                lines.append(entry.extra["tip"])           # (a merge preview: where it comes from)
             return "\n".join(lines)
         return None
 

@@ -168,7 +168,6 @@ class ExtractDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         self.tree.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.tree.header().setStretchLastSection(True)
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
         manage_columns(self.tree, ctx, "extract", widths={0: 300, 1: 80})
         layout.addWidget(self.tree, 1)

@@ -1,0 +1,834 @@
+"""
+Tests for Duplicates (services/duplicates.py, ui/duplicates/).
+
+    python tests/test_duplicates.py
+
+1. Folders: matches climb to their parents while those are at least 90 % alike; parents that
+   aren't alike enough but hold several matches group them; three copies are one group around a
+   centre, listed on their own when one copy is outside a bigger match; a copy inside itself and
+   copies side by side in one folder; ignored files (Thumbs.db) don't sink a match; content mode
+   finds renamed files; checksums catch files that only look the same.
+2. Files: three passes (same size, first and last 64 KB, full checksum); hard links, cloud-only
+   files, hidden files, types, folders left out; which copy to keep.
+3. Merging: what each copy has, the rules (newest, largest, the kept copy's, all, the one you
+   click), picks and folders left out, the steps; carrying them out (forced, on files of its own)
+   copies with a check and trashes nothing if a copy fails.
+4. The test build: nothing that changes files runs - not from the services, not from any button.
+5. In the interface: it opens (a window by default), lists the matches with why they stop where
+   they do, a click opens the Merge page (cards, rules, table, the panel for one file, the Show
+   filter, the treemap in the theme's colours), the Files page ticks all but one copy.
+"""
+from __future__ import annotations
+
+import os
+import random
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-dup-")
+
+from explorer.services import duplicates as dup  # noqa: E402
+from explorer.services.disk_usage import Scan  # noqa: E402
+
+
+def check(cond, message):
+    if not cond:
+        raise AssertionError(message)
+    print("  ok -", message)
+
+
+def make_layout(root: str) -> None:
+    """Folders like a real disk with backups: Projects (and a third Website), Photos whose parents
+    differ, a copy inside itself, two copies side by side, and duplicate files."""
+    rnd = random.Random(7)
+    blobs = {}
+
+    def f(rel, size, seed=None):
+        path = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        key = seed if seed is not None else rel.split("/")[-1] + str(size)
+        if key not in blobs:
+            blobs[key] = rnd.randbytes(size)
+        with open(path, "wb") as fh:
+            fh.write(blobs[key])
+
+    def site(base, extra=(), drop=(), change=()):
+        files = {"pages/index.html": 30000, "pages/about.html": 20000, "pages/contact.php": 15000,
+                 "css/site.css": 25000, "js/app.js": 60000, "img/logo.png": 90000}
+        for i in range(12):
+            files[f"pages/blog/post{i}.html"] = 40000 + i
+        for rel, size in files.items():
+            if rel not in drop:
+                f(f"{base}/{rel}", size, seed=(rel + "x") if rel in change else rel)
+        for rel, size in extra:
+            f(f"{base}/{rel}", size)
+
+    for base in ("D/Projects", "E/Backup/Projects"):
+        site(f"{base}/Website", change=("js/app.js",) if base.startswith("E") else ())
+        for i in range(10):
+            f(f"{base}/Shop/item{i}.dat", 70000 + i)
+        for i in range(8):
+            f(f"{base}/Blog/b{i}.dat", 50000 + i)
+    site("D/Old PC/Website", drop=("pages/contact.php",), extra=(("drafts/ideas.md", 12000),))
+    f("D/Projects/notes.txt", 9000)
+    for base in ("D/Photos", "E/Backup/Photos"):
+        for i in range(20):
+            f(f"{base}/2023 Italy/IMG_{i:04}.jpg", 100000 + i)
+        for i in range(15 if base.startswith("D") else 12):
+            f(f"{base}/Wedding/W_{i:03}.jpg", 80000 + i)
+        for i in range(10):
+            if not (base.startswith("E") and i == 9):
+                f(f"{base}/Holiday 2019/H_{i:03}.jpg", 90000 + i)
+    for i in range(10):
+        f(f"D/Photos/2021 Lake/L{i}.jpg", 120000 + i)
+        f(f"E/Backup/Photos/Scans/S{i}.jpg", 110000 + i)
+    f("D/Photos/2023 Italy/Thumbs.db", 9000, seed="t1")
+    f("E/Backup/Photos/2023 Italy/Thumbs.db", 8000, seed="t2")
+    for i in range(10):
+        f(f"D/Documents/Recipes/r{i}.pdf", 30000 + i)
+        f(f"D/Documents/Recipes/backup/Recipes/r{i}.pdf", 30000 + i)
+    for i in range(6):
+        f(f"D/Downloads/Fonts/font{i}.ttf", 40000 + i)
+        f(f"D/Downloads/Fonts (1)/font{i}.ttf", 40000 + i)
+    f("D/Downloads/Setup.exe", 300000, seed="setup")
+    f("D/Installers/Setup.exe", 300000, seed="setup")
+    f("D/Installers/Setup (1).exe", 300000, seed="setup")
+    f("D/Downloads/same-size-a.bin", 300000, seed="other1")
+    f("D/Downloads/same-size-b.bin", 300000, seed="other2")
+
+
+def snapshot(root: str) -> dict:
+    """Every file under root: (size, mtime) - to show nothing changed."""
+    out = {}
+    for folder, _dirs, files in os.walk(root):
+        for name in files:
+            p = os.path.join(folder, name)
+            st = os.stat(p)
+            out[p] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+root = tempfile.mkdtemp(prefix="pyx-dup-data-")
+make_layout(root)
+D, E = os.path.join(root, "D"), os.path.join(root, "E")
+
+
+def roots():
+    return [Scan(D).run().root, Scan(E).run().root]
+
+
+def rel(p):
+    return os.path.relpath(p, root).replace(os.sep, "/")
+
+
+def by_name(result, name, kind=None):
+    return next(m for m in result.walk() if m.name == name and (kind is None or m.kind == kind))
+
+
+# ======================================================================
+print("folders: the biggest matches")
+opts = dup.FolderOptions(min_folder=50_000)
+result = dup.find_folder_matches(roots(), opts)
+top = {m.name: m for m in result.matches}
+check(set(top) == {"Photos", "Projects", "Website", "Recipes", "Fonts"}, f"the top rows: {sorted(top)}")
+projects = top["Projects"]
+check(projects.kind == "contained" and projects.folded >= 2 and projects.similarity > 0.99,
+      "Projects: climbed from the matching folders inside it (Shop, Blog) - its parents are under 90 %")
+check(not any(m.name in ("Shop", "Blog") for m in result.walk()), "...which are folded into it, not listed")
+photos = top["Photos"]
+check(photos.kind == "shared" and 0.5 < photos.similarity < 0.8 and
+      sorted(k.name for k in photos.children) == ["2023 Italy", "Holiday 2019", "Wedding"],
+      "Photos: the parents are only 59 % alike, so they group the three matches inside them")
+italy = by_name(result, "2023 Italy")
+check(italy.kind == "ignoring" and italy.similarity == 1.0, "a different Thumbs.db doesn't sink a match ('same, ignoring')")
+check(by_name(result, "Wedding").kind == "contained", "all of one inside the other: 'contained'")
+website = top["Website"]
+check(len(website.members) == 3 and website.note.startswith("also:2:"),
+      "three copies of Website are one row; two of them are also inside the Projects match")
+check(sorted(rel(p) for p in website.paths) == ["D/Old PC/Website", "D/Projects/Website",
+                                               "E/Backup/Projects/Website"], "...the three copies")
+check(website.can_free < sum(m.size for m in website.members) - min(m.size for m in website.members),
+      "what merging frees isn't counted twice (a copy inside the Projects match counts there)")
+recipes = top["Recipes"]
+check(recipes.kind == "inside" and rel(recipes.members[1].path) == "D/Documents/Recipes/backup/Recipes",
+      "a copy inside itself: the outer folder first, the inner copy second")
+fonts = top["Fonts"]
+check(fonts.kind == "identical" and fonts.note == "same", "copies side by side in one folder: no climbing")
+check(result.matches == sorted(result.matches, key=lambda m: (m.can_free, m.size), reverse=True),
+      "biggest saving first")
+
+check(not any(m.name == "pages" for m in result.walk()), "Website's sub-folders are folded into it (96 % alike)")
+strict = dup.find_folder_matches(roots(), dup.FolderOptions(min_folder=50_000, climb=1.0))
+pages = next((m for m in strict.walk() if m.name == "pages"), None)
+check(pages is not None and pages.parent is not None and pages.parent.name == "Website",
+      "climbing only at 100 %: they are listed, inside the Website row")
+check(by_name(strict, "Projects").folded >= 2, "...while all of one inside the other still climbs (Projects)")
+loose = dup.find_folder_matches(roots(), dup.FolderOptions(min_folder=50_000, group_parents=False))
+check(not any(m.kind == "shared" for m in loose.walk()), "grouping by parents can be turned off")
+small = dup.find_folder_matches(roots(), dup.FolderOptions(min_folder=10 * 1024 * 1024))
+check(not small.matches, "folders smaller than 'Folders over' are left out")
+
+print("folders: copies are never one inside the other")
+nest = tempfile.mkdtemp(prefix="pyx-dup-nest-")
+blobs = {n: random.Random(ord(n)).randbytes(200_000 + ord(n)) for n in "abcd"}
+for n in "abcd":                       # CV holds only CVs; each Work holds CV's files AND a CVs folder
+    for where in ("OneDrive/CV/CVs", "ow/-Backup/2019-10-27/Work", "ow/-Backup/2019-10-27/Work/CVs",
+                  "ow/-Backup/Downloads/Work", "ow/-Backup/Downloads/Work/CVs"):
+        os.makedirs(os.path.join(nest, where), exist_ok=True)
+        with open(os.path.join(nest, where, n), "wb") as fh:
+            fh.write(blobs[n])
+nested_result = dup.find_folder_matches([Scan(nest).run().root], dup.FolderOptions(min_folder=100_000))
+
+
+def one_in_other(m):
+    return any(a != b and b.startswith(a + os.sep) for a in m.paths for b in m.paths)
+
+
+check(nested_result.matches and not any(one_in_other(m) for m in nested_result.walk() if m.kind != "inside"),
+      "no group of copies has one copy inside another (CV and CV/CVs with two Work folders)")
+check(all(m.similarity >= 0.5 for m in nested_result.walk()),
+      "...and no group is less alike, file by file, than it should be")
+kinds = {(m.kind, tuple(sorted(os.path.relpath(p, nest) for p in m.paths))) for m in nested_result.walk()}
+check(("identical", ("ow/-Backup/2019-10-27", "ow/-Backup/Downloads")) in kinds and
+      ("identical", ("OneDrive/CV/CVs", "ow/-Backup/2019-10-27/Work/CVs", "ow/-Backup/Downloads/Work/CVs")) in kinds,
+      f"the real copies are still found: {sorted(kinds)}")
+check(dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "OneDrive/CV/CVs")]).nested() == [(0, 1)],
+      "a merge of nested copies is refused (B is inside A)")
+problems = dup.execute_merge([("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x")),
+                              ("trash", os.path.join(nest, "OneDrive"), "")], lambda p: None, force=True)
+check(problems and "nothing was done" in problems[0], "...and carrying out steps that copy into a folder then trash "
+      "it is refused too")
+
+print("folders: content")
+pair = tempfile.mkdtemp(prefix="pyx-dup-pair-")
+for side in ("X", "Y"):
+    for i in range(10):
+        name = f"photo{i}.jpg" if not (side == "Y" and i == 0) else "renamed.jpg"
+        os.makedirs(os.path.join(pair, side), exist_ok=True)
+        with open(os.path.join(pair, side, name), "wb") as fh:
+            fh.write(random.Random(i).randbytes(60000 + i))
+pair_root = Scan(pair).run().root
+by_names = dup.find_folder_matches([pair_root], dup.FolderOptions(min_folder=1000))
+files = dup.find_duplicate_files([pair_root], dup.FileOptions(min_size=1, hidden=True, links_count=True))
+content = {c.path: g.digest for g in files.groups for c in g.copies}
+by_content = dup.find_folder_matches([pair_root], dup.FolderOptions(min_folder=1000, content=content))
+check(by_names.matches[0].similarity < 1.0 and by_content.matches[0].similarity == 1.0 and
+      by_content.matches[0].checked == "content", "by content, a renamed file still matches")
+with open(os.path.join(pair, "Y", "photo3.jpg"), "r+b") as fh:          # same size, other bytes
+    fh.seek(100)
+    fh.write(b"changed!")
+m = dup.find_folder_matches([Scan(pair).run().root], dup.FolderOptions(min_folder=1000)).matches[0]
+before = m.similarity
+dup.verify_match(m)
+check(m.checked == "differs" and m.similarity < before, "Verify with checksums finds a file that only looks the same")
+
+# ======================================================================
+print("files: three passes")
+seen = []
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000), progress=lambda p: seen.append(p.stage))
+groups = {tuple(sorted(rel(c.path) for c in g.copies)) for g in res.groups}
+check(groups == {("D/Downloads/Setup.exe", "D/Installers/Setup (1).exe", "D/Installers/Setup.exe")},
+      f"three copies of Setup.exe, whatever their names; same size but other bytes is not a match {groups}")
+check(res.progress.candidates == 5 and res.progress.after_part == 3,
+      "pass 1 keeps the five files of one size, pass 2 the three that start and end alike")
+check(seen and seen[-1] == 4 and 2 in seen and 3 in seen, "progress through the passes")
+mid = tempfile.mkdtemp(prefix="pyx-dup-mid-")
+base = random.Random(3).randbytes(400_000)
+for name, middle in (("a.bin", b"A"), ("b.bin", b"B")):
+    with open(os.path.join(mid, name), "wb") as fh:
+        fh.write(base[:200_000] + middle + base[200_001:])
+res = dup.find_duplicate_files([Scan(mid).run().root], dup.FileOptions(min_size=1))
+check(res.progress.after_part == 2 and not res.groups, "files alike at both ends but not in the middle: pass 3 tells")
+os.link(os.path.join(D, "Downloads", "Setup.exe"), os.path.join(D, "Downloads", "Setup-link.exe"))
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000))
+g = res.groups[0]
+links = [c for c in g.copies if c.link_of]
+check(len(links) == 1 and g.wasted == 2 * 300000 and res.progress.links == 1,
+      "a hard link to a copy is listed but frees nothing")
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000, links_count=True))
+check(res.groups[0].wasted == 3 * 300000, "...unless hard links count")
+os.remove(os.path.join(D, "Downloads", "Setup-link.exe"))
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000, skip_below=[os.path.join(D, "Installers")]))
+check(not res.groups, "folders left out (the duplicate folders already listed)")
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=1, kind="image"))
+check(res.groups and all(c.name.endswith((".jpg", ".png")) for g in res.groups for c in g.copies), "only one type")
+real_state = dup.cloud.state_from_stat
+dup.cloud.state_from_stat = lambda st: dup.cloud.ONLINE if st.st_size == 300000 else dup.cloud.NONE
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000))
+check(not res.groups and res.progress.skipped_cloud == 5, "cloud-only files are never read (it would download them)")
+dup.cloud.state_from_stat = real_state
+hidden = os.path.join(D, "Downloads", ".hidden-setup.exe")
+shutil.copy(os.path.join(D, "Downloads", "Setup.exe"), hidden)
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000))
+check(all(c.path != hidden for g in res.groups for c in g.copies), "hidden files are left out...")
+res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000, hidden=True))
+check(any(c.path == hidden for g in res.groups for c in g.copies), "...unless asked for")
+os.remove(hidden)
+g = dup.FileGroup(10, b"x", [dup.FileCopy("/a/long/path/f", "/a/long/path", "f", 10, 300.0),
+                             dup.FileCopy("/b/f", "/b", "f", 10, 100.0), dup.FileCopy("/c/x/f", "/c/x", "f", 10, 200.0)])
+check(dup.keep_one(g, "oldest").path == "/b/f" and dup.keep_one(g, "newest").path == "/a/long/path/f" and
+      dup.keep_one(g, "shortest").path == "/b/f" and dup.keep_one(g, "first").path == "/a/long/path/f",
+      "which copy to keep: oldest, newest, shortest path, first found")
+check(dup.keep_one(g, "oldest", prefer=["/c"]).path == "/c/x/f", "...a copy in an 'always keep' folder first")
+
+# ======================================================================
+print("merging copies of a folder")
+copies = [os.path.join(D, "Old PC", "Website"), os.path.join(D, "Projects", "Website"),
+          os.path.join(E, "Backup", "Projects", "Website")]
+plan = dup.MergePlan.read(copies)
+plan.check_contents(full=True)
+files = {e.rel.replace(os.sep, "/"): e for e in plan.files()}
+check(plan.count == 3 and "drafts/ideas.md" in files and files["drafts/ideas.md"].present == [0],
+      "the copies side by side: each file and which copies have it")
+app = files["js/app.js"]
+check(len({v.digest for v in app.versions}) == 2, "app.js: A and B the same, C different (by checksum)")
+with open(app.versions[0].path, "r+b") as fh:                                  # A's: other bytes, the newest
+    fh.write(b"edited in A")
+os.utime(app.versions[0].path, (time.time() + 100, time.time() + 100))
+with open(app.versions[2].path, "ab") as fh:                                   # C's is the largest
+    fh.write(b"x" * 5000)
+plan = dup.MergePlan.read(copies)
+plan.check_contents(full=True)
+files = {e.rel.replace(os.sep, "/"): e for e in plan.files()}
+app = files["js/app.js"]
+t = 1                                                     # merge into B
+check(plan.decide(app, t, "newest").keep == [0] and "Replace B's version with A's (newest)" == plan.decide(app, t, "newest").result,
+      "the newest version wins (B's version is replaced with A's)")
+check(plan.decide(app, t, "largest").keep == [2], "...or the largest")
+check(plan.decide(app, t, "target").keep == [1], "...or the kept copy's")
+check(sorted(plan.decide(app, t, "all").keep) == [0, 1, 2], "...or all of them, renamed")
+waiting = plan.decide(app, t, "manual")
+check(waiting.waiting and waiting.keep == [], "...or the one you click: it waits")
+check(plan.decide(app, t, "manual", {app.rel: [2]}).keep == [2] and plan.decide(app, t, "newest", {app.rel: [2]}).own,
+      "a pick overrules the rule")
+both = plan.decide(app, t, "newest", {app.rel: [1, 2]})
+check(both.keep == [1, 2] and "also keep C's as app (C).js" in both.result, "two versions kept: the second is renamed 'app (C).js'")
+check(plan.extra_name(app, 2, "date").startswith("app (") and plan.extra_name(app, 2, "folder").startswith(
+    os.path.join("Other versions", "C")), "...or by date, or in 'Other versions'")
+ideas = files["drafts/ideas.md"]
+check(plan.decide(ideas, t).kind == "copy" and plan.decide(ideas, t).keep == [0], "only in A: copied in from A")
+drafts = next(e for e in plan.top.walk() if e.name == "drafts")
+check(plan.decide(ideas, t, picks={drafts.rel: []}).kind == "out", "leaving a folder out leaves out what is in it")
+same = files["pages/about.html"]
+check(plan.decide(same, t).kind == "same", "the same everywhere: already there")
+ops = plan.operations(t, "newest")
+kinds = [o[0] for o in ops]
+check(kinds[-2:] == ["trash", "trash"] and ("replace", app.versions[0].path, app.versions[1].path) in ops and
+      ("copy", ideas.versions[0].path, os.path.join(copies[1], "drafts", "ideas.md")) in ops,
+      "the steps: copies first (a replacement trashes the old one first), the other copies to the trash last")
+cov = plan.coverage()
+check(len(cov) == 3 and all(0 < c <= 1 for c in cov) and plan.suggested() in (1, 2),
+      "each copy's share of everything; the most complete one is suggested")
+
+print("carrying it out (forced, on copies of its own)")
+work = tempfile.mkdtemp(prefix="pyx-dup-merge-")
+mine = []
+for i, c in enumerate(copies):
+    target = os.path.join(work, f"copy{i}")
+    shutil.copytree(c, target)
+    mine.append(target)
+p2 = dup.MergePlan.read(mine)
+p2.check_contents(full=True)
+trashed = []
+try:
+    dup.execute_merge(p2.operations(1), trashed.append)
+    check(False, "refused without force")
+except dup.ChangesDisabled:
+    check(not trashed, "the test build refuses to merge")
+bin_dir = tempfile.mkdtemp(prefix="pyx-dup-bin-")
+
+
+def to_bin(path):
+    """A trash of its own: the item really leaves (as the real trash makes it)."""
+    trashed.append(path)
+    shutil.move(path, os.path.join(bin_dir, f"{len(trashed)}-{os.path.basename(path)}"))
+
+
+problems = dup.execute_merge(p2.operations(1, "newest"), to_bin, force=True)
+merged_app = dup.full_hash(os.path.join(mine[1], "js", "app.js"))
+check(not problems and os.path.exists(os.path.join(mine[1], "drafts", "ideas.md")) and
+      merged_app == dup.full_hash(os.path.join(copies[0], "js", "app.js")) and
+      trashed[-2:] == [mine[0], mine[2]] and not os.path.exists(mine[0]) and not os.path.exists(mine[2]),
+      f"merged: what B lacked is copied in, A's newer app.js replaces B's, A and C go to the trash {problems}")
+fresh = tempfile.mkdtemp(prefix="pyx-dup-fail-")
+trashed = []
+problems = dup.execute_merge([("copy", os.path.join(fresh, "missing"), os.path.join(fresh, "out", "x")),
+                              ("trash", fresh, "")], trashed.append, force=True)
+check(problems and not trashed, "a copy that fails: nothing goes to the trash")
+for fn, args in ((dup.execute_trash, ([hidden], trashed.append)), (dup.execute_hard_links, ([("a", "b")],)),
+                 (dup.execute_move, (["a"], "b"))):
+    try:
+        fn(*args)
+        check(False, f"{fn.__name__} refused")
+    except dup.ChangesDisabled:
+        pass
+check(dup.CHANGES_ENABLED is False, "trashing, hard links and moving are refused too: changes are off in this build")
+
+print("comparing without reading everything; checksums find renamed and moved files")
+cmp_root = tempfile.mkdtemp(prefix="pyx-dup-cmp-")
+T, S, S2 = (os.path.join(cmp_root, n) for n in ("Kept", "Other", "Third"))
+rng = random.Random(11)
+
+
+def put(folder, rel_path, data, when=1_700_000_000):
+    path = os.path.join(folder, *rel_path.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    os.utime(path, (when, when))
+    return path
+
+
+same, redated, report, logo, unique = (rng.randbytes(n) for n in (70_001, 300_002, 90_003, 40_004, 55_005))
+edited_a, edited_b = rng.randbytes(200_006), rng.randbytes(200_006)
+put(T, "same.txt", same)
+put(S, "same.txt", same)                                                 # same size, same date
+put(T, "redated.bin", redated)
+put(S, "redated.bin", redated, when=1_700_090_000)                       # same bytes, another date
+put(T, "edited.bin", edited_a)
+put(S, "edited.bin", edited_b, when=1_700_090_000)                       # same size, other bytes
+put(T, "report-final.pdf", report)
+put(S, "report.pdf", report)                                             # renamed
+put(T, "img/logo.png", logo)
+put(S, "assets/logo.png", logo)                                          # moved
+put(S, "unique.bin", unique)                                             # a size nothing else has
+twin = rng.randbytes(33_007)
+put(S, "x-one.dat", twin)
+put(S2, "x-two.dat", twin)                                               # in two copies, not in the kept one
+read_sample, read_full = [], []
+real_partial, real_full = dup.partial_hash, dup.full_hash
+
+
+def counting_partial(path, size):
+    read_sample.append(os.path.basename(path))
+    return real_partial(path, size)
+
+
+def counting_full(path, *a, **k):
+    read_full.append(os.path.basename(path))
+    return real_full(path, *a, **k)
+
+
+dup.partial_hash, dup.full_hash = counting_partial, counting_full
+dup.forget_checksums()
+cp = dup.MergePlan.read([T, S, S2])
+cp.check_contents()
+cf = {e.rel.replace(os.sep, "/"): e for e in cp.files()}
+check(sorted(set(read_sample)) == ["edited.bin", "redated.bin"] and not read_full,
+      "the quick check reads only a 64 KB sample, only of files whose dates differ")
+check(cp.decide(cf["same.txt"], 0).kind == "same" and cp.decide(cf["redated.bin"], 0).kind == "same" and
+      cp.decide(cf["edited.bin"], 0).kind == "diff", "same size and date: the same; the sample tells an edited file")
+check(cp.level == "quick" and cp.assumed_same() == 2 and cp.decide(cf["report.pdf"], 0).kind == "copy",
+      "...taken as the same without checksums; a renamed file isn't known yet")
+check(cf["same.txt"].comparison() == ("probably identical (same size and date)", False) and
+      cf["redated.bin"].comparison() == ("probably identical (start and end match)", False) and
+      cf["edited.bin"].comparison() == ("different (start or end)", True),
+      "each file says how it was compared, and whether that is sure")
+read_sample.clear()
+cp.check_contents(full=True)
+check("unique.bin" not in read_sample + read_full, "the full check never reads a file of a size nothing else has")
+check({"same.txt", "redated.bin", "report.pdf", "report-final.pdf", "logo.png"} <= set(read_full),
+      "...and checksums every file in more than one copy, and every file with a twin of its size")
+d = cp.decide(cf["report.pdf"], 0)
+check(d.kind == "moved" and d.keep == [] and "as report-final.pdf (renamed)" in d.result,
+      f"a renamed file is found: not copied in again ({d.result})")
+d = cp.decide(cf["assets/logo.png"], 0)
+check(d.kind == "moved" and "(moved)" in d.result, f"a moved file too ({d.result})")
+one, two = cp.decide(cf["x-one.dat"], 0), cp.decide(cf["x-two.dat"], 0)
+check(sorted([one.kind, two.kind]) == ["copy", "moved"] and "which is copied in" in (one.result + two.result),
+      "the same file in two other copies under two names: copied in once")
+ops = cp.operations(0)
+copied = [os.path.basename(src) for kind, src, _dst in ops if kind == "copy"]
+check("report.pdf" not in copied and "logo.png" not in copied and len({"x-one.dat", "x-two.dat"} & set(copied)) == 1
+      and "unique.bin" in copied, f"the steps copy in only what the kept copy really lacks {copied}")
+check(cp.decide(cf["report.pdf"], 0, picks={cf["report.pdf"].rel: [1]}).kind == "copy",
+      "a renamed file can still be copied in, if you tick it")
+check(cp.level == "full" and cp.moved(0) == 3 and cp.assumed_same() == 0, "checked by checksum: nothing assumed")
+check(cf["same.txt"].comparison() == ("identical (checksum)", True) and cf["edited.bin"].comparison()[1],
+      "...and every file in more than one copy is sure")
+three = tempfile.mkdtemp(prefix="pyx-dup-three-")
+body = rng.randbytes(120_000)
+put(os.path.join(three, "A"), "doc.bin", body)
+put(os.path.join(three, "B"), "doc.bin", body, when=1_700_000_500)
+put(os.path.join(three, "C"), "doc.bin", body + b"more")
+tp = dup.MergePlan.read([os.path.join(three, n) for n in "ABC"])
+tp.check_contents(full=True)
+doc = next(tp.files())
+ids = doc.content_ids()
+check(ids[0] == ids[1] != ids[2] and doc.comparison() == ("different (checksum)", True),
+      "two copies the same size and one bigger: the two are checksummed, and found the same")
+read_full.clear()
+again = dup.MergePlan.read([T, S, S2])
+again.check_contents(full=True)
+check(not read_full, "checksums are remembered: the same files aren't read again")
+dup.partial_hash, dup.full_hash = real_partial, real_full
+
+# ======================================================================
+print("in the interface")
+from PySide6.QtCore import QModelIndex, Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+app_qt = QApplication.instance() or QApplication(sys.argv)
+from explorer.app import build_context  # noqa: E402
+from explorer.ui import dialogs  # noqa: E402
+
+ctx = build_context(app_qt)
+main = ctx.main
+main.restore(None)
+ctx.dispatcher.start()
+main.resize(1200, 800)
+main.show()
+ctx.settings.set("duplicates.min_folder_mb", 0)
+ctx.settings.set("duplicates.files_min_mb", 0)
+told = []
+dialogs.info = lambda parent, title, message: told.append((title, message))
+dialogs.confirm = lambda *a, **k: True                       # (it must not even ask: changes are off)
+
+
+def spin(cond=lambda: False, timeout=10.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        app_qt.processEvents()
+        if cond():
+            return True
+        time.sleep(0.005)
+    app_qt.processEvents()
+    return cond()
+
+
+untouched = snapshot(root)
+ctx.commands.open_duplicates([D, E])
+check(spin(lambda: ctx.utilities.windows and ctx.utilities.windows[-1].tab is not None),
+      "Duplicates opens in a window of its own (the default)")
+window = ctx.utilities.windows[-1]
+tab = window.tab
+window.resize(1400, 900)
+check(spin(lambda: tab.folder_result is not None, 30), "it reads the places and finds the matching folders")
+tree = tab.folders.tree
+texts = {tree.topLevelItem(i).text(1): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
+check(set(texts) == {"Photos", "Projects", "Website", "Recipes", "Fonts"}, f"one row per match: {sorted(texts)}")
+from explorer.ui.duplicates.folders_page import NOTE_ROLE  # noqa: E402
+
+notes = {k: v.data(2, NOTE_ROLE) for k, v in texts.items()}
+check("Includes" in notes["Projects"] and "also part of the “Projects” match" in notes["Website"] and
+      "same folder" in notes["Fonts"] and "Remove the nested copy" in notes["Recipes"],
+      "each row says why it is where it is (climbed, also inside another, side by side, inside itself)")
+website_rows = [texts["Website"].child(i).text(1) for i in range(texts["Website"].childCount())]
+check(website_rows[:3] == ["A", "B", "C"] and texts["Photos"].childCount() == 3,
+      "three copies are listed under their row (A, B, C); the shared parents hold their matches")
+check("merging could free" in tab.folders.summary.text(), f"the summary: {tab.folders.summary.text()}")
+
+tab.open_match(texts["Website"].data(0, Qt.ItemDataRole.UserRole + 1))
+merge = tab.merge
+check(spin(lambda: merge.plan is not None and merge.plan.checked, 20) and tab.stack.currentIndex() == 1,
+      "a click opens the Merge page, which reads the copies and checks their contents")
+check(len(merge.cards) == 3 and merge.cards[merge.target]["keep"].text() == "Merging into this copy",
+      "a card per copy; the suggested one is kept")
+model = merge.model
+
+
+def find(name, parent=QModelIndex()):
+    for r in range(model.rowCount(parent)):
+        idx = model.index(r, 0, parent)
+        e = model.entry(idx)
+        if e.name == name:
+            return idx
+        hit = find(name, idx)
+        if hit is not None:
+            return hit
+    return None
+
+
+merge.filters.chosen.emit("all")
+check(merge.view_filter == "all" and find("about.html") is not None, "Show: All lists every file")
+merge.filters.chosen.emit("changes")
+check(find("about.html") is None and find("app.js") is not None, "Show: Changes hides what is the same")
+merge.set_target(1)
+idx = find("app.js")
+e = model.entry(idx)
+newest = merge.decision(e).keep
+check(newest == [0], "app.js: A's version is kept (the newest)")
+merge._clicked(model.index(idx.row(), 3, idx.parent()))
+check(merge.decision(model.entry(find("app.js"))).keep == [2] and "Replace B's version with C's" in
+      merge.decision(model.entry(find("app.js"))).result, "a click on C's version keeps that one instead")
+cell = model.index(find("app.js").row(), 3, find("app.js").parent()).data(Qt.ItemDataRole.UserRole + 1)
+check(cell[1], "...and its cell is outlined as kept")
+merge.open_panel(model.entry(find("app.js")))
+panel = merge.panel
+check(panel.isVisible() and [r[0].isChecked() for r in panel.rows] == [False, False, True],
+      "a click on a name opens the panel: a tick box per copy")
+centre, middle = panel.geometry().center(), merge.rect().center()
+check(abs(centre.x() - middle.x()) <= 2 and abs(centre.y() - middle.y()) <= 2, "it opens in the middle of the page")
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QFrame, QHeaderView  # noqa: E402
+
+title = panel.findChild(QFrame, "MergePanelTitle")
+start = panel.pos()
+QTest.mousePress(title, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(30, 10))
+QTest.mouseMove(title, QPoint(30 - 120, 10 + 40))
+QTest.mouseRelease(title, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(30 - 120, 10 + 40))
+check(panel.pos() == start + QPoint(-120, 40), f"drag its title to move it ({start} -> {panel.pos()})")
+moved_to = panel.pos()
+merge.open_panel(model.entry(find("app.js")))
+check(panel.pos() == moved_to, "...and it stays there for the next file")
+th = merge.table.header()
+check(all(th.sectionResizeMode(i) == QHeaderView.ResizeMode.Interactive for i in range(th.count())) and
+      th.isFirstSectionMovable(), "every column of the table can be resized (Result too), and Name can be moved")
+panel.rows[0][0].click()
+check(sorted(merge.decision(model.entry(find("app.js"))).keep) == [0, 2], "ticking a second version keeps both")
+check(panel.reset.isEnabled(), "...and Back to the rule is there")
+panel.reset.click()
+check(merge.decision(model.entry(find("app.js"))).keep == [0] and not panel.reset.isEnabled(), "Back to the rule")
+merge.rule.setCurrentIndex(merge.rule.findData("manual"))
+merge._rule_changed()
+check(not merge.merge_btn.isEnabled() and "Choose" in merge.merge_btn.text(), "the one I click: Merge waits for picks")
+merge.rule.setCurrentIndex(merge.rule.findData("newest"))
+merge._rule_changed()
+on = merge.treemap.isVisible()
+merge.map_btn.click()
+check(merge.treemap.isVisible() != on, "the treemap can be hidden (and shown again)")
+merge.map_btn.click()
+spin(timeout=0.2)
+merge.treemap.repaint()
+check(any(b.entry is not None and not b.folder for b in merge.treemap._blocks), "the treemap shows the merged folder")
+ctx.theme.apply("light")
+spin(timeout=0.2)
+check(merge.colours["copy"] == ctx.theme.palette["accent"], "its colours are the theme's (they follow a change)")
+ctx.theme.apply("dark")
+spin(timeout=0.2)
+check(merge.colours["copy"] == ctx.theme.palette["accent"], "...back to the dark theme")
+told.clear()
+merge.merge_btn.click()
+check(told and "test build" in told[0][0] and "The steps" in told[0][1], "Merge says what it would do...")
+check(snapshot(root) == untouched, "...and changes nothing")
+merge.back.emit()
+check(tab.stack.currentIndex() == 0, "Cancel goes back to the list")
+
+dup.forget_checksums()
+cmp_plain = snapshot(cmp_root)
+tab.merge.open(None, [T, S, S2], "Kept ×3")
+tab.stack.setCurrentIndex(1)
+check(spin(lambda: merge.plan is not None and merge.plan.level == "quick" and merge._check_token is None),
+      "opened: compared by size and date at once")
+merge.set_target(0)
+check(merge.checksum_btn.isEnabled() and "assumed identical" in merge.compared.text(),
+      f"it says how the files were compared, and offers checksums ({merge.compared.text()})")
+told.clear()
+merge.merge_btn.click()
+check(told and "assumed identical are verified with checksums" in told[0][1], "Merge says it would checksum first")
+merge.checksum_btn.click()
+check(spin(lambda: merge.plan.level == "full" and merge._check_token is None, 20), "Checksum all files")
+check(merge.compared.text().startswith("✓") and "3 renamed or moved" in merge.compared.text() and
+      not merge.checksum_btn.isEnabled(), f"...done: {merge.compared.text()}")
+result_text = merge.check_result.text()
+check(merge.check_result.isVisible() and "Verified with checksums" in result_text and "⚑ 3 results changed" in result_text and
+      "Of the 3 files that are in more than one copy, 2 are identical and 1 is different" in result_text and
+      "renamed or moved" in result_text and merge.show_changed.isVisible(),
+      f"it says what it found, and what it changed from the quick comparison: {result_text}")
+merge.show_changed.click()
+check(merge.view_filter == "changed" and find("report.pdf") is not None and find("same.txt") is None and
+      not any(b.isChecked() for b in merge.filters.buttons.values()), "Show them: only what the checksum changed")
+idx = find("report.pdf")
+compared_col = merge.plan.count + 1
+check(model.index(idx.row(), compared_col, idx.parent()).data().startswith("⚑"),
+      "...each marked ⚑ in the Compared column")
+merge.filters.chosen.emit("moved")
+check(merge.filters.buttons["moved"].text() == "Renamed or moved 3" and find("report.pdf") is not None and
+      find("same.txt") is None, "Show: Renamed or moved")
+merge.open_panel(model.entry(find("report.pdf")))
+check(not merge.panel.include.isChecked(), "its panel: not included (it is there already)")
+merge.panel.include.click()
+check(merge.decision(model.entry(find("report.pdf")) if find("report.pdf") else
+                     next(e for e in merge.plan.files() if e.name == "report.pdf")).kind == "copy",
+      "tick it to copy it in anyway")
+check(snapshot(cmp_root) == cmp_plain, "comparing changed nothing")
+from explorer.core.formatting import human_size  # noqa: E402
+
+check(merge.size_texts(next(e for e in merge.plan.files() if e.name == "edited.bin"))[0] == human_size(200_006),
+      "sizes are rounded when that tells them apart (or they are the same)...")
+tie = tempfile.mkdtemp(prefix="pyx-dup-tie-")
+put(os.path.join(tie, "A"), "clip.mov", rng.randbytes(2_730_000))
+put(os.path.join(tie, "B"), "clip.mov", rng.randbytes(2_730_000), when=1_700_000_100)
+put(os.path.join(tie, "A"), "film.mov", rng.randbytes(2_730_000))
+put(os.path.join(tie, "B"), "film.mov", rng.randbytes(2_730_017), when=1_700_000_100)
+tab.merge.open(None, [os.path.join(tie, "A"), os.path.join(tie, "B")], "tie")
+check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None), "(a pair of copies)")
+film = next(e for e in merge.plan.files() if e.name == "film.mov")
+clip = next(e for e in merge.plan.files() if e.name == "clip.mov")
+check(merge.size_texts(film) == {0: "2,730,000 B", 1: "2,730,017 B"} and merge.size_texts(clip)[0] == human_size(2_730_000),
+      "...and to the byte when rounding would make two sizes look the same (2.6 MB both)")
+merge.open_panel(clip)
+texts = [r[2].text() for r in merge.panel.rows]
+check(not any("largest" in t for t in texts) and "2,730,000 bytes" in texts[0] and "newest" in texts[1].splitlines()[-1],
+      f"the panel: exact sizes, and 'largest' only when one is: {texts}")
+merge.open_panel(film)
+check("largest" in merge.panel.rows[1][2].text() and merge.panel.how.text().startswith("How it was compared: different"),
+      "...and says how the file was compared")
+merge.back.emit()
+
+cvs = tempfile.mkdtemp(prefix="pyx-dup-cv-")
+A_cv, B_cv = os.path.join(cvs, "CV"), os.path.join(cvs, "CVs")
+for folder in (A_cv, B_cv):
+    put(folder, "cv.pdf", b"c" * 90_000)
+    put(folder, "letter.docx", b"l" * 40_000)
+put(A_cv, "old/notes.txt", b"n" * 20_000)
+put(B_cv, "Templates/one.dotx", b"1" * 30_000)
+put(B_cv, "Templates/two.dotx", b"2" * 31_000)
+put(B_cv, "extra.txt", b"x" * 25_000)
+tab.merge.open(None, [A_cv, B_cv], "CV")
+tab.stack.setCurrentIndex(1)
+check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None), "(CV and CVs)")
+merge.set_target(0)
+merge.treemap.resize(800, 300)
+merge.treemap.repaint()
+blocks = {b.entry.name: b for b in merge.treemap._blocks if b.entry is not None}
+check(merge.map_title.text().startswith("A (CV) after merging"), f"the treemap says what it shows: {merge.map_title.text()}")
+check({"cv.pdf", "letter.docx", "old", "Templates", "one.dotx", "two.dotx", "extra.txt"} <= set(blocks) and
+      merge.folder_title(blocks["Templates"].entry) == "Templates (new, from B)" and
+      merge.folder_title(blocks["old"].entry) == "old",
+      "it shows CV after merging: B's Templates folder is new in it (and says so)")
+check(merge.result_size(merge.plan.top) == 90_000 + 40_000 + 20_000 + 30_000 + 31_000 + 25_000,
+      "...each file once, as big as the version kept")
+extra = next(e for e in merge.plan.files() if e.name == "extra.txt")
+merge.pick(extra, [])
+merge.treemap.repaint()
+check(not any(b.entry is extra for b in merge.treemap._blocks), "a file left out isn't in it")
+merge.set_target(1)
+merge.treemap.repaint()
+names = {b.entry.name: b for b in merge.treemap._blocks if b.entry is not None}
+check(merge.map_title.text().startswith("B (CVs) after merging") and
+      merge.folder_title(names["old"].entry) == "old (new, from A)",
+      "merging into B: the title names B's folder, and A's 'old' is the new one")
+
+print("browsing the result")
+merge.set_target(0)
+merge.unpick(extra)
+merge.views.setCurrentIndex(1)
+check(spin(lambda: merge.preview_tab is not None and not merge.preview_tab._loading, 10),
+      "Browse the result: a folder tab inside the merge view")
+preview = merge.preview_tab
+
+
+def shown():
+    model = preview.qmodel
+    return {model.entry(model.index(r, 0)).name: model.entry(model.index(r, 0)) for r in range(model.rowCount())}
+
+
+check(spin(lambda: set(shown()) == {"old", "Templates", "cv.pdf", "letter.docx", "extra.txt"}),
+      f"it lists the merged folder: CV's files and folders, and what comes in from CVs {sorted(shown())}")
+pal = merge.colours
+inks = {name: (e.extra or {}).get("ink", "") for name, e in shown().items()}
+check(inks["Templates"] == pal["accent"] and inks["extra.txt"] == pal["accent"] and not inks["cv.pdf"] and
+      not inks["old"], "names are coloured by what happens: new and copied in, in the theme's accent")
+names = [preview.qmodel.entry(preview.qmodel.index(r, 0)).name for r in range(preview.qmodel.rowCount())]
+cell = preview.qmodel.cell(preview.qmodel.index(names.index("Templates"), 0))
+check(cell[3].name() == pal["accent"], "...and the views draw them so")
+preview.navigate(shown()["Templates"].path)
+check(spin(lambda: set(shown()) == {"one.dotx", "two.dotx"} and not preview._loading), "open a folder: its files")
+fs = ctx.vfs.resolve(preview.path)
+with fs.open_read(shown()["one.dotx"].path) as fh:
+    check(fh.read() == b"1" * 30_000, "a file opens as the version that would be kept (B's)")
+try:
+    fs.remove_file(shown()["one.dotx"].path)
+    check(False, "read-only")
+except PermissionError:
+    check(os.path.exists(os.path.join(B_cv, "Templates", "one.dotx")), "nothing in it can be changed")
+preview.navigate(merge._preview_uri)
+spin(lambda: "extra.txt" in shown())
+merge.pick(next(e for e in merge.plan.files() if e.name == "extra.txt"), [])
+check(spin(lambda: "extra.txt" not in shown()), "it follows the plan: a file left out is gone from it")
+merge.set_target(1)
+check(spin(lambda: preview.breadcrumb.crumbs[0][0] == "CVs (B)"),
+      f"its address bar names the folder merged into, at once when that changes ({preview.breadcrumb.crumbs})")
+merge.set_target(0)
+preview.navigate(merge._preview_uri + "Templates")
+spin(lambda: not preview._loading)
+merge.open(None, [T, S], "Kept")
+check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None and
+           preview.path == merge._preview_uri and preview.breadcrumb.crumbs[0][0] ==
+           f"{os.path.basename(merge.plan.roots[merge.target])} ({dup.LETTERS[merge.target]})"),
+      f"another match: the preview starts at its top, under its name ({preview.path}, {preview.breadcrumb.crumbs})")
+merge.views.setCurrentIndex(0)
+
+print("sorting by a click on a header")
+from explorer.ui.columns import sort_key  # noqa: E402
+
+check(sorted(["2 GB", "900 KB", "1.2 MB", "10 B"], key=sort_key) == ["10 B", "900 KB", "1.2 MB", "2 GB"] and
+      sorted(["file 10", "file 9", ""], key=sort_key) == ["file 9", "file 10", ""] and
+      sorted(["98.9 %", "100 %", "12.5 %"], key=sort_key) == ["12.5 %", "98.9 %", "100 %"] and
+      sorted(["1,286 of 1,840", "96 of 96"], key=sort_key) == ["96 of 96", "1,286 of 1,840"],
+      "a cell sorts by what it means: sizes, names with numbers, percentages, counts; empty last")
+merge.back.emit()
+tree = tab.folders.tree
+header = tree.header()
+
+
+def top_texts(col):
+    return [tree.topLevelItem(i).text(col) for i in range(tree.topLevelItemCount())]
+
+
+header.sectionClicked.emit(1)                                         # Folder
+check(top_texts(1) == sorted(top_texts(1), key=lambda t: t.casefold()) and
+      header.sortIndicatorSection() == 1 and header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder,
+      f"a click on Folder sorts the matches by name {top_texts(1)}")
+header.sectionClicked.emit(1)
+check(top_texts(1) == sorted(top_texts(1), key=lambda t: t.casefold(), reverse=True), "again: the other way")
+header.sectionClicked.emit(5)                                         # Size
+sizes = [tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 1).size for i in range(tree.topLevelItemCount())]
+check(sizes == sorted(sizes), f"Size sorts by bytes, not by its text ({top_texts(5)})")
+check(ctx.settings.get("lists.duplicates.folders")["sort"] == ["size", 0], "the sort is remembered")
+tab._show_folders()
+check(spin(lambda: [tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 1).size
+                    for i in range(tree.topLevelItemCount())] == sorted(sizes)), "...and kept when the list fills again")
+website_item = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount()) if tree.topLevelItem(i).text(1) == "Website")
+check(website_item.isExpanded() and [website_item.child(i).text(1) for i in range(3)] == ["A", "B", "C"],
+      "open rows stay open; a match's copies stay A, B, C under it")
+header.sectionClicked.emit(6)                                         # (back to biggest saving first)
+header.sectionClicked.emit(6)
+tab.open_match(by_name(tab.folder_result, "Website"))
+check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None), "(Website again)")
+merge.filters.chosen.emit("all")
+mh = merge.table.header()
+mh.sectionClicked.emit(0)
+mh.sectionClicked.emit(0)
+names = [model.entry(model.index(r, 0)).name for r in range(model.rowCount())]
+check(names == sorted(names, key=lambda n: n.casefold(), reverse=True), f"the merge table sorts too (Name, Z to A) {names}")
+merge.back.emit()
+
+told.clear()
+tab.remove_inner(by_name(tab.folder_result, "Recipes"))
+check(told and os.path.isdir(os.path.join(D, "Documents", "Recipes", "backup", "Recipes")),
+      "Remove the inner copy: said, not done")
+
+tab.tabs.setCurrentIndex(1)
+check(spin(lambda: tab.files_result is not None, 20), "the Files page looks for duplicate files")
+files_page = tab.files
+check(files_page.tree.topLevelItemCount() >= 1 and len(files_page.ticked()) >= 1, "groups, all but one copy ticked")
+head = files_page.tree.topLevelItem(0)
+kids = [head.child(i) for i in range(head.childCount())]
+for k in kids:
+    k.setCheckState(0, Qt.CheckState.Checked)
+check(any(k.checkState(0) != Qt.CheckState.Checked for k in kids), "every group keeps at least one copy")
+told.clear()
+files_page.trash_btn.click()
+check(told and snapshot(root) == untouched, "Move to trash: said, not done")
+state = tab.get_state()
+check(state["places"] == [D, E] and state["utility"] == "duplicates", "the places are saved with the session")
+for view in (tab.folders.tree, tab.files.tree, merge.table):
+    header = view.header()
+    check(header.sectionsMovable() and header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
+          f"{view.objectName()}: columns can be moved and chosen like every list")
+from explorer.core.fileinfo import FileEntry  # noqa: E402
+from explorer.ui.context_menu import build_item_menu  # noqa: E402
+
+folder_tab = main.panel_area.active_panel.active_tab
+menu = build_item_menu(ctx, folder_tab, [FileEntry("D", D, "", True)])
+check(any(a.text() == "Find duplicates" for a in menu.actions()), "right-click a folder: Find duplicates")
+window.close()
+shutil.rmtree(root, ignore_errors=True)
+print("\nDUPLICATES TESTS PASSED")

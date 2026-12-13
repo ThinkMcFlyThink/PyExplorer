@@ -19,6 +19,7 @@ from typing import Callable, Dict
 from ..core.connections import DEFAULT_PORTS, make_prefix, split_uri
 from ..core.platform_info import IS_WINDOWS
 from .archive import PREFIX as ARCHIVE_PREFIX, ArchiveFileSystem, from_typed_path
+from .merged import PREFIX as MERGED_PREFIX, MergedFileSystem
 from .base import FileSystem
 from .computer import ROOT as COMPUTER_ROOT, ComputerFileSystem
 from .ftp import FTPFileSystem
@@ -39,6 +40,7 @@ class VfsRegistry:
         self.local = LocalFileSystem()
         self.computer = ComputerFileSystem(connections)
         self.archive = ArchiveFileSystem(self.local)        # archive:// - a zip, 7z, tar... as a folder
+        self.merged = MergedFileSystem()                    # merged:// - a merge of folder copies, previewed
         self._factories: Dict[str, Callable] = {
             "sftp": SFTPFileSystem, "ftp": FTPFileSystem, "ftps": FTPFileSystem, "smb": SMBFileSystem,
         }
@@ -72,6 +74,8 @@ class VfsRegistry:
             return self.computer
         if path.startswith(ARCHIVE_PREFIX):
             return self.archive
+        if path.startswith(MERGED_PREFIX):
+            return self.merged
         factory = self._factories.get(scheme)
         if factory is None:
             raise OSError(f"Unsupported location type: {scheme}://")
