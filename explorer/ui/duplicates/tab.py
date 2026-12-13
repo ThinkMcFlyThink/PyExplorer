@@ -20,7 +20,7 @@ import os
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QListWidget,
                                QProgressBar, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
@@ -28,6 +28,7 @@ from ...core.formatting import ago, human_size
 from ...core.tasks import Cancelled, CancelToken
 from ...services import duplicates as dup
 from ...services.file_index import Cancelled as IndexCancelled
+from ..elided_label import ElidedLabel
 from ..utility.base import UtilityTab
 from ..utility.usage_tab import load_tree
 from .common import guarded
@@ -101,7 +102,7 @@ class DuplicatesTab(UtilityTab):
         prow.setContentsMargins(12, 6, 12, 6)
         self.bar = QProgressBar(self, minimum=0, maximum=0, textVisible=False)
         self.bar.setFixedWidth(160)
-        self.progress_label = QLabel("", self, objectName="Dim")
+        self.progress_label = ElidedLabel("", self, objectName="Dim")      # (a long path never moves the row)
         cancel = QPushButton("Cancel", self)
         cancel.clicked.connect(self.cancel)
         prow.addWidget(self.bar)
@@ -113,7 +114,7 @@ class DuplicatesTab(UtilityTab):
         self.idle = QWidget(self)
         iv = QVBoxLayout(self.idle)
         iv.addStretch(1)
-        self.idle_label = QLabel("", self.idle, objectName="Dim")
+        self.idle_label = ElidedLabel("", self.idle, objectName="Dim")
         self.idle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scan = QPushButton("Find duplicates", self.idle)
         scan.setDefault(True)

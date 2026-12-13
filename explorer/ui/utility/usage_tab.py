@@ -34,7 +34,7 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QLabel, QMenu,
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QMenu,
                                QProgressBar, QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QToolButton,
                                QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -45,6 +45,7 @@ from ...core.tasks import Cancelled, CancelToken
 from ...services.disk_usage import Node, Scan, from_index
 from ...services.file_index import Cancelled as IndexCancelled
 from ..columns import manage_columns, sort_spec, sorted_by
+from ..elided_label import ElidedLabel
 from ..treemap_layout import pixel_box as _box, squarify  # noqa: F401 - (squarify: shared, and tested here)
 from .base import UtilityTab
 
@@ -599,7 +600,7 @@ class UsageTab(UtilityTab):
         prow.setContentsMargins(12, 6, 12, 6)
         self.bar = QProgressBar(self, minimum=0, maximum=0, textVisible=False)
         self.bar.setFixedWidth(160)
-        self.progress_label = QLabel("", self, objectName="Dim")
+        self.progress_label = ElidedLabel("", self, objectName="Dim")      # (a long path never moves the row)
         self.cancel_btn = QPushButton("Cancel", self)
         self.cancel_btn.clicked.connect(self.cancel)
         prow.addWidget(self.bar)
@@ -612,7 +613,7 @@ class UsageTab(UtilityTab):
         self.idle = QWidget(self)
         irow = QVBoxLayout(self.idle)
         irow.addStretch(1)
-        self.idle_label = QLabel("", self.idle, objectName="Dim")
+        self.idle_label = ElidedLabel("", self.idle, objectName="Dim")
         self.idle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         scan_btn = QPushButton("Scan", self.idle)
         scan_btn.setDefault(True)
@@ -672,7 +673,7 @@ class UsageTab(UtilityTab):
         self.up_btn = QToolButton(mapbox, autoRaise=True, toolTip="The folder above")
         self.up_btn.setIcon(ctx.icons.symbol("up", "go-up"))
         self.up_btn.clicked.connect(self._map_up)
-        self.map_label = QLabel("", mapbox, objectName="Dim")
+        self.map_label = ElidedLabel("", mapbox, objectName="Dim")
         crumbs.addWidget(self.up_btn)
         crumbs.addWidget(self.map_label, 1)
         mrow.addLayout(crumbs)

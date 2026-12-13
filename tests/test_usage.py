@@ -272,7 +272,7 @@ check(flags_of == {"Documents": DIR, "Pod link": DIR | LINK, "desktop.ini": HIDD
 
 print("the treemap's layout")
 from PySide6.QtCore import QRectF  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 app = QApplication([])
 from explorer.ui.utility.usage_tab import squarify  # noqa: E402
@@ -346,6 +346,33 @@ check(tab.treemap.highlight_ext == "pdf", "choosing a type lights up its files")
 first = tab.largest.topLevelItem(0)
 tab._on_largest(first)
 check(model.row_of(tab.tree.currentIndex()).name == first.text(0), "the Largest list selects in the tree")
+# Regression: a long path in the progress line, the treemap's path or the Scan page asked for its
+# whole width - the window grew, and the row jumped with every path read.
+from PySide6.QtCore import QRect  # noqa: E402
+long_path = "/" + "/".join(f"a-very-long-folder-name-{i:02}" for i in range(40))
+token = tab._token = CancelToken()
+tab._scanning = True
+tab.progress_row.show()
+spin(timeout=0.1)
+size, smallest = window.size(), window.minimumSizeHint().width()
+places = {}
+for n, text in enumerate(("Starting…", f"12 files in 3 folders (1 MB) · {long_path}", "13 files · /short",
+                          f"14 files · {long_path}/more/{'x' * 300}")):
+    tab._progress(token, text)
+    spin(timeout=0.05)
+    places[n] = (QRect(tab.bar.geometry()), QRect(tab.cancel_btn.geometry()), QRect(tab.progress_label.geometry()))
+check(len(set(places.values())) == 1 and window.size() == size and window.minimumSizeHint().width() == smallest,
+      "a long path being read moves nothing (the bar, the line, Cancel stay put; the window keeps its size)")
+check(tab.progress_label.full_text().endswith("x" * 300) and tab.progress_label.toolTip().endswith("x" * 300) and
+      "…" in QLabel.text(tab.progress_label), "...it is shortened in the middle, whole in the tooltip")
+tab._token, tab._scanning = None, False
+tab.progress_row.hide()
+tab.map_label.setText(f"{long_path} · 1 MB")
+tab.idle_label.setText(f"See what takes up the space in\n{long_path}")
+spin(timeout=0.05)
+check(window.size() == size and window.minimumSizeHint().width() == smallest and
+      QLabel.text(tab.idle_label).startswith("See what takes up the space in\n"),
+      "...nor does one above the treemap, or on the Scan page (each line shortened on its own)")
 dialogs.confirm = lambda *a, **k: True
 before = tab.scan.root.size
 ctx.commands.delete([os.path.join(root, "top.jpg")], permanent=True)

@@ -3,6 +3,7 @@ ElidedLabel - a one-line label that shortens its text with "…" to the room it
 has, and never asks for more. A plain QLabel wants its whole text's width: a long
 message or subtitle (a file name, a path) made its bar - and so the panel or the
 whole window - wider. The full text is in the tooltip when it doesn't fit.
+Several lines ("\n"): each is shortened on its own.
 """
 from __future__ import annotations
 
@@ -39,7 +40,8 @@ class ElidedLabel(QLabel):
 
     def _fit(self) -> None:
         width = max(0, self.width())
-        shown = self.fontMetrics().elidedText(self._full, self._mode, width)
+        fm = self.fontMetrics()
+        shown = "\n".join(fm.elidedText(line, self._mode, width) for line in self._full.split("\n"))
         super().setText(shown)
         self.setToolTip(self._full if shown != self._full else "")
 
@@ -51,4 +53,5 @@ class ElidedLabel(QLabel):
         return QSize(0, super().minimumSizeHint().height())
 
     def sizeHint(self) -> QSize:                      # noqa: N802
-        return QSize(min(self.fontMetrics().horizontalAdvance(self._full) + 4, 600), super().sizeHint().height())
+        widest = max((self.fontMetrics().horizontalAdvance(line) for line in self._full.split("\n")), default=0)
+        return QSize(min(widest + 4, 600), super().sizeHint().height())
