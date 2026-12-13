@@ -481,8 +481,32 @@ def find_folder_matches(roots: Sequence[Node], options: Optional[FolderOptions] 
             for k in kids:
                 k.parent = header
                 top.remove(k)
-            header.can_free = sum(k.can_free for k in kids)
             top.append(header)
+
+    # -- only the outermost rows at the top ------------------------------------------------------
+    # A row whose copies are all inside another row's copies goes under that row - the smallest such
+    # (shared rows too: "Calibre/Brian Jacques" under "Calibre", when neither pair is alike enough to
+    # be a match itself but both hold matches). It is still there, inside the row it belongs to.
+    homes: Dict[int, FolderMatch] = {}
+    for g in top:
+        best = None
+        for h in top:
+            if h is g or h.kind == "inside" or h.size < g.size:
+                continue
+            if all(any(tree.above(hm, gm) and hm is not gm for hm in h.members) for gm in g.members):
+                if best is None or h.size < best.size:
+                    best = h
+        if best is not None:
+            homes[id(g)] = best
+    for g in [g for g in top if id(g) in homes]:
+        h = homes[id(g)]
+        g.parent = h
+        h.children.append(g)
+        h.children.sort(key=lambda k: k.size, reverse=True)
+        top.remove(g)
+        if h.kind == "shared" and g.kind == "shared":       # (its note: "...and 8 more partly match")
+            _s, kids, folders, *more = h.note.split(":")
+            h.note = f"shared:{kids}:{folders}:{int(more[0]) + 1 if more else 1}"
 
     # -- what merging would free, counted once ---------------------------------------------------
     counted: List[Node] = []
@@ -498,9 +522,15 @@ def find_folder_matches(roots: Sequence[Node], options: Optional[FolderOptions] 
         if g.parent is not None and g.kind != "shared":
             extra = [m for i, m in enumerate(g.members) if i != g.suggested] if g.kind != "inside" else [g.members[1]]
             g.can_free = sum(m.size for m in extra)
-    for g in top:
+    def shared_free(g: FolderMatch) -> int:               # (shared rows hold shared rows: add up from below)
+        for k in g.children:
+            shared_free(k)
         if g.kind == "shared":
             g.can_free = sum(k.can_free for k in g.children)
+        return g.can_free
+
+    for g in top:
+        shared_free(g)
     top.sort(key=lambda g: (g.can_free, g.size), reverse=True)
     return FolderResult(top, len(folded_pairs), sum(g.can_free for g in top), time.time() - began)
 

@@ -203,6 +203,47 @@ problems = dup.execute_merge([("copy", os.path.join(nest, "a"), os.path.join(nes
 check(problems and "nothing was done" in problems[0], "...and carrying out steps that copy into a folder then trash "
       "it is refused too")
 
+print("folders: only the outermost rows at the top")
+lib = tempfile.mkdtemp(prefix="pyx-dup-lib-")
+sides = ("documents/Calibre", "Downloads/Calibre Library")
+seed = iter(range(1000))
+
+
+def book(rel_folder, both=True, side=0):
+    n = next(seed)                                               # (sizes of its own: matched by name and size)
+    data = [random.Random(n * 2 + i).randbytes(60_000 + n * 2 + i) for i in range(2)]
+    for s in (sides if both else sides[side:side + 1]):
+        folder = os.path.join(lib, s, *rel_folder.split("/"))
+        os.makedirs(folder, exist_ok=True)
+        for name, blob in zip(("book.epub", "cover.jpg"), data):
+            with open(os.path.join(folder, name), "wb") as fh:
+                fh.write(blob)
+
+
+for author in ("Lee Child", "Jim Butcher"):                     # whole authors match (the libraries don't)
+    for title in ("One", "Two", "Three"):
+        book(f"{author}/{title}")
+for author in ("Brian Jacques", "Terry Goodkind"):              # books match; the authors only partly
+    for title in ("Redwall", "Mossflower"):
+        book(f"{author}/{title}")
+    book(f"{author}/Only here", both=False, side=0)
+    book(f"{author}/Only there", both=False, side=1)
+book("Extra A", both=False, side=0)
+book("Extra B", both=False, side=1)
+lib_result = dup.find_folder_matches([Scan(lib).run().root], dup.FolderOptions(min_folder=100_000))
+check([m.name for m in lib_result.matches] == ["Calibre"] and lib_result.matches[0].kind == "shared",
+      f"one row at the top: the libraries ({[(m.kind, m.name) for m in lib_result.matches]})")
+calibre = lib_result.matches[0]
+inner = {k.name: k for k in calibre.children}
+check(set(inner) == {"Lee Child", "Jim Butcher", "Brian Jacques", "Terry Goodkind"} and
+      inner["Brian Jacques"].kind == "shared" and len(inner["Brian Jacques"].children) == 2,
+      "a pair of authors that only partly match is a row inside it, with its matching books inside that "
+      "(was: a second row at the top, Calibre/Brian Jacques)")
+check(calibre.note == "shared:2:6:2", f"...and the libraries' row says so ({calibre.note})")
+check(calibre.can_free == sum(k.can_free for k in calibre.children) and
+      inner["Brian Jacques"].can_free == sum(k.can_free for k in inner["Brian Jacques"].children) > 0,
+      "what merging frees adds up from below")
+
 print("folders: content")
 pair = tempfile.mkdtemp(prefix="pyx-dup-pair-")
 for side in ("X", "Y"):
@@ -680,6 +721,10 @@ put(A_cv, "old/notes.txt", b"n" * 20_000)
 put(B_cv, "Templates/one.dotx", b"1" * 30_000)
 put(B_cv, "Templates/two.dotx", b"2" * 31_000)
 put(B_cv, "extra.txt", b"x" * 25_000)
+put(A_cv, "mine.txt", b"a" * 5_000, 1_700_100_000)                     # differs: A's is newer, and kept
+put(B_cv, "mine.txt", b"b" * 5_000)
+put(A_cv, "theirs.txt", b"a" * 6_000)                                  # differs: B's is newer
+put(B_cv, "theirs.txt", b"b" * 6_000, 1_700_100_000)
 tab.merge.open(None, [A_cv, B_cv], "CV")
 tab.stack.setCurrentIndex(1)
 check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None), "(CV and CVs)")
@@ -692,7 +737,7 @@ check({"cv.pdf", "letter.docx", "old", "Templates", "one.dotx", "two.dotx", "ext
       merge.folder_title(blocks["Templates"].entry) == "Templates (new, from B)" and
       merge.folder_title(blocks["old"].entry) == "old",
       "it shows CV after merging: B's Templates folder is new in it (and says so)")
-check(merge.result_size(merge.plan.top) == 90_000 + 40_000 + 20_000 + 30_000 + 31_000 + 25_000,
+check(merge.result_size(merge.plan.top) == 90_000 + 40_000 + 20_000 + 30_000 + 31_000 + 25_000 + 5_000 + 6_000,
       "...each file once, as big as the version kept")
 extra = next(e for e in merge.plan.files() if e.name == "extra.txt")
 merge.pick(extra, [])
@@ -719,12 +764,16 @@ def shown():
     return {model.entry(model.index(r, 0)).name: model.entry(model.index(r, 0)) for r in range(model.rowCount())}
 
 
-check(spin(lambda: set(shown()) == {"old", "Templates", "cv.pdf", "letter.docx", "extra.txt"}),
+check(spin(lambda: set(shown()) == {"old", "Templates", "cv.pdf", "letter.docx", "extra.txt", "mine.txt", "theirs.txt"}),
       f"it lists the merged folder: CV's files and folders, and what comes in from CVs {sorted(shown())}")
 pal = merge.colours
 inks = {name: (e.extra or {}).get("ink", "") for name, e in shown().items()}
 check(inks["Templates"] == pal["accent"] and inks["extra.txt"] == pal["accent"] and not inks["cv.pdf"] and
       not inks["old"], "names are coloured by what happens: new and copied in, in the theme's accent")
+words = {name: (e.extra or {}).get("status_text", "") for name, e in shown().items()}
+check(inks["theirs.txt"] == inks["mine.txt"] == pal["warn"] and words["theirs.txt"] == "B's version, replacing A's" and
+      words["mine.txt"] == "A's version kept (B's differs)",
+      f"...files that differ in the copies too, even when the version kept is the one already there {words}")
 names = [preview.qmodel.entry(preview.qmodel.index(r, 0)).name for r in range(preview.qmodel.rowCount())]
 cell = preview.qmodel.cell(preview.qmodel.index(names.index("Templates"), 0))
 check(cell[3].name() == pal["accent"], "...and the views draw them so")

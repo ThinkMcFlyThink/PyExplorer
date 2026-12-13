@@ -94,9 +94,10 @@ def note_for(m: dup.FolderMatch) -> str:
         parts.append(f"{count} of these copies are also part of the “{name}” match; the others aren't, so this is "
                      "listed separately")
     elif note.startswith("shared:"):
-        _s, kids, folders = note.split(":")
+        _s, kids, folders, *partly = note.split(":")
+        more = f", and {partly[0]} more partly match" if partly else ""
         parts.append(f"The parent folders are only {m.similarity * 100:.0f} % alike, but {kids} of their {folders} "
-                     "folders match (listed below). Click to merge the parent folders")
+                     f"folders match{more} (listed below). Click to merge the parent folders")
     return " · ".join(parts)
 
 

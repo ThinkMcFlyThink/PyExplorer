@@ -994,7 +994,7 @@ class MergePage(QWidget):
         bar.addLayout(modes)
         bar.addStretch(1)
         self.ink_swatches = {k: Swatch(t, page) for k, t in (
-            ("copy", "Copied in, or a new folder"), ("diff", "A different version kept, or one to choose"),
+            ("copy", "Copied in, or a new folder"), ("diff", "Differs in the copies (the version kept, or one to choose)"),
             ("ign", "Ignored"), ("same", "Already there, unchanged"))}
         for sw in self.ink_swatches.values():
             bar.addWidget(sw)
@@ -1101,9 +1101,16 @@ class MergePage(QWidget):
                     continue
                 main = t if t in d.keep else d.keep[0]
                 v = c.versions[main]
-                status = {"same": "same", "copy": "copy"}.get(d.kind, "diff" if main != t else "same")
-                words = {"same": "", "copy": f"Copied in from {L[main]}"}.get(
-                    d.kind, f"{L[main]}'s version" + ("" if main == t else f", replacing {L[t]}'s"))
+                # A file that differs in the copies is marked even when the version kept is the one
+                # already there: its folder says "Changes inside", and this is the change.
+                status = {"same": "same", "copy": "copy"}.get(d.kind, "diff")
+                if d.kind in ("same", "copy"):
+                    words = {"same": "", "copy": f"Copied in from {L[main]}"}[d.kind]
+                elif main != t:
+                    words = f"{L[main]}'s version, replacing {L[t]}'s"
+                else:
+                    others = ", ".join(L[i] for i in c.present if i != t and i not in d.keep)
+                    words = f"{L[t]}'s version kept" + (f" ({others}'s differs)" if others else "")
                 tip = d.result if d.kind == "diff" else self.where_from(c)
                 folder(rel).append(Item(c.name, False, v.size, v.mtime, v.path, ink.get(status, ""), tip, words))
                 for i in d.keep:
