@@ -67,7 +67,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Duplicates** | **Copies of folders**, even when they aren't exact (a Thumbs.db or a few extra photos don't hide a backup), listed as the **largest match** found, then **merged into one**: choose the copy to merge into, which version to keep when a file is different, and check every file in a table and a treemap. Also **duplicate files**, found in three passes. Right-click folders → *Find duplicates*. **Test build: nothing is merged or deleted yet.** See [Duplicates](#duplicates). |
 | **Pods** | Folders of **links**: copy or drop files and folders into a Pod and they appear there without moving; deleting a Pod removes only the links. See [Pods](#pods). |
 | **Archives** | Zip, 7z, RAR, tar, ISO… **open like folders** (double-click): browse, open files, copy things out. **Extract** with a preview of the result (new folders, files that already exist, what is renamed), or *Extract here*. **Compress** to zip, 7z or tar in a window or a tab, with level, password, split volumes and exclusions. See [Archives](#archives-zip-7z-tar). |
-| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, conflict dialog (replace / skip / keep both), **pasted items are selected** when they arrive, progress + cancel in the status bar, properties with folder size and SHA-256. |
+| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, **Open with…** any installed application (right-click → *Open With* → *Other application…*; type to filter the list, or type a command - files no application is known for ask by themselves), conflict dialog (replace / skip / keep both), **pasted items are selected** when they arrive, progress + cancel in the status bar, properties with folder size and SHA-256. |
 | **Session** | Tabs (including Search, Rename and History tabs with their settings), panels, split, per-tab history, scroll position, selection, expanded tree folders, window/dock layout and terminal state are all restored on the next start, and autosaved every 20 s. |
 | **Toolbar** | Buttons for what you do most: *New ▾*, cut/copy/paste, rename, trash, *Sort ▾*, the view modes as one switch, hidden files, sidebar/split (with a menu of layouts)/terminal, the utility tabs (Rename, History, Transfers, Activity) and a search box. **Customizable**: right-click it, or *Settings → Toolbar* to add, remove and reorder buttons. See [The toolbar](#the-toolbar). |
 | **Settings (Ctrl+,)** | A **Settings tab** with every option, applied as you change it, a search box that finds any setting, ↺ to put one back, editable **keyboard shortcuts** (F1), export / import / reset. See [Settings](#settings-ctrl). |
@@ -715,6 +715,13 @@ it's removed. The status bar says what was connected or removed.
 | **Drives** | Disks and partitions, USB sticks and SD cards, DVDs, phones and cameras (MTP), and other mounts in `/mnt` or your home folder (mergerfs, gocryptfs…). On Linux, disks that are plugged in but **not mounted** are listed too, with a dimmed name. Click one to mount it, as in Nemo. |
 | **Network** | Your saved connections, plus SMB/NFS/SSHFS mounts, rclone mounts of SFTP/SMB/FTP/WebDAV remotes, shares opened in Nemo, and `/etc/fstab` shares (greyed "not mounted" until opened). |
 
+**Network drives (Windows).** *File → Map network drive…* (also in the right-click menus of the
+sidebar's Network section and the Computer view) gives a shared folder a drive letter, with another login if
+the server needs one. Right-click a network drive → **Edit network drive…** (letter, folder, login;
+if the new settings don't work, the old drive is put back) or **Remove network drive…** (only
+disconnects it: the files stay on the server). They are Windows' own drives, so every program sees
+them. A drive Windows remembers but isn't connected to is listed dimmed; opening it connects it.
+
 **Mounting (Linux).** Drives that are there but not mounted (a second internal disk, the Windows
 partition, a USB stick that wasn't auto-mounted) show a dimmed name in the sidebar and as *Drive (not
 mounted)* in the Computer view. Mounted drives that can be unmounted have a small **eject button (⏏)**
@@ -1039,6 +1046,8 @@ python tests/test_mounts.py        # Linux mount detection, with fake /proc/moun
 python tests/test_smb.py           # SMB against a real server (see the top of the file)
 python tests/test_open_remote.py   # streaming, mounting, Open With; plays a video in mpv if installed
 python tests/test_saved_logins.py  # remembered logins (keyring + fallback file, migration, SMB)
+python tests/test_open_with.py     # "Open with…": the list, the filter, the cache; Windows registry and .lnk files (simulated)
+python tests/test_network_drives.py # Windows network drives: add, edit, remove, connect (Windows simulated)
 python tests/test_devices.py       # live drives/mounts/cloud; does real rclone + disk-image mounts
 python tests/test_themes.py        # contrast rules for every theme, no Qt warnings, readable desktop icons, tab dragging; fonts
 python tests/test_settings.py      # Settings tab (every setting listed, search, apply, ↺), toolbar, icons, formats

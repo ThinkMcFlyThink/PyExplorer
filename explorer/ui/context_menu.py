@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QMenu
 
 from ..core.fileinfo import FileEntry
 from ..core.folder_colors import PALETTE
+from ..core.paths import outermost
 from .views.registry import VIEW_TYPES
 
 SORT_LABELS = [("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")]
@@ -58,7 +59,8 @@ def _app_icon(name: str):
 
 def _open_with_menu(menu: QMenu, ctx, entry: FileEntry) -> None:
     """Linux: "Open With ▸" listing the installed apps for this file type (like Nemo).
-    Elsewhere: a single "Open with…" that asks for a program."""
+    Elsewhere, and for types no app is known for: a single "Open with…". Both lead to the list of
+    all applications (ui/open_with.py)."""
     apps = ctx.commands.apps_for(entry.name)
     if not apps:
         _add(menu, "Open with…", lambda: ctx.commands.open_with(entry.path))
@@ -103,7 +105,8 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     if single and single.parent == "computer://":         # Computer view: a drive -> Mount / Unmount / Eject
         for label, fn, icon in cmds.drive_actions(single.path):
             _add(menu, label, fn, icon)
-        if single.is_dir and not single.path.startswith(("device://", "computer://")) and \
+        if single.is_dir and (single.extra or {}).get("mounted", True) and \
+                not single.path.startswith(("device://", "computer://")) and \
                 ctx.vfs.resolve(single.path).is_local:
             _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
             _add(menu, "Find duplicates", lambda: cmds.open_duplicates([single.path]), a("tools.duplicates").icon())
@@ -165,7 +168,7 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     _cloud_items(menu, ctx, entries)
     if local and ops is not None:
         menu.addSeparator()
-        name = ops.default_archive_name(paths) + _quick_ext(ctx)
+        name = ops.default_archive_name(outermost(paths)) + _quick_ext(ctx)
         _add(menu, f"Compress to “{name}”", lambda: ops.quick_compress(paths), a("tools.compress").icon())
         _add(menu, "Compress…", lambda: cmds.compress_selected(paths))
     if local and single:
@@ -221,6 +224,11 @@ def build_background_menu(ctx, tab) -> QMenu:
         _add(menu, "Extract here (next to the archive)", lambda: ctx.archive_ops.extract_here([archive]))
         menu.addSeparator()
         folder = None
+    if tab.path.startswith("computer://"):
+        for action in ("net.map_drive", "net.new"):            # (the first: Windows only)
+            if a(action) is not None:
+                menu.addAction(a(action))
+        menu.addSeparator()
     if folder:
         new = menu.addMenu(a("file.new_folder").icon(), "Create new")
         _add(new, "Folder…", lambda: cmds.new_folder(tab), a("file.new_folder").icon(), "file.new_folder", ctx)

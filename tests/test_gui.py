@@ -259,6 +259,24 @@ check(tab.filter_bar.isVisible() and tab.qmodel.rowCount() == 5, "typing 'fold' 
 tab.hide_filter()
 spin(timeout=0.1)
 check(tab.qmodel.rowCount() == 2005, "closing the filter restores the list")
+# Regression: going into a folder found with the filter showed the whole old folder for a moment
+# (closing the filter redrew it before the new folder had been read).
+for mode in ("details", "icons", "tree"):
+    ctx.commands.set_view_mode(mode)
+    tab.show_filter("folder1")
+    check(spin(lambda: tab.qmodel.rowCount() == 1), f"({mode}: filtered to one folder)")
+    lists = []
+    push = tab.qmodel.set_entries
+    tab.qmodel.set_entries = lambda entries, _p=push: (lists.append(len(entries)), _p(entries))[1]
+    tab.navigate(os.path.join(data, "folder1"))
+    at_once = tab.qmodel.rowCount()
+    check(spin(loaded(tab, 51)) and tab.qmodel.rowCount() == 51, f"({mode}: into it)")
+    del tab.qmodel.set_entries
+    check(at_once == 1 and 2005 not in lists and not tab.filter_bar.isVisible() and tab.filter_text == "",
+          f"{mode}: into a folder from a filtered list: never the whole old folder on the way (rows shown: {lists})")
+    tab.go_back()
+    check(spin(loaded(tab, 2006)) and tab.qmodel.rowCount() == 2005, f"{mode}: back: the folder, without the filter")
+ctx.commands.set_view_mode("details")
 
 print("hidden files + sorting")
 ctx.commands.toggle_hidden()
@@ -442,9 +460,58 @@ check(spin(lambda: any(e.name == "New folder" for e in tab.listing.all_entries))
 ctx.commands.delete([os.path.join(f1, "New folder")])
 check(spin(lambda: not os.path.exists(os.path.join(f1, "New folder"))), "delete (to trash) works")
 
+print("a folder and files inside it, selected together (tree view)")
+# Regression: pasted, the files in the folder came twice: in the folder, and next to it.
+nest_src, nest_dst = tempfile.mkdtemp(prefix="pyx-nest-"), tempfile.mkdtemp(prefix="pyx-nest-to-")
+os.makedirs(os.path.join(nest_src, "album", "raw"))
+for rel_name in ("album/one.txt", "album/two.txt", "album/raw/three.txt", "beside.txt"):
+    with open(os.path.join(nest_src, *rel_name.split("/")), "w") as fh:
+        fh.write(rel_name)
+album = os.path.join(nest_src, "album")
+everything = [album, os.path.join(album, "raw"), os.path.join(album, "raw", "three.txt"), os.path.join(album, "one.txt"),
+              os.path.join(album, "two.txt"), os.path.join(nest_src, "beside.txt")]
+ctx.commands.set_view_mode("tree")
+tab.navigate(nest_src)
+check(spin(loaded(tab, 2)), "(a folder with a folder in it)")
+for opened in (album, os.path.join(album, "raw")):
+    tab.view.expand(tab.qmodel.index_for_path(opened))
+    spin(lambda: tab.qmodel.rowCount(tab.qmodel.index_for_path(opened)) > 0)
+tab.view.select_paths(everything)
+check(len(tab.selected_entries()) == 6, "(the folder, everything in it and a file beside it are selected)")
+
+
+def tree_of(folder):
+    return sorted(os.path.relpath(os.path.join(r, n), folder).replace(os.sep, "/")
+                  for r, ds, fs in os.walk(folder) for n in ds + fs)
+
+
+whole = ["album", "album/one.txt", "album/raw", "album/raw/three.txt", "album/two.txt", "beside.txt"]
+from explorer.ui import system_clipboard  # noqa: E402
+from explorer.ui.models.file_model import paths_from_mime  # noqa: E402
+ctx.commands.copy()
+check(sorted(system_clipboard.get_files()[0]) == sorted([album, os.path.join(nest_src, "beside.txt")]),
+      "copy: the folder and the file beside it - the folder brings what is in it")
+ctx.commands.paste(nest_dst)
+check(spin(lambda: tree_of(nest_dst) == whole, 10) and not spin(lambda: tree_of(nest_dst) != whole, 0.5),
+      f"paste: once each, in their places {tree_of(nest_dst)}")
+check(sorted(paths_from_mime(tab.qmodel.mimeData(tab.view.selectionModel().selectedIndexes()))) ==
+      sorted([album, os.path.join(nest_src, "beside.txt")]), "dragging them: the same")
+system_clipboard.put_files(everything, cut=False)                       # (as another app might put them)
+second = tempfile.mkdtemp(prefix="pyx-nest-to-")
+ctx.commands.paste(second)
+check(spin(lambda: tree_of(second) == whole, 10) and not spin(lambda: tree_of(second) != whole, 0.5),
+      "...and when another app put them all on the clipboard")
+tab.view.select_paths(everything)
+ctx.commands.cut()
+third = tempfile.mkdtemp(prefix="pyx-nest-to-")
+ctx.commands.paste(third)
+check(spin(lambda: tree_of(third) == whole and tree_of(nest_src) == [], 10), f"cut and paste moves them once {tree_of(third)}")
+ctx.commands.set_view_mode("details")
+tab.navigate(f1)
+spin(loaded(tab))
+
 print("clipboard (shared with other apps)")
 ctx.commands.copy([os.path.join(f1, "renamed.txt")])
-from explorer.ui import system_clipboard  # noqa: E402
 check(system_clipboard.get_files() == ([os.path.join(f1, "renamed.txt")], False), "copy puts file URLs on the system clipboard")
 ctx.commands.paste(os.path.join(f1, "deeper"))
 check(spin(lambda: os.path.exists(os.path.join(f1, "deeper", "renamed.txt"))), "paste copies the file")

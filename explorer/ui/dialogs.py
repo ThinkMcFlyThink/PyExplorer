@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ..core import cloud
 from ..core.formatting import human_size, human_time
+from ..core.paths import outermost
 from ..core.tasks import CancelToken
 from .safe_text import plain_message
 
@@ -281,6 +282,8 @@ class PropertiesDialog(QDialog):
 
     def _compute_size(self, entries) -> None:
         from ..services.walker import folder_size
+        counted = set(outermost(e.path for e in entries))         # (a file in a selected folder: counted once)
+        entries = [e for e in entries if e.path in counted]
         dirs = [e for e in entries if e.is_dir]
         file_bytes = sum(e.size for e in entries if not e.is_dir)
         if not dirs:

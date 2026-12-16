@@ -42,6 +42,9 @@ class DesktopApp:
     mime_types: List[str] = field(default_factory=list)
     terminal: bool = False
     path: str = ""               # where the .desktop file is
+    detail: str = ""             # what it is, in a few words (Comment= or GenericName=)
+    keywords: str = ""           # other words to find it by (GenericName, Keywords, the program's name)
+    hidden: bool = False         # NoDisplay=true: helpers the desktop's own menus leave out
 
     @property
     def accepts_urls(self) -> bool:
@@ -135,9 +138,14 @@ def parse_desktop_file(path: str, app_id: str) -> Optional[DesktopApp]:
     try_exec = values.get("TryExec")
     if try_exec and not (os.path.isabs(try_exec) and os.path.exists(try_exec)) and not shutil.which(try_exec):
         return None                                        # the program isn't actually installed
+    words = values["Exec"].split()
+    program = os.path.basename(words[0].strip('"')) if words else ""
+    keywords = " ".join([values.get("GenericName", ""), values.get("Keywords", "").replace(";", " "), program])
     return DesktopApp(app_id, values.get("Name", app_id), values["Exec"], values.get("Icon", ""),
                       [m for m in values.get("MimeType", "").split(";") if m],
-                      values.get("Terminal", "").lower() == "true", path)
+                      values.get("Terminal", "").lower() == "true", path,
+                      values.get("Comment") or values.get("GenericName", ""), keywords,
+                      values.get("NoDisplay", "").lower() == "true")
 
 
 class DesktopApps:
@@ -174,6 +182,20 @@ class DesktopApps:
                         by_mime.setdefault(mime, []).append(app.id)
                 self._apps, self._by_mime = apps, by_mime
             return self._apps
+
+    def reload(self) -> Dict[str, DesktopApp]:
+        """Read them again (something may have been installed since)."""
+        fresh = DesktopApps(self._dirs, self._query_default)
+        fresh.load()
+        with self._lock:
+            self._apps, self._by_mime = fresh._apps, fresh._by_mime
+            self._defaults = {}
+        return self._apps
+
+    def handles(self, mime_types: Iterable[str]) -> bool:
+        """Does any installed app say it opens one of these types? (From memory: quick.)"""
+        self.load()
+        return any(self._by_mime.get(m) for m in mime_types if m != "application/octet-stream")
 
     def get(self, app_id: str) -> Optional[DesktopApp]:
         return self.load().get(app_id)

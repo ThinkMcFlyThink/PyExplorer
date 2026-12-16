@@ -26,7 +26,7 @@ from .core.events import EventBus, Topics
 from .core.file_history import FileHistory
 from .core.transfer_model import TransferLog
 from .core.folder_colors import FolderColors
-from .core.paths import config_dir, config_file
+from .core.paths import cache_dir, config_dir, config_file
 from .core.platform_info import IS_LINUX, IS_WINDOWS, default_categories, home
 from .core.session import Session
 from .core.settings import Settings
@@ -37,6 +37,7 @@ from .services.device_monitor import DeviceMonitor, describe_changes
 from .services.devices import cloud_roots
 from .services.drive_usage import DriveUsage
 from .services.credential_store import CredentialStore, login_key
+from .services.app_catalog import AppCatalog, backend_for_this_system
 from .services.desktop_apps import DesktopApps
 from .services.fileops import FileOperations
 from .services.transfer_engine import TransferEngine
@@ -196,6 +197,9 @@ def build_context(app) -> AppContext:
     if IS_LINUX:
         ctx.desktop_apps = DesktopApps()
         ctx.runner.submit(ctx.desktop_apps.load, pool="misc", on_error=lambda exc: None)   # read app list early
+    backend = backend_for_this_system(ctx.desktop_apps)
+    if backend is not None:
+        ctx.app_catalog = AppCatalog(backend, os.path.join(cache_dir(), "applications.json"))
 
     def open_folders():
         if ctx.main is None:

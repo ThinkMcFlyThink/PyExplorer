@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..core.platform_info import IS_LINUX, fstab_network_entries, gvfs_root, os_drives, read_mount_specs
-from . import block_devices, rclone_config
+from . import block_devices, network_drives, rclone_config
 from .cloud_providers import CloudProviders, CloudRoot, detect_linux, icons_for
 
 @dataclass
@@ -42,6 +42,8 @@ class Device:
     cloud_root: Optional[CloudRoot] = field(default=None, compare=False, repr=False)
     source: str = ""                # rclone mounts: the remote ("onedrive:Docs"); disks: the device (/dev/sdb1)
     removable: bool = False         # USB sticks / disks: "Eject" powers them off after unmounting
+
+    net_drive: Optional[object] = field(default=None, compare=False, repr=False)   # network_drives.NetDrive (Windows)
 
     def key(self) -> Tuple:
         """Everything the UI shows - two snapshots with equal keys look identical."""
@@ -60,6 +62,8 @@ class Device:
         if self.section == "cloud":
             return f"Cloud storage ({self.provider})" if self.provider else "Cloud storage"
         if self.section == "network":
+            if not self.mounted and self.net_drive is not None:
+                return "Network drive (not connected)"
             return f"Network drive ({self.provider})" if self.provider else "Network drive"
         kind = {"removable": "Removable drive", "optical": "Disc", "phone": "Phone / camera"}.get(self.kind, "Drive")
         return kind if self.mounted else f"{kind} (not mounted)"
@@ -263,6 +267,22 @@ def scan_linux(proc_mounts: str = "/proc/self/mounts", fstab: str = "/etc/fstab"
 # ---------------------------------------------------------------------------
 # Every OS
 # ---------------------------------------------------------------------------
+def with_network_drives(devices: List[Device], drives) -> List[Device]:
+    """Windows: network drives say which folder they are ("media on nas (Z:)"), and those Windows
+    remembers but isn't connected to are listed too, as not connected (services/network_drives.py)."""
+    by_path = {d.path: d for d in devices}
+    for drive in drives:
+        device = by_path.get(drive.root)
+        if device is None:
+            device = Device("", drive.root, "network", "network", "SMB", mounted=False)
+            devices.append(device)
+        elif device.section != "network":
+            continue                                    # (the letter is a local disk now)
+        device.label, device.detail, device.source = drive.label, drive.remote, drive.remote
+        device.net_drive = drive
+    return devices
+
+
 def scan_devices() -> List[Device]:
     """A snapshot of all drives, network mounts and cloud folders right now."""
     if IS_LINUX:
@@ -272,6 +292,7 @@ def scan_devices() -> List[Device]:
         for label, path, kind in os_drives():
             section = "network" if kind == "network" else "drives"
             devices.append(Device(label, path, kind, section, "SMB" if kind == "network" else ""))
+        devices = with_network_drives(devices, network_drives.drives())
         seen = {CloudRoot.normalise(d.path) for d in devices}
         # Windows lists one OneDrive folder several times (the SyncRootManager entry, then the
         # OneDrive / OneDriveCommercial variables), so remember each cloud folder once it is added.

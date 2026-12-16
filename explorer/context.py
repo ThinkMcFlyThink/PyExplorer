@@ -48,6 +48,7 @@ class AppContext:
         self.drive_usage: Any = None     # services.drive_usage.DriveUsage (how full each drive is)
         self.watcher: Any = None         # services.watcher.FolderWatcher
         self.desktop_apps: Any = None    # services.desktop_apps.DesktopApps (Linux only, else None)
+        self.app_catalog: Any = None     # services.app_catalog.AppCatalog (every installed app: "Open with…")
         self.stream_server: Any = None   # services.stream_server.StreamServer
         self.remote_opener: Any = None   # services.remote_open.RemoteOpener
         # ui helpers

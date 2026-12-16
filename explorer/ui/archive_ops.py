@@ -21,6 +21,7 @@ from typing import Callable, List, Optional
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
 from ..core.formatting import human_size
+from ..core.paths import outermost
 from ..services import archives
 from ..services.fileops import unique_name
 from ..vfs.archive import archive_uri, is_archive_path, split_uri
@@ -105,7 +106,7 @@ class ArchiveOps:
             return
         archive, _ = split_uri(entries[0].path)
         base = split_uri(entries[0].parent)[1]
-        roots = [split_uri(e.path)[1] for e in entries]
+        roots = outermost(split_uri(e.path)[1] for e in entries)
         self.extract_dialog(archive, roots, base, os.path.dirname(archive))
 
     def run_extract(self, plan: archives.Plan, password: str = "",
@@ -179,6 +180,7 @@ class ArchiveOps:
 
     def quick_compress(self, paths: List[str]) -> None:
         """'Compress to “name.zip”': the default format and level, next to the items."""
+        paths = outermost(paths)
         if not paths:
             return
         ctx = self.ctx

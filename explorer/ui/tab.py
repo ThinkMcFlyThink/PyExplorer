@@ -82,6 +82,7 @@ class BrowserTab(ViewHost, QWidget):
         self.qmodel.prepare = self.prepare_children
         self.qmodel.rename_handler = lambda entry, name: ctx.commands.rename_to(self, entry.path, name)
         self.filter_text = ""
+        self._leaving_filter = False       # the filter of the folder we left still applies to what is on show
         self.status_note = ""
         self.view = None
         self.view_mode: Optional[str] = None
@@ -295,7 +296,8 @@ class BrowserTab(ViewHost, QWidget):
     # Navigation
     # ======================================================================
     def navigate(self, path: str, record: bool = True, select: Optional[List[str]] = None) -> None:
-        if path.startswith("device://"):                  # a drive that isn't mounted: mount it, then come here
+        if path.startswith("device://") or self.ctx.commands.offline_drive(path) is not None:
+            # A drive that isn't mounted (or a network drive that isn't connected): do that, then come here.
             self.ctx.commands.open_unmounted(path, tab=self)
             return
         try:
@@ -313,7 +315,7 @@ class BrowserTab(ViewHost, QWidget):
         self.path = path
         if changed:
             if self.filter_text:
-                self.hide_filter(focus=False)
+                self._leave_filter()
             self.qmodel.clear_children()
             if hasattr(self.view, "reset_tree"):
                 self.view.reset_tree()
@@ -426,7 +428,7 @@ class BrowserTab(ViewHost, QWidget):
             # clear it and say "Loading…" (avoids flicker on fast folders).
             def clear_if_slow() -> None:
                 if scan_id == self._scan_id and self._first_batch and self._loading:
-                    self.listing.reset()
+                    self._reset_listing()
                     self._set_message("Loading…")
                     self.qmodel.set_entries([])
                     self._publish_selection()
@@ -440,7 +442,7 @@ class BrowserTab(ViewHost, QWidget):
             return                              # soft refresh: swap everything in at the end
         if self._first_batch:
             self._first_batch = False
-            self.listing.reset()
+            self._reset_listing()
             self._set_message("")
             if self._new_folder and self.view is not None:
                 self.qmodel.set_entries([])     # new folder: start at the top, no old selection
@@ -477,7 +479,7 @@ class BrowserTab(ViewHost, QWidget):
             self.ctx.pods.notice(self.path, [e.name for e in batch] if (self._soft or self._first_batch)
                                  else [e.name for e in self.listing.all_entries] + [e.name for e in batch])
         if self._soft or self._first_batch:
-            self.listing.reset(batch)
+            self._reset_listing(batch)
         elif batch:
             self.listing.add(batch)
         self._first_batch = False
@@ -504,7 +506,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_scan_error(self, exc: BaseException) -> None:
         self._loading = False
-        self.listing.reset()
+        self._reset_listing()
         self.qmodel.set_entries([])
         self._set_message(f"Cannot open this location\n\n{exc}")
         self._publish_selection()
@@ -606,6 +608,23 @@ class BrowserTab(ViewHost, QWidget):
         if focus:
             self.focus_view()
 
+    def _leave_filter(self) -> None:
+        """Going to another folder: close the filter, but leave what is on show as it is. (Clearing
+        the text like hide_filter does redrew the old folder, whole, until the new one was read.)"""
+        self.filter_edit.blockSignals(True)
+        self.filter_edit.clear()
+        self.filter_edit.blockSignals(False)
+        self.filter_text = ""
+        self.filter_bar.hide()
+        self._leaving_filter = True
+
+    def _reset_listing(self, entries=()) -> None:
+        """What was listed goes - and with it the filter of the folder we left, if any."""
+        if self._leaving_filter:
+            self._leaving_filter = False
+            self.listing.set_query(None)
+        self.listing.reset(entries)
+
     def toggle_filter(self) -> None:
         if self.filter_bar.isVisible():
             self.hide_filter()
@@ -614,6 +633,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_filter_typed(self, text: str) -> None:
         self.filter_text = text
+        self._leaving_filter = False
         text = text.strip()
         self.listing.set_query(safe_compile(text) if text else None)
         self._push_to_view()

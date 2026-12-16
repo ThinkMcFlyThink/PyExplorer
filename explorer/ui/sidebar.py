@@ -258,7 +258,8 @@ class Sidebar(QTreeWidget):
             if dev.can_unmount:
                 row.setData(0, EJECT_ROLE, dev.path)     # mounted: an eject button at the row's end
         else:                                            # not mounted: no button, a dimmed name, and say so
-            row.setToolTip(0, tip + "\nNot mounted - click to mount it")
+            row.setToolTip(0, tip + ("\nNot connected - click to connect it" if dev.net_drive is not None
+                                     else "\nNot mounted - click to mount it"))
         if not dev.mounted or dev.running is False:     # fstab share not mounted / sync app not running
             row.setForeground(0, QBrush(self.palette().placeholderText()))
         row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable |
@@ -472,6 +473,13 @@ class Sidebar(QTreeWidget):
                 act = menu.addAction(icon, label) if icon is not None else menu.addAction(label)
                 act.triggered.connect(lambda _=False, f=fn: f())
 
+    def _add_map_drive(self, menu: QMenu) -> bool:
+        """Windows: "Map network drive…"."""
+        act = self.ctx.actions.qaction("net.map_drive")
+        if act is not None:
+            menu.addAction(act)
+        return act is not None
+
     def contextMenuEvent(self, event) -> None:
         item = self.itemAt(event.pos())
         kind, ident = self._key(item)
@@ -546,8 +554,11 @@ class Sidebar(QTreeWidget):
                                                           c.get("name") or c["host"], "network"))
             net.addSeparator()
             net.addAction("New connection…").triggered.connect(lambda: cmds.new_connection(cat_id))
+            self._add_map_drive(net)
             menu.addSeparator()
         cat_data = cats.find_category(cat_id) if cat_id else None
+        if cat_data is not None and cat_data.get("auto") in ("network", "drives") and self._add_map_drive(menu):
+            menu.addSeparator()
         if cat_data is not None and cat_data.get("hidden"):
             count = len(cat_data["hidden"])
             menu.addAction(f"Show hidden entries again ({count})").triggered.connect(

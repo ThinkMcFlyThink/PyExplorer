@@ -28,6 +28,7 @@ from PySide6.QtGui import QColor
 from ...core import cloud
 from ...core.fileinfo import FileEntry
 from ...core.formatting import human_size, human_time
+from ...core.paths import outermost
 
 ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1          # data(index, ENTRY_ROLE) -> FileEntry
 PATH_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -540,7 +541,7 @@ class FileModel(QAbstractItemModel):
             if entry is not None and entry.path not in seen:
                 seen.add(entry.path)
                 paths.append(entry.path)
-        return paths_to_mime(paths)
+        return paths_to_mime(outermost(paths))      # (a folder and files in it: the folder brings them)
 
     def supportedDragActions(self):
         return Qt.DropAction.CopyAction | Qt.DropAction.MoveAction | Qt.DropAction.LinkAction

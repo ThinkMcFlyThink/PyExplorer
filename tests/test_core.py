@@ -125,6 +125,20 @@ assert out == [0] and len(errs) == 1 and "Permission denied" in errs[0], (out, e
 assert sorted(os.listdir(big)) == ["keep"] and os.listdir(os.path.join(big, "keep")) == ["locked"]
 unsub()
 print("server delete: progress", seen[-1], "| a refused file keeps only its folders:", errs[0])
+# a selection without what is inside its own folders (copying a folder brings its files)
+from explorer.core.paths import outermost
+assert outermost(["/a/b/c.txt", "/a/b", "/a/bc", "/a/b/d/e", "/a/b"]) == ["/a/b", "/a/bc"]
+assert outermost(["/", "/a", "/b/c"]) == ["/"] and outermost([]) == []
+W = "C:\\Users\\me"
+assert outermost([W + "\\x\\y.txt", W + "\\x", W + "\\x y"]) == [W + "\\x", W + "\\x y"]
+assert outermost(["C:\\", "C:\\a", "D:\\a"]) == ["C:\\", "D:\\a"]
+assert outermost(["\\\\nas\\media", "\\\\nas\\media\\a", "\\\\nas\\media2"]) == ["\\\\nas\\media", "\\\\nas\\media2"]
+assert outermost(["smb://nas/m/a", "smb://nas/m/a/b", "smb://nas/m/ab"]) == ["smb://nas/m/a", "smb://nas/m/ab"]
+assert outermost(["/d/a", "/d/a\\b"]) == ["/d/a", "/d/a\\b"]          # (Linux: a "\\" in a file's name)
+many = [f"/home/me/photos/2024/{i // 100}/img{i}.jpg" for i in range(100_000)]
+t0 = time.time(); assert outermost(many) == many; dt = time.time() - t0
+assert dt < 2, dt
+print(f"outermost ok (100,000 paths: {dt * 1000:.0f} ms)")
 # parser
 # pty
 outbuf=[]; ex=[]

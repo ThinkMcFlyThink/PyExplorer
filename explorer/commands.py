@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QApplication, QColorDialog
 from . import APP_NAME, APP_VERSION
 from .core.events import Topics
 from .core.fileinfo import FileEntry
-from .core.paths import is_inside
-from .core.platform_info import IS_LINUX, IS_WINDOWS, home
+from .core.paths import is_inside, outermost
+from .core.platform_info import IS_WINDOWS, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
@@ -70,6 +70,11 @@ class Commands:
     def _selected_paths(self, paths: Optional[Iterable[str]] = None) -> List[str]:
         return list(paths) if paths is not None else [e.path for e in self._selection()]
 
+    def _selected_items(self, paths: Optional[Iterable[str]] = None) -> List[str]:
+        """The selection for copying, moving, deleting...: a folder stands for what is in it, so
+        items inside a selected folder (a Tree view's open folder) aren't in the list again."""
+        return outermost(self._selected_paths(paths))
+
     def _writable(self, path: Optional[str]) -> bool:
         """False (with a message in the status bar) inside an archive or another read-only place."""
         from .ui.archive_ops import writable_or_explain
@@ -91,7 +96,7 @@ class Commands:
     # Tabs, panels, window
     # ======================================================================
     def new_tab(self, path: Optional[str] = None) -> None:
-        if path and is_unmounted_device(path):            # a drive that isn't mounted: mount, then open
+        if path and (is_unmounted_device(path) or self.offline_drive(path) is not None):   # mount, then open
             self.open_unmounted(path, new_tab=True)
             return
         if self.area.active_panel:
@@ -289,9 +294,15 @@ class Commands:
         return any(d.section == "network" and d.mounted and d.path and is_inside(path, d.path) for d in devices)
 
     def drive_actions(self, path: str) -> list:
-        """[(label, callback, icon)] for a disk / partition / USB stick: Mount, or Unmount / Eject.
+        """[(label, callback, icon)] for a disk / partition / USB stick: Mount, or Unmount / Eject;
+        for a Windows network drive: Connect, Edit and Remove.
         ``icon`` is a QIcon or None."""
         dev = self.device(path)
+        if dev is not None and dev.net_drive is not None:      # Windows: a drive letter for a shared folder
+            connect = [] if dev.mounted else [("Connect", lambda: self.open_location(path, False), None)]
+            return connect + [("Edit network drive…", lambda: self.edit_network_drive(path), None),
+                              ("Remove network drive…", lambda: self.remove_network_drive(path),
+                               self.ctx.icons.symbol("eject", "media-eject"))]
         if dev is None or not dev.source.startswith("/dev/"):
             return []
         if not dev.mounted:
@@ -316,7 +327,12 @@ class Commands:
         self.unmount_device(path, eject=eject)
 
     def open_unmounted(self, path: str, tab=None, new_tab: bool = False) -> None:
-        """Mount a drive (UDisks2 - the desktop may ask for a password), then open it."""
+        """Mount a drive (UDisks2 - the desktop may ask for a password), then open it.
+        A Windows network drive that isn't connected: connect it, then open it."""
+        offline = self.offline_drive(path)
+        if offline is not None:
+            self._connect_then_open(offline, path, None if new_tab else (tab or self.active_tab()))
+            return
         from .services import block_devices
         device = path[len(DEVICE_PREFIX):]
         dev = self.device(path)
@@ -374,10 +390,124 @@ class Commands:
             dialogs.show_errors(self._window(), "Could not unmount the drive", [f"{dev.label}: {text}"])
         self.ctx.runner.submit(work, pool="io", on_done=done, on_error=failed)
 
+    # ======================================================================
+    # Windows network drives (services/network_drives.py): add, edit, remove, connect
+    # ======================================================================
+    def offline_drive(self, path: str):
+        """The network drive ``path`` is on, if Windows remembers it but isn't connected to it."""
+        for dev in (self.ctx.devices.devices if self.ctx.devices else []):
+            if dev.net_drive is not None and not dev.mounted and is_inside(path, dev.path):
+                return dev
+        return None
+
+    def map_network_drive(self) -> None:
+        """A drive letter for a shared folder, as Explorer's "Map network drive"."""
+        from .services import network_drives
+        from .ui.network_drive_dialog import NetworkDriveDialog
+
+        def submit(drive, password, save, done, failed) -> None:
+            self.ctx.runner.submit(network_drives.add, drive, password, save, pool="io", on_done=done, on_error=failed)
+        drive = NetworkDriveDialog(self._window(), network_drives.letters_for(), submit).run()
+        if drive is not None:
+            self.ctx.devices.refresh_now()
+            self.status(f"Connected {drive.label}")
+            self.open_location(drive.root, new_tab=True)
+
+    def edit_network_drive(self, path: str) -> None:
+        """Another letter, folder or login for a network drive."""
+        from .services import network_drives
+        from .ui.network_drive_dialog import NetworkDriveDialog
+        dev = self.device(path)
+        if dev is None or dev.net_drive is None:
+            return
+        old = dev.net_drive
+
+        def submit(drive, password, save, done, failed, force=False) -> None:
+            def problem(exc: BaseException) -> None:
+                if getattr(exc, "in_use", False) and not force and self._confirm_in_use(old):
+                    submit(drive, password, save, done, failed, force=True)
+                else:
+                    failed(exc)
+            self._leave_drive(old.root)
+            self.ctx.runner.submit(network_drives.edit, old, drive, password, save, force, pool="io", on_done=done,
+                                   on_error=problem)
+        drive = NetworkDriveDialog(self._window(), network_drives.letters_for(old), submit, old).run()
+        self.ctx.devices.refresh_now()                      # (also after a failure: it may be disconnected now)
+        if drive is not None:
+            self.status(f"Connected {drive.label}")
+
+    def remove_network_drive(self, path: str) -> None:
+        dev = self.device(path)
+        if dev is None or dev.net_drive is None:
+            return
+        drive = dev.net_drive
+        if dialogs.confirm(self._window(), "Remove network drive",
+                           f"Remove {drive.letter} from this computer?\n\nIt is only disconnected: the files in "
+                           f"{drive.remote} stay on the server.", "Remove"):
+            self._remove_drive(drive)
+
+    def _remove_drive(self, drive, force: bool = False) -> None:
+        from .services import network_drives
+
+        def done(_=None) -> None:
+            self.ctx.devices.refresh_now()
+            self.status(f"Removed {drive.label}")
+
+        def failed(exc: BaseException) -> None:
+            if getattr(exc, "in_use", False) and not force:
+                if self._confirm_in_use(drive):
+                    self._remove_drive(drive, force=True)
+                return
+            self.status(f"Could not remove {drive.letter} {exc}", "error")
+            dialogs.show_errors(self._window(), "Could not remove the network drive", [f"{drive.label}: {exc}"])
+        self._leave_drive(drive.root)
+        self.ctx.runner.submit(network_drives.remove, drive, force, pool="io", on_done=done, on_error=failed)
+
+    def _confirm_in_use(self, drive) -> bool:
+        return dialogs.confirm(self._window(), "The drive is in use",
+                               f"A program has files open on {drive.letter}. Disconnect it anyway?\n\n"
+                               "Changes that aren't saved there yet can be lost.", "Disconnect anyway", danger=True)
+
+    def _leave_drive(self, root: str) -> None:
+        """Our own tabs mustn't keep a drive busy while it is disconnected."""
+        for tab in list(self.all_tabs()):
+            if not getattr(tab, "is_utility", False) and is_inside(tab.path, root):
+                tab.navigate("computer://")
+
+    def _connect_then_open(self, dev, path: str, tab, login=None) -> None:
+        """``login``: (user, password, remember), once Windows' own attempt was refused."""
+        from .services import network_drives
+        drive = dev.net_drive
+        if tab is not None and getattr(tab, "is_utility", False):
+            tab = None
+        self.status(f"Connecting {drive.label}…")
+
+        def done(_drive) -> None:
+            dev.mounted = True                             # (the next look at the drives says so too)
+            self.ctx.devices.refresh_now()
+            self.status(f"Connected {drive.label}")
+            if tab is not None and tab in self.all_tabs():
+                tab.navigate(path)
+                tab.focus_view()
+            else:
+                self.new_tab(path)
+
+        def failed(exc: BaseException) -> None:
+            self.status(f"Could not connect {drive.label}: {exc}", "error")
+            if getattr(exc, "login", False):
+                answer = dialogs.ask_login(self._window(), "Log in", f"{exc}.\n\nLog in to {drive.server}:",
+                                           login[0] if login else drive.user, "Windows Credential Manager")
+                if answer:
+                    self._connect_then_open(dev, path, tab, answer)
+                return
+            dialogs.show_errors(self._window(), "Could not connect the network drive", [f"{drive.label}: {exc}"])
+        self.ctx.runner.submit(network_drives.connect, drive, *(login or ()), pool="io", on_done=done, on_error=failed)
+
     def start_transfer(self, paths: List[str], dest: str, move: bool) -> None:
         """Every copy/move (paste, drop, to the other panel). PyExplorer's own engine with the
         transfer window, unless Settings -> Transfers -> engine is "simple".
         Into a Pod: links to the originals instead (they stay where they are)."""
+        paths = outermost(paths)                    # (also what other apps put on the clipboard, or drop)
         if self.ctx.pods is not None and self.ctx.pods.is_pod(dest):
             self.add_to_pod(dest, paths)
             return
@@ -536,7 +666,7 @@ class Commands:
 
     def compress_selected(self, paths: Optional[List[str]] = None) -> None:
         """The Compress window / tab with the selected items (or empty, to add some)."""
-        paths = [p for p in self._selected_paths(paths) if self.ctx.vfs.resolve(p).is_local]
+        paths = [p for p in self._selected_items(paths) if self.ctx.vfs.resolve(p).is_local]
         self.ctx.archive_ops.compress_dialog(paths)
 
     def extract_selected(self) -> None:
@@ -631,7 +761,7 @@ class Commands:
         self._tab_call("toggle_filter")
 
     def open_location(self, path: str, new_tab: bool = False) -> None:
-        if is_unmounted_device(path):
+        if is_unmounted_device(path) or self.offline_drive(path) is not None:
             self.open_unmounted(path, new_tab=new_tab)
             return
         tab = self.active_tab()
@@ -790,10 +920,10 @@ class Commands:
         so the app can start right away (see services/remote_open.py)."""
         fs = self.ctx.vfs.resolve(path)
         if fs.is_local and app is None:
-            try:
-                platform_ops.open_path(path)
-            except OSError as exc:
-                self.status(f"Cannot open: {exc}", "error")
+            if self.ctx.desktop_apps is not None and not self.ctx.desktop_apps.handles(self.mime_types(fs.basename(path))):
+                self._open_or_ask(path)
+            else:
+                self._open_local(path)
             return
         name = fs.basename(path)
         mimes = self.mime_types(name)
@@ -832,22 +962,49 @@ class Commands:
         if files:
             self.open_with(files[0].path)
 
-    def open_with(self, path: str) -> None:
-        """Open with a program the user types (e.g. 'mpv --fs' or 'gimp')."""
-        cmd = dialogs.ask_string(self._window(), "Open with",
-                                 "Program to open the file with (e.g. mpv, gimp, code):",
-                                 self.ctx.settings.get("behaviour.last_open_with", ""))
-        if not cmd:
+    def open_with(self, path: str, unknown: bool = False) -> None:
+        """Choose any installed application, or a command, to open the file with (ui/open_with.py).
+        ``unknown``: asked because no application is known for this kind of file."""
+        from .ui.open_with import OpenWithDialog
+        if self.ctx.app_catalog is None:
+            self.status("The applications on this system can't be listed", "error")
             return
-        self.ctx.settings.set("behaviour.last_open_with", cmd)
-        if self.ctx.vfs.resolve(path).is_local and not IS_LINUX:
+        dialog = OpenWithDialog(self._window(), self.ctx, path, self.mime_types(self.ctx.vfs.resolve(path).basename(path)),
+                                unknown)
+        app = dialog.run()
+        if dialog.system_picker:
+            from .services.windows_apps import windows_picker
             try:
-                platform_ops.open_with(path, cmd)          # macOS "open -a", Windows quirks
+                platform_ops.launch(windows_picker(path))
             except OSError as exc:
-                self.status(f"Cannot run {cmd}: {exc}", "error")
+                self.status(f"Cannot ask Windows: {exc}", "error")
             return
-        from .services.desktop_apps import DesktopApp
-        self.open_file(path, DesktopApp("custom", cmd, cmd + " %U"))   # treat it like an app that takes URLs
+        if app is None:
+            return
+        if app.id == "custom":
+            self.ctx.settings.set("behaviour.last_open_with", app.name)
+        self.open_file(path, app)
+
+    def _open_local(self, path: str) -> None:
+        try:
+            platform_ops.open_path(path)
+        except OSError as exc:
+            self.status(f"Cannot open: {exc}", "error")
+
+    def _open_or_ask(self, path: str) -> None:
+        """Linux, a file whose name says nothing to any installed application: look at its content
+        ("README" is text), and if nothing opens that either, ask. (xdg-open would do nothing,
+        without a word. Windows asks by itself.)"""
+        from PySide6.QtCore import QMimeDatabase
+        apps = self.ctx.desktop_apps
+
+        def known() -> bool:                                  # worker thread: reads the file, asks xdg-mime
+            mime = QMimeDatabase().mimeTypeForFile(path)
+            mimes = [mime.name()] + list(mime.aliases()) + list(mime.allAncestors())
+            return apps.handles(mimes) or apps.default_for(mimes) is not None
+
+        self.ctx.runner.submit(known, pool="misc", on_error=lambda _exc: self._open_local(path),
+                               on_done=lambda ok: self._open_local(path) if ok else self.open_with(path, unknown=True))
 
     def open_external_terminal(self, path: Optional[str] = None, program: str = "") -> None:
         """A terminal window in ``path`` (default: the current folder). ``program`` (Windows):
@@ -869,7 +1026,7 @@ class Commands:
         system_clipboard.put_text(text)
 
     def cut(self, paths: Optional[List[str]] = None) -> None:
-        paths = self._selected_paths(paths)
+        paths = self._selected_items(paths)
         if paths and not self._writable(paths[0]):
             return
         if paths:
@@ -878,7 +1035,7 @@ class Commands:
             self.status(f"Cut {len(paths)} item(s) — paste to move")
 
     def copy(self, paths: Optional[List[str]] = None) -> None:
-        paths = self._selected_paths(paths)
+        paths = self._selected_items(paths)
         if paths:
             self.ctx.clipboard.set(paths, cut=False)
             system_clipboard.put_files(paths, cut=False)
@@ -961,7 +1118,7 @@ class Commands:
         self.status(f"{what} pinned to the top" if pinned else f"{what} unpinned")
 
     def delete(self, paths: Optional[List[str]] = None, permanent: bool = False) -> None:
-        paths = self._selected_paths(paths)
+        paths = self._selected_items(paths)
         if not paths or not self._writable(paths[0]):
             return
         pods = [p for p in paths if self.ctx.pods is not None and self.ctx.pods.is_pod(p)]
@@ -1036,7 +1193,7 @@ class Commands:
     def transfer_to_other_panel(self, paths: Optional[List[str]] = None, move: bool = False) -> None:
         other = self.area.other_panel()
         target = other.active_tab.current_folder if (other and other.active_tab) else None
-        paths = self._selected_paths(paths)
+        paths = self._selected_items(paths)
         if not target:
             self.status("Open split view (F3) and a folder on the other side first", "error")
             return

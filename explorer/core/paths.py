@@ -12,6 +12,7 @@ your real ones.
 
 Also here:
     is_inside(path, folder)      the one test of "is this path in that folder"
+    outermost(paths)             a selection without what is inside its own folders
     private_dir(name)            a folder for temporary copies that only this user can open
     name_problem(name)           why a name can't be ONE item in a folder ("../x", "a/b", "CON"...)
 """
@@ -23,7 +24,7 @@ import stat
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, List, Optional, Tuple
 
 _WINDOWS = sys.platform.startswith("win")
 
@@ -161,6 +162,25 @@ def safe_name(name: str, windows: bool = _WINDOWS, fallback: str = "file") -> st
     if windows:
         cleaned = cleaned.rstrip(" .")
     return fallback if name_problem(cleaned, windows) else cleaned
+
+
+def outermost(paths: Iterable[str]) -> List[str]:
+    """``paths`` without those inside another one of them, in the same order, each once. A folder
+    stands for everything in it: with a folder AND files in it selected (a Tree view, search
+    results), copying every path would put those files next to the folder's copy as well.
+    ("\\" separates folders in Windows paths only: in a Linux file name it is just a character.)"""
+    def split(path: str) -> Tuple[str, str]:
+        seps = "/\\" if path[1:2] == ":" or path.startswith("\\\\") else "/"
+        return path.rstrip(seps) or path[:1], seps
+
+    wanted = list(dict.fromkeys(paths))
+    chosen = {split(p)[0] for p in wanted}
+
+    def covered(path: str) -> bool:
+        trimmed, seps = split(path)
+        return any(c in seps and i and (trimmed[:i] in chosen) for i, c in enumerate(trimmed)) or \
+            ("/" in chosen and trimmed != "/" and trimmed.startswith("/"))
+    return [p for p in wanted if not covered(p)]
 
 
 def is_inside(path: str, folder: str) -> bool:

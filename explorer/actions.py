@@ -28,6 +28,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import QStyle
 
+from .services import network_drives
+
 ShortcutSpec = Union[str, List[str]]
 
 # macOS moves these into the application menu; everything else stays where we put it.
@@ -198,6 +200,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("file.properties", "Properties", lambda: c.properties(), "Alt+Return",
             i("info", "document-properties", SP.SP_FileDialogInfoView))
     reg.add("file.open_with", "Open with…", lambda: c.open_with_selected(), "", i("external", "document-open"))
+    if network_drives.available():                       # (Windows)
+        reg.add("net.map_drive", "Map network drive…", c.map_network_drive, "", i("server", "network-server", SP.SP_DriveNetIcon))
     reg.add("net.new", "Connect to server…", lambda: c.new_connection(), "",
             i("server", "network-server", SP.SP_DriveNetIcon))
     reg.add("edit.cut", "Cut", lambda: c.cut(), "Ctrl+X", i("cut", "edit-cut"), files_only=True)

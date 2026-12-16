@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QMenu, QMenuBar
 
 MENUS = [
     ("&File", ["tab.new", "tab.duplicate", "tab.reopen", "tab.close", "-", "file.new_folder", "file.new_file", "file.new_pod",
-               "-", "file.extract", "tools.compress", "-", "net.new", "-", "file.properties", "-", "app.quit"]),
+               "-", "file.extract", "tools.compress", "-", "net.new", "net.map_drive", "-", "file.properties", "-", "app.quit"]),
     ("&Edit", ["edit.cut", "edit.copy", "edit.paste", "edit.copy_path", "edit.pin", "-", "edit.rename", "edit.trash",
                "edit.delete", "-", "edit.select_all", "edit.invert", "-", "edit.filter", "edit.search", "-",
                "edit.copy_other", "edit.move_other"]),
@@ -31,7 +31,7 @@ MENUS = [
     ("&Tools", ["edit.search", "tools.rename", "tools.transfers", "tools.history", "tools.activity", "tools.usage",
                 "tools.duplicates",
                 "tools.update_index", "-", "tools.terminal_external", "-",
-                "net.new", "net.logins", "-", "tools.preferences"]),
+                "net.new", "net.map_drive", "net.logins", "-", "tools.preferences"]),
     ("&Help", ["help.shortcuts", "help.about"]),
 ]
 

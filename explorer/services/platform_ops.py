@@ -118,14 +118,6 @@ def launch(argv: List[str]) -> None:
     _spawn(argv)
 
 
-def open_with(path: str, command: str) -> None:
-    """Open ``path`` with a user-typed command, e.g. 'gimp' or 'code -n'."""
-    args = shlex.split(command, posix=not IS_WINDOWS)
-    if IS_MAC and len(args) == 1 and not shutil.which(args[0]):
-        args = ["open", "-a", args[0]]     # "Preview" -> open -a Preview
-    _spawn(args + [path])
-
-
 def reveal_in_system(path: str) -> None:
     """Show the file in the OS's own file manager."""
     if IS_WINDOWS:

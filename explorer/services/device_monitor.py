@@ -52,6 +52,7 @@ class DeviceMonitor:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._wake_r, self._wake_w = os.pipe() if hasattr(os, "pipe") else (None, None)
+        self._wake = threading.Event()               # the same, where there is no poll() (Windows)
 
     # -- control -----------------------------------------------------------------
     def start(self) -> None:
@@ -75,6 +76,7 @@ class DeviceMonitor:
 
     def refresh_now(self) -> None:
         """Look again right away (e.g. after we mounted something ourselves)."""
+        self._wake.set()
         if self._wake_w is not None:
             try:
                 os.write(self._wake_w, b"x")
@@ -103,7 +105,8 @@ class DeviceMonitor:
                     if mounts is not None and any(fd == mounts.fileno() for fd, _ in events):
                         time.sleep(0.15)        # mounts often come in a burst: let it settle
                 else:
-                    self._stop.wait(self._interval)
+                    self._wake.wait(self._interval)
+                    self._wake.clear()
                 if self._stop.is_set():
                     break
                 self._check()
