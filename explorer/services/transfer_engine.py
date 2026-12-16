@@ -20,6 +20,10 @@ What it promises
 * Moves delete an original only after its copy is verified. Moves within one
   drive are a rename: instant, nothing to verify.
 * Never leaves half-written files: a failed or cancelled file is removed.
+* Replacing a file never risks the old one: the new version is written beside it, verified, and
+  then takes its place in one step (services/safe_replace.py). Until then the old one is there.
+* A folder moved onto one of the same name is MERGED with it, item by item, asking about files
+  that exist in both. Nothing that was there is removed. A file never replaces a folder.
 
 Steps: plan (walk the sources, ask about name conflicts) -> space check ->
 copy/verify each item -> tidy up (moves: remove emptied source folders) ->
@@ -47,6 +51,8 @@ from ..core.formatting import human_size
 from ..core.paths import is_inside, name_problem, safe_name
 from ..core.platform_info import IS_WINDOWS
 from .fileops import resolve_conflict, unique_name
+from .safe_replace import (FILE, SafeTarget, copy_link, in_the_way, is_real_folder, move_into_place, same_folder,
+                           what_is_there)
 
 log = logging.getLogger(__name__)
 
@@ -220,11 +226,10 @@ class TransferEngine:
             parent = src_fs.parent(src)
             if parent:
                 changed.add(parent)
-            same_folder = parent is not None and src_fs is dst_fs and \
-                src_fs.normalize(parent) == dst_fs.normalize(t.dest)
-            if same_folder and move:
+            here_already = same_folder(src_fs, parent, dst_fs, t.dest)
+            if here_already and move:
                 continue                                         # moving onto itself: nothing to do
-            if same_folder:                                      # copy into its own folder = duplicate
+            if here_already:                                     # copy into its own folder = duplicate
                 target = dst_fs.join(t.dest, unique_name(dst_fs, t.dest, name, entry.is_dir))
             else:
                 target = resolve_conflict(dst_fs, t.dest, entry, dst_fs.join(t.dest, name), policy, self._ask_conflict)
@@ -240,10 +245,34 @@ class TransferEngine:
                 info["blocked"] = "Replaced an existing file, which can't be brought back"
             tops.append(info)
             if move and src_fs is dst_fs and src_fs.same_volume(src, t.dest):
-                t.files.append(FileItem(src, target, dst_fs.basename(target), entry.size, entry.is_dir,
-                                        action="rename", top=top))
+                self._expand_move(t, src_fs, entry, target, dst_fs.basename(target), top, policy)
                 continue
             self._expand(t, src_fs, dst_fs, entry, target, dst_fs.basename(target), top, policy)
+
+    def _expand_move(self, t: Transfer, fs, entry, target: str, rel: str, top: int, policy: dict) -> None:
+        """A move within one drive: ONE rename - unless it is a folder and one of that name is there.
+        Then what is in it moves item by item into that folder (which keeps everything it had)."""
+        stack = [iter([(entry, target, rel)])]
+        while stack:
+            item = next(stack[-1], None)
+            if item is None:
+                stack.pop()
+                continue
+            entry, target, rel = item
+            if not (is_real_folder(fs, entry) and fs.is_dir(target)):
+                t.files.append(FileItem(entry.path, target, rel, entry.size, entry.is_dir, action="rename", top=top))
+                continue
+            if not fs.same_volume(entry.path, target):           # (a drive mounted there, or a link to one)
+                self._expand(t, fs, fs, entry, target, rel, top, policy)
+                continue
+            t.files.append(FileItem(entry.path, target, rel, 0, True, action="mkdir", top=top))
+            try:
+                children = list(fs.list_dir(entry.path))
+            except OSError as exc:
+                t.files[-1].state = FAILED
+                t.files[-1].error = f"Couldn't read this folder: {exc}"
+                continue
+            stack.append(self._children(t, fs, children, target, rel, top, policy, True))
 
     def _expand(self, t: Transfer, src_fs, dst_fs, entry, target: str, rel: str, top: int, policy: dict) -> None:
         """Every file and folder of ``entry`` as FileItems, each folder before what it holds.
@@ -288,11 +317,11 @@ class TransferEngine:
                                         top=top, state=FAILED, error=f"Can't be made here: {problem}"))
                 continue
             child_target = dst_fs.join(target, child.name)
-            if merging and not child.is_dir:
+            if merging:                         # (two folders of one name: no question, they are merged)
                 resolved = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict)
                 if resolved is None:
-                    t.files.append(FileItem(child.path, child_target, f"{rel}/{child.name}", child.size, False,
-                                            top=top, state=SKIPPED, error="Skipped: the name already exists"))
+                    t.files.append(FileItem(child.path, child_target, f"{rel}/{child.name}", child.size,
+                                            child.is_dir and not child.is_link, top=top, state=SKIPPED, error="Skipped: the name already exists"))
                     continue
                 child_target = resolved
             yield child, child_target, f"{rel}/{dst_fs.basename(child_target)}"
@@ -323,16 +352,17 @@ class TransferEngine:
             t.current = f.rel
             try:
                 if f.action == "mkdir":
-                    if not dst_fs.exists(f.dst):
+                    there = what_is_there(dst_fs, f.dst)
+                    if there == FILE:
+                        raise in_the_way(dst_fs, f.dst, FILE)
+                    if there is None:
                         dst_fs.mkdir(f.dst)
                     f.state = VERIFIED if t.verify else COPIED
                 elif f.action == "rename":
-                    if dst_fs.exists(f.dst):                     # the user chose "replace"
-                        dst_fs.remove_tree(f.dst)
-                    src_fs.rename(f.src, f.dst)
+                    move_into_place(dst_fs, f.src, f.dst)        # (a file there: the user chose "replace")
                     f.state = MOVED
                 elif f.action == "link":
-                    os.symlink(os.readlink(f.src), f.dst, target_is_directory=os.path.isdir(f.src))
+                    copy_link(dst_fs, f.src, f.dst)
                     f.state = COPIED
                 else:
                     self._copy_file(t, f, src_fs, dst_fs, opts)
@@ -359,8 +389,9 @@ class TransferEngine:
         hasher = new_hasher(t.algorithm) if t.verify else None
         from_disk = t.verify and dst_fs.is_local and opts.get("verify_from_disk", True)
         written = 0
+        target = SafeTarget(dst_fs, f.dst, f.src if src_fs.is_local else "")    # (beside a file being replaced)
         try:
-            with src_fs.open_read(f.src) as reader, dst_fs.open_write(f.dst) as writer:
+            with src_fs.open_read(f.src) as reader, dst_fs.open_write(target.write_to) as writer:
                 while True:
                     self._checkpoint(t)
                     chunk = reader.read(CHUNK)
@@ -375,48 +406,53 @@ class TransferEngine:
                 if from_disk:
                     writer.flush()
                     os.fsync(writer.fileno())
+            if written != f.size:                            # it changed while we copied: the new size counts
+                t.total_bytes += written - f.size
+            self._copy_metadata(src_fs, dst_fs, f, target.write_to)
+            good = hasher is None or self._verify(t, f, dst_fs, target.write_to, hasher, from_disk)
+            if good:
+                target.commit()
         except BaseException:
             t.done_bytes -= written                          # (it will be counted as not copied)
-            try:
-                dst_fs.remove_file(f.dst)                    # never leave a half-written file
-            except OSError:
-                pass
+            target.discard()                                 # never leave a half-written file
             raise
-        if written != f.size:                                # it changed while we copied: the new size counts
-            t.total_bytes += written - f.size
-        self._copy_metadata(src_fs, dst_fs, f)
-        if hasher is None:
-            f.state = COPIED
+        if good:
+            f.state = COPIED if hasher is None else VERIFIED
             return
+        f.state = VERIFY_FAILED
+        f.error = "The copy is different from the original (checksums differ)"
+        if target.replacing:
+            target.discard()
+            f.error += ", so the file that was there was kept"
+
+    def _verify(self, t: Transfer, f: FileItem, dst_fs, path: str, hasher, from_disk: bool) -> bool:
+        """Read the copy back: is it what was read from the original?"""
         f.state = VERIFYING
         if from_disk:
-            self._drop_cache(f.dst)
+            self._drop_cache(path)
         check = new_hasher(t.algorithm)
-        with dst_fs.open_read(f.dst) as reader:
+        with dst_fs.open_read(path) as reader:
             while True:
                 self._checkpoint(t)
                 chunk = reader.read(CHUNK)
                 if not chunk:
                     break
                 check.update(chunk)
-        if check.digest() != hasher.digest():
-            f.state = VERIFY_FAILED
-            f.error = "The copy is different from the original (checksums differ)"
-        else:
-            f.state = VERIFIED
+        return check.digest() == hasher.digest()
 
     @staticmethod
-    def _copy_metadata(src_fs, dst_fs, f: FileItem) -> None:
+    def _copy_metadata(src_fs, dst_fs, f: FileItem, copy: str) -> None:
+        """The original's date and permissions, for ``copy`` (f.dst, or the file written beside it)."""
         try:
             entry = src_fs.stat(f.src)
             if entry.mtime:
-                dst_fs.set_mtime(f.dst, entry.mtime)
+                dst_fs.set_mtime(copy, entry.mtime)
         except OSError:
             pass
         if src_fs.is_local and dst_fs.is_local:
             try:
                 import shutil
-                shutil.copymode(f.src, f.dst)
+                shutil.copymode(f.src, copy)
             except OSError:
                 pass
 

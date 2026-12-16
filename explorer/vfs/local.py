@@ -176,6 +176,23 @@ class LocalFileSystem(FileSystem):
     def rename(self, src: str, dst: str) -> None:
         os.rename(src, dst)
 
+    def replace(self, src: str, dst: str) -> None:
+        os.replace(src, dst)
+
+    def copy_access(self, src: str, dst: str) -> None:
+        try:
+            st = os.stat(src)
+            if hasattr(os, "chown"):
+                for owner in (st.st_uid, -1):                # (only root can give files away; the group often can be set)
+                    try:
+                        os.chown(dst, owner, st.st_gid)
+                        break
+                    except OSError:
+                        continue
+            os.chmod(dst, stat_mod.S_IMODE(st.st_mode) | stat_mod.S_IRUSR | stat_mod.S_IWUSR)
+        except OSError:
+            pass
+
     def remove_file(self, path: str) -> None:
         os.remove(path)
 

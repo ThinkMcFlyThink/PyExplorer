@@ -220,6 +220,11 @@ class SMBFileSystem(RemoteFileSystem):
         self._need_share(dst)
         self._call("rename", self._unc(src), self._unc(dst))
 
+    def replace(self, src: str, dst: str) -> None:
+        self._need_share(src)
+        self._need_share(dst)
+        self._call("replace", self._unc(src), self._unc(dst))
+
     def remove_file(self, path: str) -> None:
         self._need_share(path)
         self._call("remove", self._unc(path))

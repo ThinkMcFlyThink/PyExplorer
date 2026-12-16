@@ -95,6 +95,14 @@ class FileSystem:
     def rename(self, src: str, dst: str) -> None:
         raise NotImplementedError
 
+    def replace(self, src: str, dst: str) -> None:
+        """Rename ``src`` to ``dst``, taking the place of a file there IN ONE STEP. OSError if this
+        file system can't (services/safe_replace.py then moves the old file aside first)."""
+        raise OSError("Replacing in one step isn't supported here")
+
+    def copy_access(self, src: str, dst: str) -> None:
+        """Give ``dst`` the owner and permissions of ``src`` (both here), as far as possible."""
+
     def remove_file(self, path: str) -> None:
         raise NotImplementedError
 

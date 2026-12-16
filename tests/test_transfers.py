@@ -92,11 +92,11 @@ os.chmod(P("src2", "locked.txt"), 0o644)
 
 # -- 3. verification catches a bad copy (simulated: the copy is changed before it is read back)
 real_meta = TransferEngine._copy_metadata
-def corrupt(src_fs, dst_fs, f):
+def corrupt(src_fs, dst_fs, f, copy):
     if f.rel.endswith("bad.bin"):
-        with open(f.dst, "r+b") as fh:
+        with open(copy, "r+b") as fh:
             fh.write(b"\0")
-    real_meta(src_fs, dst_fs, f)
+    real_meta(src_fs, dst_fs, f, copy)
 TransferEngine._copy_metadata = staticmethod(corrupt)
 real_same = type(vfs.local).same_volume
 type(vfs.local).same_volume = lambda self, a, b: False          # a move across drives (same drive = rename)

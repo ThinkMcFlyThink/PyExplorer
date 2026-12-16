@@ -164,6 +164,18 @@ class SFTPFileSystem(RemoteFileSystem):
         with self._lock:
             self._connect().rename(self.to_remote(src), self.to_remote(dst))
 
+    def replace(self, src: str, dst: str) -> None:
+        with self._lock:                         # (an OpenSSH extension: plain rename refuses an existing name)
+            self._connect().posix_rename(self.to_remote(src), self.to_remote(dst))
+
+    def copy_access(self, src: str, dst: str) -> None:
+        try:
+            with self._lock:
+                sftp = self._connect()
+                sftp.chmod(self.to_remote(dst), stat_mod.S_IMODE(sftp.stat(self.to_remote(src)).st_mode or 0o644))
+        except OSError:
+            pass
+
     def remove_file(self, path: str) -> None:
         with self._lock:
             self._connect().remove(self.to_remote(path))

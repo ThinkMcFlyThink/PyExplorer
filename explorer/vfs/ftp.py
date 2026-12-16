@@ -231,6 +231,9 @@ class FTPFileSystem(RemoteFileSystem):
     def rename(self, src: str, dst: str) -> None:
         self._cmd("rename", self.to_remote(src), self.to_remote(dst))
 
+    def replace(self, src: str, dst: str) -> None:
+        self.rename(src, dst)                    # (most servers rename over a file; the others say no)
+
     def remove_file(self, path: str) -> None:
         self._cmd("delete", self.to_remote(path))
 

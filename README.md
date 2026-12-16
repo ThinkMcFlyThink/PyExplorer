@@ -212,6 +212,12 @@ PyExplorer can't replace copies made by *other* programs.
   all. You're told how much it needs and how much is free.
 - **Moves are safe.** An original is deleted only after its copy is verified. A move within one drive is
   a rename, which is instant. Emptied source folders are removed. Half-written files are never left behind.
+- **Replacing a file never risks the old one.** The new version is written beside it (as a hidden
+  `.name.….part` file), verified, and then takes its place in one step. Cancel, a full drive or a lost
+  connection: the old version is still there. This needs room for both for a moment, and a folder that
+  allows new files.
+- **Folders of the same name are merged**, moved or copied: everything that was there stays, and files
+  in both are asked about. A file never replaces a folder, nor a folder a file.
 - **What you see:** a big progress bar, the current file, current and average speed, time left,
   ✓/✗ counts, a **speed plot**, Pause/Resume/Cancel, and the file list with a ✓ or ✗ per file.
   *Show: Problems* lists just what needs attention. The file list can be hidden with the *Files* checkbox.
@@ -935,6 +941,7 @@ explorer/
     transfer_engine.py     PyExplorer's copy/move: plan, space check, copy+checksum, verify, continue on errors
     block_devices.py       disks plugged in but not mounted (lsblk); mount / unmount / eject (udisksctl)
     drive_usage.py         how full each drive is: statvfs, rclone mounts, `rclone about` for cloud folders
+    safe_replace.py        a new version takes an old file's place: beside it first, then in one step
     fileops.py             copy/move/delete jobs; records them for the History tab, and undoes them
     watcher.py             auto-refresh                   terminal.py (shell back-ends), platform_ops.py
     cloud_providers.py     finds OneDrive/Dropbox/... folders; keep-on-device / free-up-space
@@ -1065,6 +1072,7 @@ python tests/test_rename.py        # every rename rule, conflict checks, swaps/c
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)
 python tests/test_drive_usage.py   # drive bars: disk / rclone mount / rclone about, cache (rclone faked; --real asks yours)
 python tests/test_transfers.py     # transfer engine: verify, failures, full drive, space check, moves, pause, log
+python tests/test_safe_replace.py  # replacing, merging, links: what was there is never lost; with a local SFTP server
 python tests/test_history.py       # History: recording, undo of every kind, never overwriting, size budget
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
 python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
