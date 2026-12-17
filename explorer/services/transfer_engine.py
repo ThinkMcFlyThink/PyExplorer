@@ -132,8 +132,8 @@ class TransferEngine:
         run.set()
         self._running[t.id] = run
         self.log.add(t)
+        self._on_event("started", t)             # (before the work: a quick one said "finished" first)
         self._runner.submit(self._run, t, dict(opts), pool="transfer", on_error=lambda exc: None)
-        self._on_event("started", t)
         return t
 
     def pause(self, t: Transfer) -> None:

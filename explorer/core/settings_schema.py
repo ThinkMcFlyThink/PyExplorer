@@ -327,6 +327,10 @@ PAGES: List[Page] = [
               "faulty drives (local drives only)."),
         )),
         G("Transfer window", (
+            S("transfers.popup", "Opens by itself", "It never takes the keyboard away from what you are doing, and "
+              "Ctrl+J opens it any time. Whatever you choose, it opens when a file fails.", kind="choice",
+              options=(("long", "When a copy or move takes more than a second"), ("always", "For every copy and move"),
+                       ("problems", "Only when something goes wrong")), keywords="pop up popup show focus"),
             S("transfers.close_when_done", "Close the window when everything went fine", ""),
             S("transfers.show_files", "List every file", "With a ✓ or ✗ for each."),
             S("transfers.plot", "Speed graph", "", kind="choice",

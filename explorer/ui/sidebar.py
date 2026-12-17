@@ -35,7 +35,7 @@ from ..core.events import Topics
 from ..core.categories import AUTO_SECTIONS
 from ..core.platform_info import user_dirs
 from . import dialogs, eject_button, symbols
-from .models.file_model import INTERNAL_MIME, paths_from_mime
+from .drag import DropSession, has_files
 from .safe_text import plain_tip
 from .usage_bar import ROW_EXTRA, bar_rect, paint_usage_bar, text_margin
 
@@ -185,6 +185,8 @@ class Sidebar(QTreeWidget):
         self._middle_pressed = None                  # the row a middle-click started on
         self._eject_hover = None                     # path of the drive whose eject button is under the mouse
         self._eject_pressed = False                  # a click on an eject button: its release is ours too
+        self._dragged = False                        # a row was dragged since the button went down
+        self._drop: Optional[DropSession] = None     # files being dragged over the sidebar
         self.setMouseTracking(True)                  # the eject button lights up under the mouse
         self.rebuild()
 
@@ -339,6 +341,9 @@ class Sidebar(QTreeWidget):
             self.viewport().update()
 
     def mouseMoveEvent(self, event) -> None:
+        if event.buttons() not in (Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton):
+            event.accept()                           # only the left button drags (Qt would with any)
+            return
         self._set_eject_hover(self._eject_at(event.position().toPoint()))
         super().mouseMoveEvent(event)
 
@@ -353,6 +358,7 @@ class Sidebar(QTreeWidget):
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
+        self._dragged = False
         if event.button() == Qt.MouseButton.LeftButton:
             path = self._eject_at(event.position().toPoint())
             if path:
@@ -369,8 +375,10 @@ class Sidebar(QTreeWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._eject_pressed and event.button() == Qt.MouseButton.LeftButton:
-            self._eject_pressed = False
+        if (self._eject_pressed or self._dragged) and event.button() == Qt.MouseButton.LeftButton:
+            if self._dragged:                        # (the end of a drag: not a click that opens the row)
+                self.setState(QAbstractItemView.State.NoState)
+            self._eject_pressed = self._dragged = False
             event.accept()
             return
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -400,24 +408,46 @@ class Sidebar(QTreeWidget):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.setPixmap(item.icon(0).pixmap(24, 24))
+        self._dragged = True
         drag.exec(Qt.DropAction.MoveAction)
 
     @staticmethod
     def _wanted(mime) -> bool:
-        return mime.hasFormat(ITEM_MIME) or mime.hasFormat(INTERNAL_MIME) or mime.hasUrls()
+        return mime.hasFormat(ITEM_MIME) or has_files(mime)
 
     def dragEnterEvent(self, event) -> None:
-        if self._wanted(event.mimeData()):
-            event.acceptProposedAction()
-        else:
+        mime = event.mimeData()
+        self._drop = None
+        if not self._wanted(mime):
             event.ignore()
+            return
+        if not mime.hasFormat(ITEM_MIME):
+            self._drop = DropSession(self.ctx, mime)
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._drop = None
+        super().dragLeaveEvent(event)
 
     def dragMoveEvent(self, event) -> None:
         if not self._wanted(event.mimeData()):
             event.ignore()
             return
         super().dragMoveEvent(event)              # draws the drop indicator
-        event.acceptProposedAction()              # anywhere is fine: empty space adds to the last category
+        target = self.itemAt(event.position().toPoint())
+        if self._drop is not None and self._key(target)[0] in ("item", "live"):
+            self._drop.aim(event, self._drop_folder(target))       # files onto a place: the cursor says what happens
+        elif self._drop is not None and event.possibleActions() & Qt.DropAction.LinkAction:
+            event.setDropAction(Qt.DropAction.LinkAction)          # onto a category: a shortcut, nothing moves
+            event.accept()
+        else:
+            event.acceptProposedAction()          # anywhere is fine: empty space adds to the last category
+
+    def _drop_folder(self, item) -> Optional[str]:
+        """Where files dropped on a row go. None: nowhere (a drive or share that isn't connected)."""
+        path = self._item_path(item)
+        dev = self.ctx.commands.device(path) if path else None
+        return None if dev is not None and not dev.mounted else path
 
     def dropEvent(self, event) -> None:
         mime = event.mimeData()
@@ -443,17 +473,14 @@ class Sidebar(QTreeWidget):
             event.setDropAction(Qt.DropAction.MoveAction)
             event.accept()
             return
-        paths = paths_from_mime(mime)
-        if not paths:
+        session, self._drop = self._drop or DropSession(self.ctx, mime), None
+        paths = session.paths
+        if not paths or event.buttons() & Qt.MouseButton.RightButton:
             event.ignore()
             return
         if kind in ("item", "live"):                        # onto a place: copy/move files there
-            dest = self._item_path(target)
-            mods = event.modifiers()
-            op = "copy" if mods & Qt.KeyboardModifier.ControlModifier else \
-                "move" if mods & Qt.KeyboardModifier.ShiftModifier else "auto"
-            if dest:
-                self.ctx.commands.drop_files(paths, dest, op)
+            session.drop(event, self._drop_folder(target))
+            return
         else:                                               # onto a category / empty space: add shortcuts
             cat_id = ident if kind == "cat" else None
             if cat_id is None:

@@ -18,7 +18,7 @@ from typing import BinaryIO, Iterator, List, Optional, Tuple
 
 from ..core.cloud import state_from_stat
 from ..core.fileinfo import FileEntry
-from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
+from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS, gvfs_root
 from .automount import ensure_mounted
 from .base import FileSystem
 
@@ -247,6 +247,11 @@ class LocalFileSystem(FileSystem):
             return None
 
     def same_volume(self, a: str, b: str) -> bool:
+        root = gvfs_root() if IS_LINUX else None             # (GVFS: every share has the same device number)
+        if root and (a.startswith(root + "/") or b.startswith(root + "/")):
+            shares = [p[len(root) + 1:].split("/", 1)[0] if p.startswith(root + "/") else "" for p in (a, b)]
+            if shares[0] != shares[1]:
+                return False
         try:
             dev_a = os.stat(a).st_dev
             dev_b = os.stat(b if os.path.isdir(b) else os.path.dirname(b)).st_dev

@@ -203,14 +203,14 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
     # cell: each of those calls copies a style option into Python and draws a row panel through
     # the style sheet's style - more than the cell's own drawing. The cells look exactly as the
     # delegate draws them (FileDelegate.draw_cell, which this uses). Qt draws instead whenever
-    # something here is unusual: the "system" theme, the drives view, a drag over the view
-    # (Qt's drop marker), a column with a delegate of its own (Search's matching line).
+    # something here is unusual: the "system" theme, the drives view, a
+    # column with a delegate of its own (Search's matching line).
 
     def _draws_rows(self) -> bool:
         delegate = self.itemDelegate()
         model = self.model()
         if model is None or not hasattr(delegate, "draw_cell") or self.ctx.theme.name == "system" \
-                or self.host.path == "computer://" or self.state() == QAbstractItemView.State.DraggingState:
+                or self.host.path == "computer://":
             return False
         return not any(self.itemDelegateForColumn(c) is not None for c in range(model.columnCount()))
 

@@ -67,7 +67,7 @@ free and in every Linux distribution, Homebrew, winget and Chocolatey.
 | **Duplicates** | **Copies of folders**, even when they aren't exact (a Thumbs.db or a few extra photos don't hide a backup), listed as the **largest match** found, then **merged into one**: choose the copy to merge into, which version to keep when a file is different, and check every file in a table and a treemap. Also **duplicate files**, found in three passes. Right-click folders → *Find duplicates*. **Test build: nothing is merged or deleted yet.** See [Duplicates](#duplicates). |
 | **Pods** | Folders of **links**: copy or drop files and folders into a Pod and they appear there without moving; deleting a Pod removes only the links. See [Pods](#pods). |
 | **Archives** | Zip, 7z, RAR, tar, ISO… **open like folders** (double-click): browse, open files, copy things out. **Extract** with a preview of the result (new folders, files that already exist, what is renamed), or *Extract here*. **Compress** to zip, 7z or tar in a window or a tab, with level, password, split volumes and exclusions. See [Archives](#archives-zip-7z-tar). |
-| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, **Open with…** any installed application (right-click → *Open With* → *Other application…*; type to filter the list, or type a command - files no application is known for ask by themselves), conflict dialog (replace / skip / keep both), **pasted items are selected** when they arrive, progress + cancel in the status bar, properties with folder size and SHA-256. |
+| **Files** | Copy/cut/paste **shared with other file managers** (Explorer, Finder, Dolphin, Nautilus), drag & drop **to and from other apps** (dropped on a mail app, files are attached; see [Dragging files](#dragging-files)), **Duplicate** (Ctrl+D: a copy next to each selected item, as "photo (2).jpg"), inline rename (F2), trash (Del) / permanent delete (Shift+Del), new folder/file, **Open with…** any installed application (right-click → *Open With* → *Other application…*; type to filter the list, or type a command - files no application is known for ask by themselves), conflict dialog (replace / skip / keep both), **pasted items are selected** when they arrive, progress + cancel in the status bar, properties with folder size and SHA-256. |
 | **Session** | Tabs (including Search, Rename and History tabs with their settings), panels, split, per-tab history, scroll position, selection, expanded tree folders, window/dock layout and terminal state are all restored on the next start, and autosaved every 20 s. |
 | **Toolbar** | Buttons for what you do most: *New ▾*, cut/copy/paste, rename, trash, *Sort ▾*, the view modes as one switch, hidden files, sidebar/split (with a menu of layouts)/terminal, the utility tabs (Rename, History, Transfers, Activity) and a search box. **Customizable**: right-click it, or *Settings → Toolbar* to add, remove and reorder buttons. See [The toolbar](#the-toolbar). |
 | **Settings (Ctrl+,)** | A **Settings tab** with every option, applied as you change it, a search box that finds any setting, ↺ to put one back, editable **keyboard shortcuts** (F1), export / import / reset. See [Settings](#settings-ctrl). |
@@ -196,7 +196,9 @@ still happen and that file keeps its old name. **Undo last rename** puts everyth
 ### Transfers (Ctrl+J)
 
 Every paste, drag-and-drop and *copy/move to other panel* goes through PyExplorer's own
-transfer engine and opens the **transfer window**. Ctrl+J or *Tools → Transfers…* opens it at any time.
+transfer engine. Its **transfer window** opens by itself when a copy or move takes more than a second, or
+when a file fails (*Settings → Transfers → Opens by itself*: also for every one, or only for problems), and
+it never takes the keyboard away from what you are doing. Ctrl+J or *Tools → Transfers…* opens it at any time.
 When it is done, what arrived is **selected** in the folder it went to, under the names it got
 ("photo (2).jpg" after *Keep both*), unless you selected something else there meanwhile.
 PyExplorer can't replace copies made by *other* programs.
@@ -416,6 +418,30 @@ faded when it is only online, a dot when it is always kept on this device) and a
 own (after Name), so the icons stay clean; point at one to see what it means. Hide that column
 (right-click the column header) - or use Icons, List or Columns - and the badges go back on the
 icons, each in its own corner.
+
+## Dragging files
+
+Files can be dragged from and to every view, the address bar's folders, the sidebar, and other programs.
+While you drag, the place they would go to is lit up and a line at the bottom of the view says what
+letting go will do: *Move 3 items to “Photos” · Ctrl: copy*. The drop does exactly that.
+
+| Where | What happens |
+|---|---|
+| Another folder on the same drive or share | moved |
+| Another drive, share or server | copied |
+| With **Ctrl** / **Shift** held | copied / moved, wherever it is. Ctrl in the same folder makes a second copy |
+| Where they already are, or onto one of the dragged items | nothing |
+| A whole drive | never moved, only copied |
+| A Pod | links |
+
+- In Details and Tree, a folder is aimed at by its **Name** column. Its other columns, files and empty space
+  mean the folder on show, so a full list still has room for a drop. (If the files are in that folder
+  already, the whole row is the folder.)
+- A **selected** row can be dragged by any of its columns. Beside the name of a row that isn't selected, a drag
+  draws a selection box.
+- Only the **left** button drags. The right button always means the menu, for the item it went down on.
+- What was dragged stays selected; what arrives is selected where it went, and the keyboard goes there.
+- Hold the files near an edge to scroll, or over a tab for half a second to open it.
 
 ## Split view and panel layouts
 
@@ -1072,6 +1098,7 @@ python tests/test_rename.py        # every rename rule, conflict checks, swaps/c
 python tests/test_block_devices.py # unmounted drives: which partitions, names, mount/unmount (udisksctl faked)
 python tests/test_drive_usage.py   # drive bars: disk / rclone mount / rclone about, cache (rclone faked; --real asks yours)
 python tests/test_transfers.py     # transfer engine: verify, failures, full drive, space check, moves, pause, log
+python tests/test_dragging.py      # real drags with the mouse in every view, the drop rules, focus and selection, Duplicate
 python tests/test_safe_replace.py  # replacing, merging, links: what was there is never lost; with a local SFTP server
 python tests/test_history.py       # History: recording, undo of every kind, never overwriting, size budget
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed

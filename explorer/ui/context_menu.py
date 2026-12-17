@@ -132,6 +132,8 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     if not read_only:
         _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", ctx)
     _add(menu, "Copy", lambda: cmds.copy(paths), a("edit.copy").icon(), "edit.copy", ctx)
+    if not read_only and not any(e.extra and e.extra.get("kind") for e in entries):      # (not drives and shares)
+        _add(menu, "Duplicate", lambda: cmds.duplicate(paths), a("edit.duplicate").icon(), "edit.duplicate", ctx)
     if single and single.is_dir and not read_only:
         _add(menu, "Paste into folder", lambda: cmds.paste(single.path), a("edit.paste").icon(),
              enabled=cmds.can_paste())

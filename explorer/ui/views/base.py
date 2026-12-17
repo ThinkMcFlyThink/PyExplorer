@@ -8,12 +8,12 @@ interface, so views can be reused or swapped freely:
     host.on_view_activate(entries, new_tab)     host.on_view_context_menu(global_pos, entries)
     host.on_view_selection_changed()            host.on_view_zoom(delta)
     host.on_view_type(text)                     host.on_view_focus()
-    host.on_view_sort(column_id)                host.on_view_drop(paths, dest, op)
-    host.go_back() / host.go_forward()          host.current_folder  (str | None)
+    host.on_view_sort(column_id)                host.current_folder  (str | None)
+    host.go_back() / host.go_forward()
 """
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPen, QRegion,
@@ -24,8 +24,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLineEdi
 
 from ...core import gestures
 from ...core.fileinfo import FileEntry
+from ...core.paths import outermost
 from .. import eject_button
-from ..models.file_model import INTERNAL_MIME, paths_from_mime
+from ..drag import DropHint, DropSession, drag_picture, has_files
+from ..models.file_model import paths_to_mime
 
 SEL = QItemSelectionModel.SelectionFlag
 # FileDelegate.paint runs for every visible cell on every repaint: its flags are worked out once, here.
@@ -535,6 +537,12 @@ class MatchLineDelegate(FileDelegate):
         painter.restore()
 
 
+def _menu_on_release() -> bool:
+    """Does the right-click menu open when the button comes up (Windows), not when it goes down?"""
+    hints = QApplication.styleHints()
+    return hasattr(hints, "contextMenuTrigger") and hints.contextMenuTrigger() == Qt.ContextMenuTrigger.Release
+
+
 class ViewBehaviour:
     """Mixin. The class using it must also inherit a QAbstractItemView."""
 
@@ -552,11 +560,7 @@ class ViewBehaviour:
         # every scroll step repaint the whole view (see the views section of ui/theme.py).
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)   # rename via F2 / menu
-        self.setDragEnabled(True)
-        self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
-        self.setDragDropOverwriteMode(True)           # dropping ON a folder means "into it"
+        self.setDropIndicatorShown(False)             # (where files would land is drawn here: _paint_drop)
         self.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.setItemDelegate(FileDelegate(self))
         self._hover_row = -1
@@ -573,6 +577,16 @@ class ViewBehaviour:
         self._band_base: Optional[QItemSelection] = None
         self._band_timer: Optional[QTimer] = None
         self._band_notify: Optional[QTimer] = None    # passes selection changes on while dragging
+        self._dragged = False                         # files were dragged since the button went down
+        self._menu_for: Optional[str] = None          # the item the right button went down on ("": empty space)
+        self._drop: Optional[DropSession] = None      # files being dragged over this view
+        self._drop_on: Optional[str] = None           # lit up: a folder in it, "" the view itself, None nothing
+        self._drop_hint: Optional[DropHint] = None
+        self._drop_text = ""
+        self._drop_mouse = QPoint()
+        self._drop_timer: Optional[QTimer] = None     # scrolls while files are held near an edge
+        self._drop_still = 0
+        self._drop_carry = [0.0, 0.0]
 
     # ======================================================================
     # Model
@@ -580,6 +594,10 @@ class ViewBehaviour:
     def attach_model(self, model) -> None:
         """Call instead of setModel: also hooks up state-keeping across refreshes."""
         self.setModel(model)
+        # Here, not in setup_behaviour: QListView.setMovement(Static), which the Icons, List and Columns
+        # views call after that, switches dragging and dropping off again without a word.
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.viewport().setAcceptDrops(True)
         self._model_conns = []
         self.connect_model(model.modelAboutToBeReset, self._save_state)
         self.connect_model(model.modelReset, self._restore_state)
@@ -656,6 +674,18 @@ class ViewBehaviour:
     def current_path(self) -> Optional[str]:
         e = self.entry_at(self.currentIndex())
         return e.path if e else None
+
+    def cursor_place(self) -> Optional[int]:
+        """The row (of the folder on show) the keyboard is at."""
+        index = self.currentIndex()
+        return index.row() if index.isValid() and not index.parent().isValid() else None
+
+    def put_cursor(self, row: int) -> None:
+        """Move the keyboard's place to ``row``, or the last one - without selecting it. After files
+        were moved away or deleted, the arrow keys go on from there, not from the top."""
+        count = self.model().rowCount()
+        if count:
+            self.selectionModel().setCurrentIndex(self.model().index(min(row, count - 1), 0), SEL.NoUpdate)
 
     def select_paths(self, paths, cursor: Optional[str] = None, scroll: bool = True) -> None:
         model = self.model()
@@ -778,8 +808,7 @@ class ViewBehaviour:
     def draws_items(self) -> bool:
         delegate = self.itemDelegate()
         return (self.model() is not None and hasattr(delegate, "draw_cell") and self.ctx.theme.name != "system"
-                and self.host.path != "computer://" and self.state() != QAbstractItemView.State.DraggingState
-                and self.modelColumn() == 0)
+                and self.host.path != "computer://" and self.modelColumn() == 0)
 
     def visible_items(self, clip: QRect) -> list:
         """[(row, rect)] of the items in ``clip`` (viewport coordinates).
@@ -942,6 +971,9 @@ class ViewBehaviour:
             self._band_move(event.position().toPoint())
             event.accept()
             return
+        if event.buttons() not in (Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton):
+            event.accept()                       # only the left button drags files (Qt would with any)
+            return
         if self.host.path == "computer://":
             path = self._eject_at(event.position().toPoint())
             if path != self._eject_hover:
@@ -960,6 +992,13 @@ class ViewBehaviour:
                 return
         if self._eject_pressed and event.button() == Qt.MouseButton.LeftButton:
             self._eject_pressed = False          # the click unmounted a drive: not a click on the row
+            event.accept()
+            return
+        if self._dragged and event.button() == Qt.MouseButton.LeftButton:
+            # The end of a drag, not of a click. (Windows sends none after a drag, so Qt makes one up -
+            # and over empty space it cleared the selection that had just been dragged.)
+            self._dragged = False
+            self.setState(QAbstractItemView.State.NoState)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -996,6 +1035,10 @@ class ViewBehaviour:
                 self.host.on_view_activate([e], True)
             return
         self._band_finish()
+        self._dragged = False
+        if button == Qt.MouseButton.RightButton:
+            entry = self.entry_at(self.indexAt(event.position().toPoint()))
+            self._menu_for = entry.path if entry is not None else ""
         if button == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
             if self._band_can_start(pos, self.indexAt(pos)):
@@ -1004,7 +1047,7 @@ class ViewBehaviour:
 
     # ======================================================================
     # Drag box: press on empty space (in Details and Tree: anywhere but an item's icon and
-    # name) and drag - everything the shaded box touches is selected. Ctrl / Shift add to
+    # name, or a selected row) and drag - everything the shaded box touches is selected. Ctrl / Shift add to
     # the selection. Near an edge the view scrolls. Drawn in the theme's accent colour.
     # ======================================================================
     BAND_FILL = 0.18                    # opacity of the shading (the border is the accent itself)
@@ -1020,6 +1063,8 @@ class ViewBehaviour:
             return True
         if self.mode not in ("details", "tree"):
             return False                     # Icons / List: pressing an item drags the item
+        if self.selectionModel().isSelected(index):
+            return False                     # a selected row: drags the selection, wherever it is taken
         return index.column() != 0 or pos.x() > self._name_right(index)
 
     def _name_right(self, index: QModelIndex) -> int:
@@ -1225,6 +1270,14 @@ class ViewBehaviour:
         else:
             global_pos = event.globalPos()
             idx = self.indexAt(self.viewport().mapFromGlobal(global_pos))
+            # The menu is for what the button went DOWN on. (Windows opens it when the button comes up:
+            # with the mouse moved meanwhile, it was the menu of some other item.)
+            pressed, self._menu_for = self._menu_for, None
+            if pressed is None and _menu_on_release():
+                event.accept()               # the button went down somewhere else and was dragged here
+                return
+            if pressed is not None:
+                idx = self.model().index_for_path(pressed) if pressed else QModelIndex()
             entry = self.entry_at(idx)
             if entry is None:
                 self.clearSelection()
@@ -1239,62 +1292,171 @@ class ViewBehaviour:
     # ======================================================================
     # Drag & drop (works with other apps too: we offer/accept file URLs)
     # ======================================================================
-    def startDrag(self, supported_actions) -> None:
-        indexes = [i for i in self.selectionModel().selectedIndexes() if i.column() == 0]
-        if not indexes:
+    def startDrag(self, _supported_actions) -> None:
+        # (the entries, not selectedIndexes(): that is every CELL, 400,000 of them for a big folder)
+        entries = [e for e in self.selected_entries() if not (e.extra and e.extra.get("kind"))]
+        if not entries:
             return
-        mime = self.model().mimeData(indexes)
+        mime = paths_to_mime(outermost(e.path for e in entries))        # (a folder brings what is in it)
         drag = QDrag(self)
         drag.setMimeData(mime)
-        icon = indexes[0].data(Qt.ItemDataRole.DecorationRole)
-        if icon is not None and not icon.isNull():
-            drag.setPixmap(icon.pixmap(48, 48))
+        icon = self.model().index_for_path(entries[0].path).data(Qt.ItemDataRole.DecorationRole)
+        picture, spot = drag_picture(self.ctx, self, icon, entries[0].name, len(entries))
+        drag.setPixmap(picture)
+        drag.setHotSpot(spot)
+        self._dragged = True                          # (see mouseReleaseEvent)
+        self._hover_item = -1
+        old, self._hover_row = self._hover_row, -1
+        self._update_row(old)                         # the row it started on doesn't stay lit
         # We never let Qt delete rows after a "move": our file operations do the
         # work and the folder refresh shows the result.
         drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction | Qt.DropAction.LinkAction,
                   Qt.DropAction.CopyAction)
 
-    @staticmethod
-    def _accepts(event) -> bool:
-        mime = event.mimeData()
-        return mime.hasFormat(INTERNAL_MIME) or mime.hasUrls()
-
     def dragEnterEvent(self, event) -> None:
-        if self._accepts(event):
-            super().dragEnterEvent(event)
-            event.accept()
-        else:
-            event.ignore()
+        if not has_files(event.mimeData()):
+            event.ignore()                            # (a tab being dragged: the panel under the view takes it)
+            return
+        self._drop = DropSession(self.ctx, event.mimeData())
+        event.accept()                                # (what happens here depends on where: dragMoveEvent)
 
     def dragMoveEvent(self, event) -> None:
-        if not self._accepts(event):
+        if not has_files(event.mimeData()):
             event.ignore()
             return
-        super().dragMoveEvent(event)       # draws the highlight on the folder under the mouse
-        event.accept()
+        if self._drop is None:
+            self._drop = DropSession(self.ctx, event.mimeData())
+        pos = event.position().toPoint()
+        dest, index = self.drop_target(pos)
+        self._show_drop(dest, index, self._drop.aim(event, dest))
+        self._drop_mouse = pos
+        if self._drop_timer is None:
+            self._drop_timer = QTimer(self, interval=30, timeout=self._drop_scroll)
+        if not self._drop_timer.isActive():
+            self._drop_timer.start()
 
-    def drop_destination(self, pos: QPoint) -> Optional[str]:
-        entry = self.entry_at(self.indexAt(pos))
-        if entry is not None and entry.is_dir:
-            return entry.path
-        return self.host.current_folder
+    def dragLeaveEvent(self, event) -> None:
+        self._end_drop()
+        event.accept()
 
     def dropEvent(self, event) -> None:
-        paths = paths_from_mime(event.mimeData())
-        dest = self.drop_destination(event.position().toPoint())
-        self.stopAutoScroll()
-        self.setState(QAbstractItemView.State.NoState)
-        self.viewport().update()
-        if not paths or not dest:
-            event.ignore()
+        session = self._drop or DropSession(self.ctx, event.mimeData())
+        self._drop = session
+        dest, _index = self.drop_target(event.position().toPoint())
+        self._end_drop()
+        if not session.drop(event, dest):
             return
-        mods = event.modifiers()
-        op = "copy" if mods & Qt.KeyboardModifier.ControlModifier else \
-            "move" if mods & Qt.KeyboardModifier.ShiftModifier else "auto"
-        # Always report "copy" back to the source, so other apps never delete their originals.
-        event.setDropAction(Qt.DropAction.CopyAction)
-        event.accept()
-        self.host.on_view_drop(paths, dest, op)
+        # You are working where you dropped: the keyboard, and the panel's outline, come here.
+        if event.source() is None:
+            self.window().activateWindow()            # (dragged in from another program)
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.host.on_view_focus()
+
+    # -- where it would land, and showing it ----------------------------------------------
+    def drop_target(self, pos: QPoint) -> Tuple[Optional[str], Optional[QModelIndex]]:
+        """(folder a drop at ``pos`` goes into, the row of that folder - None: the folder on show).
+
+        In Details and Tree a folder is aimed at by its Name column. Its other columns count as empty
+        space - a full view would otherwise have no place left to drop INTO THE FOLDER ON SHOW - unless
+        the files are there already: then the whole row is the folder."""
+        here = self.host.current_folder
+        index = self.indexAt(pos)
+        entry = self.entry_at(index)
+        if entry is None or not entry.is_dir:
+            return here, None
+        if self.mode in ("details", "tree") and index.column() != 0 and here is not None \
+                and not (self._drop is not None and self._drop.rules.all_in(here)):
+            return here, None
+        return entry.path, index.siblingAtColumn(0)
+
+    def _drop_rect(self) -> Optional[QRect]:
+        """The area lit up (viewport coordinates): a folder's row or icon, else the whole view."""
+        if self._drop_on is None:
+            return None
+        area = self.viewport().rect()
+        if self._drop_on == "":
+            return area
+        rect = self.visualRect(self.model().index_for_path(self._drop_on))
+        if not rect.isValid():
+            return None
+        return QRect(area.left(), rect.top(), area.width(), rect.height()) if self.mode in ("details", "tree") else rect
+
+    def _show_drop(self, dest: Optional[str], index: Optional[QModelIndex], plan) -> None:
+        on = None if plan.op is None else (dest if index is not None else "")
+        if on != self._drop_on:
+            before = self._drop_rect()
+            self._drop_on = on
+            for rect in (before, self._drop_rect()):
+                if rect is not None:
+                    self.viewport().update(rect)
+        text = self._drop.describe(dest, plan)
+        if text != self._drop_text:
+            self._drop_text = text
+            if self._drop_hint is None:
+                self._drop_hint = DropHint(self)
+            self._drop_hint.say(text, plan.op is not None, self.ctx.theme.palette)
+
+    def _end_drop(self) -> None:
+        self._drop = None
+        self._drop_still = 0
+        if self._drop_timer is not None:
+            self._drop_timer.stop()
+        if self._drop_hint is not None:
+            self._drop_hint.hide()
+        self._drop_text = ""
+        if self._drop_on is not None:
+            self._drop_on = None
+            self.viewport().update()
+
+    def _paint_drop(self) -> None:
+        rect = self._drop_rect()
+        if rect is None:
+            return
+        accent = QColor(self.ctx.theme.palette.get("accent", "#3d8ee8"))
+        p = QPainter(self.viewport())
+        if self._drop_on:                             # onto a folder: filled
+            fill = QColor(accent)
+            fill.setAlphaF(0.22)
+            p.fillRect(rect, fill)
+        p.setPen(QPen(accent, 2))
+        p.drawRect(rect.adjusted(1, 1, -1, -1))
+        p.end()
+
+    DROP_EDGE = 40                                    # px from an edge where holding the files scrolls
+    DROP_WAIT = 8                                     # ...after this many ticks there (passing by doesn't)
+
+    def _drop_scroll(self) -> None:
+        """Files are held near the top or bottom: scroll that way, faster the nearer the edge."""
+        if self._drop is None:
+            return
+        moved = False
+        near = False
+        for k, (bar, at, size, by_item) in enumerate((
+                (self.verticalScrollBar(), self._drop_mouse.y(), self.viewport().height(),
+                 self.verticalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem),
+                (self.horizontalScrollBar(), self._drop_mouse.x(), self.viewport().width(),
+                 self.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerItem))):
+            edge = min(self.DROP_EDGE, size // 5)
+            depth = at - edge if at < edge else at - (size - edge) if at > size - edge else 0
+            if not depth or bar.minimum() == bar.maximum():
+                self._drop_carry[k] = 0.0
+                continue
+            near = True
+            if self._drop_still < self.DROP_WAIT:
+                continue
+            share = min(1.0, abs(depth) / max(1, edge)) ** 2
+            self._drop_carry[k] += (0.08 + 0.6 * share if by_item else 2 + 22 * share) * (1 if depth > 0 else -1)
+            step = int(self._drop_carry[k])
+            if step:
+                self._drop_carry[k] -= step
+                before = bar.value()
+                bar.setValue(before + step)
+                moved = moved or bar.value() != before
+        self._drop_still = self._drop_still + 1 if near else 0
+        if moved:                                     # other rows are under the mouse now
+            dest, index = self.drop_target(self._drop_mouse)
+            self._show_drop(dest, index, self._drop.plan(dest))
+            self.viewport().update()                  # (scrolling moved the pixels, the highlight among them)
 
     # ======================================================================
     # "Loading…" / "This folder is empty" / error message
@@ -1309,9 +1471,12 @@ class ViewBehaviour:
         self.paint_overlays()
 
     def paint_overlays(self) -> None:
-        """What goes on top of the items: the drag box, and "Loading..." / "This folder is empty"."""
+        """What goes on top of the items: the drag box, where dragged files would land, and
+        "Loading..." / "This folder is empty"."""
         if self._band_end is not None:
             self._paint_band()
+        if self._drop_on is not None:
+            self._paint_drop()
         message = getattr(self, "_message", "")
         if message and self.model() is not None and self.model().rowCount() == 0:
             p = QPainter(self.viewport())

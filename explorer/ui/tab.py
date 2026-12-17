@@ -373,6 +373,20 @@ class BrowserTab(ViewHost, QWidget):
         self._start_scan(soft=soft, quiet=quiet)
         self.qmodel.reload_children()
 
+    def shows_folder(self, folder: str) -> bool:
+        """Are ``folder``'s items listed here: as the folder on show, or open in the Tree view?"""
+        return folder == self.path or (self.view_mode == "tree" and folder in self.qmodel.loaded_folders())
+
+    def load_children(self, path: str, callback) -> None:
+        def arrived(entries) -> None:
+            callback(entries)
+            wanted = self._select_after_load
+            if wanted and not self._loading and self.view is not None and \
+                    all(self.qmodel.index_for_path(p).isValid() for p in wanted):
+                self._select_after_load = None           # (what was waited for is in this sub-folder)
+                self.view.select_paths(wanted)
+        super().load_children(path, arrived)
+
     def select_when_listed(self, paths: List[str]) -> None:
         """Select ``paths`` (just pasted, moved here...): now if they are listed already,
         else as soon as the folder has been read again."""
@@ -474,6 +488,8 @@ class BrowserTab(ViewHost, QWidget):
     def _on_scan_done(self, count: int) -> None:
         self._loading = False
         batch, self._incoming = self._incoming, []
+        # What has the keyboard's place may be gone now (moved away, deleted): its neighbour gets it.
+        place = self.view.cursor_place() if self._soft and self.view is not None else None
         if self.ctx.pods is not None and self.ctx.vfs.resolve(self.path).is_local:
             # A Pod made elsewhere, or moved: its marker says so (core/pods.py).
             self.ctx.pods.notice(self.path, [e.name for e in batch] if (self._soft or self._first_batch)
@@ -494,15 +510,26 @@ class BrowserTab(ViewHost, QWidget):
                 self.view.scroll_to_path(restore["top"])
         if self._select_after_load and self.view is not None:
             wanted = self._select_after_load
-            self.view.select_paths(wanted)
-            # (read again straight after - files were still arriving: wait for them)
-            if not (self._refresh_again and not all(self.qmodel.index_for_path(p).isValid() for p in wanted)):
-                self._select_after_load = None
+            missing = [p for p in wanted if not self.qmodel.index_for_path(p).isValid()]
+            if missing and self._in_open_folder(missing):
+                pass                                     # an open folder in the tree, read next: load_children
+            else:
+                self.view.select_paths(wanted)
+                # (read again straight after - files were still arriving: wait for them)
+                if not (self._refresh_again and missing):
+                    self._select_after_load = None
+        elif place is not None and self.view is not None and not self.view.currentIndex().isValid():
+            self.view.put_cursor(place)
         self.ctx.watcher.forget(self.path)
         self._publish_selection()
         if self._refresh_again:
             self._refresh_again = False
             self.refresh(soft=True, quiet=True)
+
+    def _in_open_folder(self, paths: List[str]) -> bool:
+        fs = self.ctx.vfs.resolve(self.path)
+        open_folders = set(self.qmodel.loaded_folders()) if self.view_mode == "tree" else set()
+        return any(fs.parent(p) in open_folders for p in paths)
 
     def _on_scan_error(self, exc: BaseException) -> None:
         self._loading = False

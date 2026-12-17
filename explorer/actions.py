@@ -206,6 +206,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
             i("server", "network-server", SP.SP_DriveNetIcon))
     reg.add("edit.cut", "Cut", lambda: c.cut(), "Ctrl+X", i("cut", "edit-cut"), files_only=True)
     reg.add("edit.copy", "Copy", lambda: c.copy(), "Ctrl+C", i("copy", "edit-copy"), files_only=True)
+    reg.add("edit.duplicate", "Duplicate", lambda: c.duplicate(), "Ctrl+D", i("duplicate", "edit-copy"), files_only=True)
     reg.add("edit.paste", "Paste", lambda: c.paste(), "Ctrl+V", i("paste", "edit-paste"), files_only=True)
     reg.add("edit.copy_path", "Copy path", lambda: c.copy_path(), "Ctrl+Shift+C", i("link", "edit-copy-path"),
             files_only=True)

@@ -5,7 +5,9 @@ shows progress up to date.
 * ONE TransferPanel for the whole app, shown in a pop-up window (default) or
   in a Transfers tab (Settings -> Transfers -> "Show transfers in"); the
   panel's button moves it between the two at any time.
-* Shows itself when a transfer starts (TRANSFERS_CHANGED from the engine).
+* Shows itself when a transfer takes longer than a moment, or fails (Settings -> Transfers ->
+  "Opens by itself"): a file moved to the next folder is done before a window could be read. It
+  never takes the keyboard from what you are doing.
 * While anything runs, a timer refreshes the panel, the tab's progress
   shading, the window title, and the taskbar/dock progress (ui/taskbar.py) -
   in both window and tab mode.
@@ -16,9 +18,11 @@ shows progress up to date.
 """
 from __future__ import annotations
 
-from typing import Optional, Tuple
+import time
+from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication
 
 from ...core import transfer_model as tm
 from ...core.events import Topics
@@ -28,6 +32,7 @@ from .panel import TransferPanel
 from .window import TransferWindow
 
 TICK_MS = 250
+POPUP_AFTER = 1.0                  # seconds a transfer runs before the window opens by itself
 
 
 class TransferUI:
@@ -37,6 +42,7 @@ class TransferUI:
         self.window: Optional[TransferWindow] = None
         self.tab = None
         self.in_tab = ctx.settings.get("transfers.show_in", "window") == "tab"
+        self._waiting: Dict[str, list] = {}      # id -> [transfer, since when]: running, not shown yet
         self.timer = QTimer(ctx.main)
         self.timer.setInterval(TICK_MS)
         self.timer.timeout.connect(self._tick)
@@ -70,9 +76,14 @@ class TransferUI:
             self.window.set_panel(self.panel)
         if not self.window.isVisible():
             self.window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
+            if self.window.windowHandle() is not None:
+                # Qt passes the attribute on only when it creates the window, the first time: opened
+                # once with Ctrl+J, it then took the keyboard away at every copy and drop.
+                self.window.windowHandle().setProperty("_q_showWithoutActivating", not activate)
             self.window.show()
-        self.window.raise_()
+            self.window.raise_()
         if activate:
+            self.window.raise_()
             self.window.activateWindow()
 
     def _show_tab(self, activate: bool) -> None:
@@ -126,7 +137,10 @@ class TransferUI:
     def _on_event(self, event: str, transfer: tm.Transfer) -> None:
         if event == "started":
             # Appear, but don't take the keyboard away from what the user is doing (Ctrl+J focuses it).
-            self.show(transfer, activate=False)
+            if self.ctx.settings.get("transfers.popup", "long") == "always" or self._on_show():
+                self.show(transfer, activate=False)
+            else:
+                self._waiting[transfer.id] = [transfer, time.monotonic()]
             if not self.timer.isActive():
                 self.timer.start()
         elif event == "no_space":
@@ -136,6 +150,8 @@ class TransferUI:
                                 not transfer.done_bytes else "The drive is full", [transfer.message])
         elif event == "finished":
             self.ctx.transfer_log.dirty = True
+            if self._waiting.pop(transfer.id, None) is not None and transfer.failed:
+                self.show(transfer, activate=False)          # (what failed, and why)
             self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=self.describe_end(transfer),
                                  level="info" if transfer.ok else "error")
             self._tick()
@@ -143,6 +159,21 @@ class TransferUI:
                     self.ctx.settings.get("transfers.close_when_done", False) and \
                     self.window is not None and not self.in_tab:
                 self.window.hide()
+
+    def _on_show(self) -> bool:
+        return self.tab is not None or (self.window is not None and self.window.isVisible())
+
+    def _show_long_ones(self) -> None:
+        """Transfers that turn out to take a while: now the window opens."""
+        if not self._waiting or self.ctx.settings.get("transfers.popup", "long") == "problems":
+            return
+        now = time.monotonic()
+        for transfer_id, waiting in list(self._waiting.items()):
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                waiting[1] = now                             # (you are being asked something: that takes the time)
+            elif now - waiting[1] >= POPUP_AFTER:
+                del self._waiting[transfer_id]
+                self.show(waiting[0], activate=False)
 
     @staticmethod
     def describe_end(t: tm.Transfer) -> str:
@@ -175,6 +206,7 @@ class TransferUI:
                 any(t.failed for t in active))
 
     def _tick(self) -> None:
+        self._show_long_ones()
         progress, paused, error = self.overall()
         if self.panel is not None and self.panel.isVisible():
             self.panel.refresh()

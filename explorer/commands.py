@@ -24,6 +24,7 @@ from .core.platform_info import IS_WINDOWS, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
+from .services.drop_rules import DropRules
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
 from .ui.views.registry import view_class
@@ -521,11 +522,12 @@ class Commands:
                                       on_done=lambda made: self._select_arrived(watching, dest, made))
 
     def _tabs_showing(self, folder: str) -> list:
-        """[(tab, what is selected in it)] for every folder tab showing ``folder``."""
+        """[(tab, what is selected in it)] for every folder tab showing ``folder`` (a Tree view: also
+        as an open folder in it)."""
         out = []
         for tab in self.all_tabs():
-            if not getattr(tab, "is_utility", False) and getattr(tab, "path", None) == folder and \
-                    getattr(tab, "view", None) is not None:
+            if not getattr(tab, "is_utility", False) and getattr(tab, "view", None) is not None and \
+                    tab.shows_folder(folder):
                 out.append((tab, frozenset(e.path for e in tab.selected_entries())))
         return out
 
@@ -548,7 +550,7 @@ class Commands:
         if not arrived:
             return
         for tab, before in watching:
-            if not isValid(tab) or getattr(tab, "path", None) != dest or tab.view is None:
+            if not isValid(tab) or tab.view is None or not tab.shows_folder(dest):
                 continue
             if frozenset(e.path for e in tab.selected_entries()) != before:
                 continue
@@ -1174,21 +1176,37 @@ class Commands:
             tab.view.invert_selection()
 
     def drop_files(self, paths: List[str], dest: str, op: str = "auto") -> None:
-        """Drag & drop. op: copy | move | auto (move on the same disk, copy otherwise)."""
-        vfs = self.ctx.vfs
-        dest_fs = vfs.resolve(dest)
-        paths = [p for p in paths if p != dest]
-        if not paths or not self._writable(dest):
+        """Drag & drop. op: copy | move | auto (move on the same disk, copy otherwise). The rules are
+        in services/drop_rules.py: what the cursor and the hint said while dragging is what is done."""
+        if not self._writable(dest):
             return
-        if any(self._read_only(p) for p in paths):
-            op = "copy"                          # out of an archive: it can only be copied
-        if op == "auto":
-            move = all(vfs.resolve(p) is dest_fs and dest_fs.same_volume(p, dest) for p in paths)
-        else:
-            move = op == "move"
-        if all(dest_fs.parent(p) == dest for p in paths) and move:
-            return                                 # dropped where they already are
-        self.start_transfer(paths, dest, move=move)
+        rules = DropRules(self.ctx.vfs, paths, self.ctx.pods.is_pod if self.ctx.pods is not None else lambda _p: False)
+        plan = rules.plan(dest, op)
+        if plan.op is None:
+            if plan.why:
+                self.status(plan.why)
+            return
+        self.start_transfer(rules.to_transfer(dest, op), dest, move=plan.op == "move")
+
+    def duplicate(self, paths: Optional[List[str]] = None) -> None:
+        """Ctrl+D: a copy of each selected item in the folder it is in, as "photo (2).jpg", then
+        selected. (From a Tree view or search results they can be in several folders.)"""
+        by_folder: dict = {}
+        for path in self._selected_items(paths):
+            fs = self.ctx.vfs.resolve(path)
+            folder = None if path.startswith(("computer://", "device://")) else fs.parent(path)
+            if folder is None or folder.startswith("computer://"):
+                self.status("A whole drive can't be duplicated", "error")
+                return
+            by_folder.setdefault(folder, []).append(path)
+        for folder in by_folder:
+            if not self._writable(folder):
+                return
+            if self.ctx.pods is not None and self.ctx.pods.is_pod(folder):
+                self.status("A Pod holds links, one to each item: there is nothing to duplicate in it", "error")
+                return
+        for folder, items in by_folder.items():
+            self.start_transfer(items, folder, move=False)
 
     def transfer_to_other_panel(self, paths: Optional[List[str]] = None, move: bool = False) -> None:
         other = self.area.other_panel()

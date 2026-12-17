@@ -35,9 +35,6 @@ class ViewHost:
     def on_view_focus(self) -> None:
         self.panel.set_active_panel()
 
-    def on_view_drop(self, paths: List[str], dest: str, op: str) -> None:
-        self.ctx.commands.drop_files(paths, dest, op)
-
     def load_children(self, path: str, callback) -> None:
         self.ctx.scanner.list_all(path, callback, lambda exc: callback([]))
 

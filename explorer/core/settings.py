@@ -151,6 +151,7 @@ DEFAULTS: Dict[str, Any] = {
         "algorithm": "blake2b",   # blake2b | xxh3 | md5 | sha1 | sha256
         "verify_from_disk": True, # flush + drop the OS cache before reading back (local drives)
         "show_in": "window",      # window | tab
+        "popup": "long",          # it opens by itself: long (takes over a second) | always | problems
         "close_when_done": False, # hide the window when everything finished fine
         "keep_log": True,         # keep the list of transfers between sessions (transfers.json)
         "show_files": True,       # the per-file list under the progress

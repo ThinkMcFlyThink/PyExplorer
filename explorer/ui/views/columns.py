@@ -29,14 +29,15 @@ from typing import List, Optional
 
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, QRect, QSize, Qt, QTimer
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import QColor, QFontMetrics
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QListView, QStyledItemDelegate
 
 from ...core.fileinfo import FileEntry
 from ...core.folder_model import filter_entries
 from ...core.sorting import key_func
-from ..models.file_model import FileModel, paths_from_mime
 from .. import symbols
+from ..drag import DropSession, has_files
+from ..models.file_model import FileModel
 from .base import FileDelegate, ViewBehaviour
 
 
@@ -96,7 +97,9 @@ class _SideColumn(QListView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
+        self.setDropIndicatorShown(False)           # (the folder aimed at is outlined: paintEvent)
+        self._drop: Optional[DropSession] = None
+        self._drop_on: Optional[str] = None
         self.setItemDelegate(_RowDelegate(self))
         self.model_ = FileModel(owner.ctx, self)
         self.model_.set_columns(["name"])
@@ -138,24 +141,49 @@ class _SideColumn(QListView):
         pass
 
     # -- drop files on a folder in another column --------------------------------------------
+    def _drop_folder(self, event) -> Optional[str]:
+        entry = self.model_.entry(self.indexAt(event.position().toPoint()))
+        return entry.path if entry is not None and entry.is_dir else self.folder
+
+    def _mark_drop(self, folder: Optional[str]) -> None:
+        """Light up the folder the files would go into: its row, or the column itself."""
+        if folder != self._drop_on:
+            self._drop_on = folder
+            self.viewport().update()
+
     def dragEnterEvent(self, event) -> None:
-        if paths_from_mime(event.mimeData()):
-            event.acceptProposedAction()
+        if has_files(event.mimeData()):
+            self._drop = DropSession(self.owner.ctx, event.mimeData())
+            event.accept()
+        else:
+            event.ignore()
 
     def dragMoveEvent(self, event) -> None:
-        event.acceptProposedAction()
+        if self._drop is None:
+            event.ignore()
+            return
+        folder = self._drop_folder(event)
+        self._mark_drop(folder if self._drop.aim(event, folder).op else None)
+
+    def dragLeaveEvent(self, event) -> None:
+        self._drop = None
+        self._mark_drop(None)
 
     def dropEvent(self, event) -> None:
-        paths = paths_from_mime(event.mimeData())
-        entry = self.model_.entry(self.indexAt(event.position().toPoint()))
-        dest = entry.path if entry is not None and entry.is_dir else self.folder
-        if paths and dest:
-            mods = event.modifiers()
-            op = "copy" if mods & Qt.KeyboardModifier.ControlModifier else \
-                "move" if mods & Qt.KeyboardModifier.ShiftModifier else "auto"
-            event.setDropAction(Qt.DropAction.CopyAction)
-            event.accept()
-            self.owner.host.on_view_drop(paths, dest, op)
+        session, self._drop = self._drop or DropSession(self.owner.ctx, event.mimeData()), None
+        self._mark_drop(None)
+        session.drop(event, self._drop_folder(event))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._drop_on is None:
+            return
+        index = self.model_.index_for_path(self._drop_on)
+        rect = self.visualRect(index) if index.isValid() else self.viewport().rect()
+        p = QPainter(self.viewport())
+        p.setPen(QPen(QColor(self.owner.ctx.theme.palette.get("accent", "#3d8ee8")), 2))
+        p.drawRect(rect.adjusted(1, 1, -1, -1))
+        p.end()
 
 
 class ColumnsView(ViewBehaviour, QListView):

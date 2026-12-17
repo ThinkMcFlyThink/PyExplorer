@@ -24,7 +24,7 @@ from typing import List, Optional
 
 from typing import Optional as _Optional
 
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QDrag, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBoxLayout, QWidget
 
@@ -93,6 +93,8 @@ class TabBar(QTabBar):
         self._hover = -1                   # a list: the row under the mouse
         self._close_pressed = -1           # ...and a press on its close button
         self._drop_at = -1                 # a tab from another panel hovering here: where it would go
+        self._held_over = -1               # files being dragged are over this tab
+        self._hold_timer = QTimer(self, singleShot=True, interval=self.HOLD_MS, timeout=self._open_held)
 
     ACTIVE_LINE = 2           # px: the accent line along the top of the current tab
 
@@ -416,12 +418,29 @@ class TabBar(QTabBar):
                 self._drop_at = at
                 self.update()
             return
-        index = self.tabAt(event.position().toPoint())      # files: switch to the hovered tab
-        if index >= 0 and index != self.currentIndex():
-            self.panel.activate(index, focus=False)
+        # Files held over a tab for a moment: it comes to the front, to drop them in its folder. (At
+        # once, every tab on the way to the address bar opened as the mouse passed over it.)
+        index = self.tabAt(event.position().toPoint())
+        if index != self._held_over:
+            self._held_over = index
+            if index >= 0 and index != self.currentIndex():
+                self._hold_timer.start()
+            else:
+                self._hold_timer.stop()
         event.ignore()
 
+    HOLD_MS = 500
+
+    def _open_held(self) -> None:
+        if 0 <= self._held_over < self.count():
+            self.panel.activate(self._held_over, focus=False)
+
+    def _end_hold(self) -> None:
+        self._held_over = -1
+        self._hold_timer.stop()
+
     def dragLeaveEvent(self, event) -> None:
+        self._end_hold()
         self._end_drop_mark()
         super().dragLeaveEvent(event)
 
@@ -433,6 +452,7 @@ class TabBar(QTabBar):
 
     def dropEvent(self, event) -> None:
         mime = event.mimeData()
+        self._end_hold()
         self._end_drop_mark()
         source = tab_source(self.panel, mime) if mime.hasFormat(TAB_MIME) else None
         if source is None:

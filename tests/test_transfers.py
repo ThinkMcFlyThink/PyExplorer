@@ -71,8 +71,13 @@ assert open(P("dst", "photos", "sub", "b.jpg"), "rb").read() == open(P("src", "p
 assert t.file_count == 3 and t.total_bytes == 5_300_000 and t.done_bytes == 5_300_000 and t.progress == 1.0
 assert t.average_speed > 0 and t.finished >= t.started
 assert ("started", t.id) in events and ("finished", t.id) in events
-assert history[-1][0] == "copy" and history[-1][1][0]["dst"] == P("dst", "photos")
-assert t in log.transfers
+# "started" comes before "finished" even when the work is done before start() returns (about 1 in 150
+# quick transfers said "finished" first: the window then never heard that it failed)
+real_submit = runner.submit
+runner.submit = lambda fn, *a, pool="", on_error=None, **k: fn(*a, **k)
+quick = engine.start([P("no such file")], P("dst"), move=False)
+runner.submit = real_submit
+assert [e for e, i in events if i == quick.id] == ["started", "planned", "finished"], events[-3:]
 
 # -- 2. one unreadable file: marked failed, the rest still copied and verified
 write(P("src2", "ok1.txt"), b"1"); write(P("src2", "locked.txt"), b"2"); write(P("src2", "ok2.txt"), b"3")

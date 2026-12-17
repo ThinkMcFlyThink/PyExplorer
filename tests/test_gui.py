@@ -773,10 +773,12 @@ for i in range(12):
     with open(os.path.join(tsrc, f"t{i}.bin"), "wb") as fh:
         fh.write(os.urandom(50_000))
 before = len(ctx.transfer_log.transfers)
+ctx.settings.set("transfers.popup", "always")             # (by default only when a copy takes a while: test_dragging.py)
 ctx.commands.copy([os.path.join(tsrc, f"t{i}.bin") for i in range(12)])
 ctx.commands.paste(tdst)
 tr = ctx.transfer_log.transfers[-1]
-check(len(ctx.transfer_log.transfers) == before + 1 and ctx.transfer_ui.window.isVisible(),
+check(len(ctx.transfer_log.transfers) == before + 1 and
+      spin(lambda: ctx.transfer_ui.window is not None and ctx.transfer_ui.window.isVisible(), 2),
       "paste starts a transfer in the pop-up window")
 check(spin(lambda: tr.state == tm.DONE, 20) and tr.ok and {f.state for f in tr.files} == {tm.VERIFIED},
       "all 12 files copied and verified (on by default)")

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QCompleter, QFileSystemModel, QLineEdit, QMenu, Q
 
 from ..core import gestures
 from ..core.events import Topics
-from .models.file_model import INTERNAL_MIME, paths_from_mime
+from .drag import DropSession, has_files
 
 SEP = "›"
 
@@ -39,6 +39,7 @@ class _Crumbs(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._hits: List[Tuple[str, int, float, float]] = []      # (kind, crumb index, x1, x2)
         self._hover: Optional[Tuple[str, int]] = None
+        self._drop: Optional[DropSession] = None                  # files being dragged over the address bar
         self._first = 0
 
     def sizeHint(self) -> QSize:
@@ -165,29 +166,31 @@ class _Crumbs(QWidget):
 
     # -- dropping files on a crumb -------------------------------------------------
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasFormat(INTERNAL_MIME) or event.mimeData().hasUrls():
-            event.acceptProposedAction()
+        if has_files(event.mimeData()):
+            self._drop = DropSession(self.ctx, event.mimeData())
+            event.accept()
 
     def dragMoveEvent(self, event) -> None:
         hit = self._hit(event.position().x())
         self._hover = hit
         self.update()
-        if hit and hit[0] == "crumb":
-            event.acceptProposedAction()
+        if hit and hit[0] == "crumb" and self._drop is not None:
+            self._drop.aim(event, self.bar.crumbs[hit[1]][1])
         else:
             event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._drop = None
+        self._hover = None
+        self.update()
 
     def dropEvent(self, event) -> None:
         hit = self._hit(event.position().x())
         self._hover = None
         self.update()
+        session, self._drop = self._drop or DropSession(self.ctx, event.mimeData()), None
         if hit and hit[0] == "crumb":
-            mods = event.modifiers()
-            op = "copy" if mods & Qt.KeyboardModifier.ControlModifier else \
-                "move" if mods & Qt.KeyboardModifier.ShiftModifier else "auto"
-            self.ctx.commands.drop_files(paths_from_mime(event.mimeData()), self.bar.crumbs[hit[1]][1], op)
-            event.setDropAction(Qt.DropAction.CopyAction)
-            event.accept()
+            session.drop(event, self.bar.crumbs[hit[1]][1])
 
 
 _FOLDER_MODEL = None
