@@ -41,6 +41,7 @@ from .services.app_catalog import AppCatalog, backend_for_this_system
 from .services.desktop_apps import DesktopApps
 from .services.fileops import FileOperations
 from .services.transfer_engine import TransferEngine
+from .services.unfinished import tidy_up, unfinished_dir
 from .services.remote_open import RemoteOpener
 from .services.stream_server import StreamServer
 from .services.scanner import DirectoryScanner
@@ -185,10 +186,12 @@ def build_context(app) -> AppContext:
         ctx.vfs, ctx.runner, ctx.jobs, ctx.transfer_log,
         options=lambda: {"verify": bool(ctx.settings.get("transfers.verify", True)),
                          "algorithm": ctx.settings.get("transfers.algorithm", "blake2b"),
-                         "verify_from_disk": bool(ctx.settings.get("transfers.verify_from_disk", True))},
+                         "verify_from_disk": bool(ctx.settings.get("transfers.verify_from_disk", True)),
+                         "small_files": ctx.settings.get("transfers.small_files", "auto")},
         ask_conflict=ask_conflict, publish_changed=publish_changed, record_history=record_history,
         on_event=lambda event, t: ctx.dispatcher.post(ctx.bus.publish, Topics.TRANSFERS_CHANGED,
-                                                      event=event, transfer=t))
+                                                      event=event, transfer=t),
+        notes=unfinished_dir())
     ctx.drive_usage = DriveUsage(ctx.runner, lambda: ctx.devices.devices if ctx.devices else [],
                                  lambda path: ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path=path))
     ctx.drive_usage.enabled = bool(ctx.settings.get("appearance.drive_usage", True))
@@ -355,6 +358,13 @@ def run(argv: List[str]) -> int:
     from PySide6.QtCore import QTimer
     autosave = QTimer(main, interval=AUTOSAVE_MS, timeout=save_all)   # protects your session from crashes
     autosave.start()
+
+    def tidied(files: int) -> None:
+        if files:
+            ctx.bus.publish(Topics.STATUS_MESSAGE, level="info", text=(
+                f"A copy was cut off last time: {files:,} half-copied file{'s' if files != 1 else ''} removed. "
+                "Copy again for the rest."))
+    ctx.runner.submit(tidy_up, unfinished_dir(), pool="misc", on_done=tidied)
 
     main.show()
     tab = ctx.commands.active_tab()

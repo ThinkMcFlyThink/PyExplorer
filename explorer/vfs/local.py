@@ -72,6 +72,10 @@ def _is_hidden(name: str, st) -> bool:
     return False
 
 
+def _private_opener(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 class LocalFileSystem(FileSystem):
     scheme = ""
     is_local = True
@@ -79,11 +83,13 @@ class LocalFileSystem(FileSystem):
     can_trash = True
     sep = os.sep
 
-    def list_dir(self, path: str) -> Iterator[FileEntry]:
+    def list_dir(self, path: str, by_place: bool = False) -> Iterator[FileEntry]:
+        """``by_place``: by their number on the disk - about the order they were written in, and lie
+        in. (Not on Windows, which would have to open each file to tell.)"""
         if IS_LINUX:
             ensure_mounted(path)              # an /etc/fstab network share? mount it first
         with os.scandir(path) as it:
-            for de in it:
+            for de in sorted(it, key=os.DirEntry.inode) if by_place and not IS_WINDOWS else it:
                 try:
                     is_link = is_link_entry(de)
                     try:
@@ -232,6 +238,9 @@ class LocalFileSystem(FileSystem):
 
     def open_write(self, path: str) -> BinaryIO:
         return open(path, "wb")
+
+    def open_new(self, path: str, private: bool = False) -> BinaryIO:
+        return open(path, "xb", opener=_private_opener if private else None)
 
     def set_mtime(self, path: str, mtime: float) -> None:
         try:

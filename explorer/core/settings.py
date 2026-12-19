@@ -149,7 +149,8 @@ DEFAULTS: Dict[str, Any] = {
         "engine": "pyexplorer",   # pyexplorer | simple (the older copier without verify / window)
         "verify": True,           # checksum every file while copying, then read the copy back and compare
         "algorithm": "blake2b",   # blake2b | xxh3 | md5 | sha1 | sha256
-        "verify_from_disk": True, # flush + drop the OS cache before reading back (local drives)
+        "verify_from_disk": True, # flush, then read back past the system's memory (local drives)
+        "small_files": "auto",    # auto (in groups / several at once, as the disks like it) | one (at a time)
         "show_in": "window",      # window | tab
         "popup": "long",          # it opens by itself: long (takes over a second) | always | problems
         "close_when_done": False, # hide the window when everything finished fine

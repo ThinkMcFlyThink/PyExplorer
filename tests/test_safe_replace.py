@@ -126,7 +126,7 @@ def fresh():
     return lambda *a: os.path.join(root, *a)
 
 
-real_read, real_write = LocalFileSystem.open_read, LocalFileSystem.open_write
+real_read, real_new = LocalFileSystem.open_read, LocalFileSystem.open_new
 
 
 class Reader:
@@ -140,11 +140,14 @@ class Reader:
         self.each(self.n)
         return self.fh.read(64 * 1024)
 
+    def close(self):
+        self.fh.close()
+
     def __enter__(self):
         return self
 
     def __exit__(self, *_a):
-        self.fh.close()
+        self.close()
 
 
 def reading(match, each):
@@ -152,7 +155,7 @@ def reading(match, each):
 
 
 def normal():
-    LocalFileSystem.open_read, LocalFileSystem.open_write = real_read, real_write
+    LocalFileSystem.open_read, LocalFileSystem.open_new = real_read, real_new
 
 
 OLD, NEW = b"the old version", b"N" * 700_000
@@ -207,7 +210,7 @@ for which in ENGINES:
 
             def __exit__(self, *_a):
                 self.fh.close()
-        LocalFileSystem.open_write = lambda self, p: Full(real_write(self, p))
+        LocalFileSystem.open_new = lambda self, p, private=False: Full(real_new(self, p, private))
         Run(which, [P("new", "report.txt")], P("there"), move).wait()
         normal()
         check(tree(P("there")) == {"report.txt": OLD} and tree(P("new")) == {"report.txt": NEW} and problems,
@@ -232,18 +235,19 @@ for which in ENGINES:
 print("the copy is checked before it takes the old one's place")
 P = fresh()
 write(P("new", "a.bin"), NEW), write(P("there", "a.bin"), OLD)
-real_meta = TransferEngine._copy_metadata
 
 
-def spoil(src_fs, dst_fs, f, copy):
-    with open(copy, "r+b") as fh:
-        fh.write(b"\0")
-    real_meta(src_fs, dst_fs, f, copy)
+class BadDrive(Full):
+    """It writes something else than it is given."""
+
+    def write(self, data):
+        self.n += 1
+        return self.fh.write(b"\0" + bytes(data[1:]) if self.n == 1 else data)
 
 
-TransferEngine._copy_metadata = staticmethod(spoil)
+LocalFileSystem.open_new = lambda self, p, private=False: BadDrive(real_new(self, p, private))
 run = Run("window", [P("new", "a.bin")], P("there"), False).wait()
-TransferEngine._copy_metadata = staticmethod(real_meta)
+normal()
 check(tree(P("there")) == {"a.bin": OLD} and run.t.files[0].state == "verify_failed" and "was kept" in run.t.files[0].error,
       "a copy that came out different: thrown away, the old version kept")
 reading(".part", lambda n: (time.sleep(0.01), run2[0].cancel() if n == 3 else None))

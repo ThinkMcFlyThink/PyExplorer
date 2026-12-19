@@ -324,7 +324,11 @@ PAGES: List[Page] = [
               options=(("blake2b", "BLAKE2b (fast, built in)"), ("xxh3", "xxHash3 (fastest; needs the xxhash package)"),
                        ("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256")), keywords="hash"),
             S("transfers.verify_from_disk", "Read the copy back from the disk itself", "Not from memory: catches "
-              "faulty drives (local drives only)."),
+              "faulty drives (local drives only; on Windows, files up to 64 MB)."),
+            S("transfers.small_files", "Small files", "Together, a thousand small files wait for the disk once "
+              "instead of a thousand times. Each is checked all the same, and gets its name only then.",
+              kind="choice", options=(("auto", "Together, as it suits the disks (much faster)"),
+                                      ("one", "One at a time")), keywords="speed fast slow many parallel group"),
         )),
         G("Transfer window", (
             S("transfers.popup", "Opens by itself", "It never takes the keyboard away from what you are doing, and "

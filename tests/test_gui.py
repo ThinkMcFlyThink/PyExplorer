@@ -26,6 +26,7 @@ SHOT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots
 
 app = QApplication([])
 from explorer.app import build_context  # noqa: E402
+from explorer.services.index_manager import IndexManager  # noqa: E402
 
 # Auto-answer dialogs (there is nobody to click them).
 QMessageBox.exec = lambda self: (self.setProperty("clicked", True), 0)[1]
@@ -76,6 +77,8 @@ os.mkdir(os.path.join(f1, "deeper"))
 open(os.path.join(f1, "deeper", "leaf.txt"), "w").close()
 
 ctx = build_context(app)
+# "The whole computer" is the test's own folder: these tests never read your drives. (They did, for as long as it took.)
+IndexManager.computer_roots = lambda self: [data]
 for _kind in ("search", "rename", "history", "activity", "settings", "usage"):
     ctx.settings.set(f"utilities.{_kind}", "tab")      # (these tests drive the utilities as tabs)
 main = ctx.main

@@ -95,26 +95,32 @@ if not can_read_locked:
     assert not history or history[-1][1][0]["src"] != P("src2"), "incomplete: not offered for undo"
 os.chmod(P("src2", "locked.txt"), 0o644)
 
-# -- 3. verification catches a bad copy (simulated: the copy is changed before it is read back)
-real_meta = TransferEngine._copy_metadata
-def corrupt(src_fs, dst_fs, f, copy):
-    if f.rel.endswith("bad.bin"):
-        with open(copy, "r+b") as fh:
-            fh.write(b"\0")
-    real_meta(src_fs, dst_fs, f, copy)
-TransferEngine._copy_metadata = staticmethod(corrupt)
+# -- 3. verification catches a bad copy (simulated: a drive that writes something else than it is given)
+real_open_new = LocalFS.open_new
+class BadDrive:
+    def __init__(self, fh): self.fh, self.first = fh, True
+    def write(self, data):
+        if self.first:
+            data, self.first = b"\0" + bytes(data[1:]), False
+        return self.fh.write(data)
+    def __getattr__(self, name): return getattr(self.fh, name)
+    def __enter__(self): return self
+    def __exit__(self, *a): self.fh.close()
+LocalFS.open_new = lambda self, p, private=False: \
+    BadDrive(real_open_new(self, p, private)) if "bad.bin" in p else real_open_new(self, p, private)
 real_same = type(vfs.local).same_volume
 type(vfs.local).same_volume = lambda self, a, b: False          # a move across drives (same drive = rename)
 write(P("src3", "good.bin"), b"good" * 1000); write(P("src3", "bad.bin"), b"\xff" * 4000)
 os.makedirs(P("dst3"))
 t = wait(engine.start([P("src3", "good.bin"), P("src3", "bad.bin")], P("dst3"), move=True))
-TransferEngine._copy_metadata = staticmethod(real_meta)
+LocalFS.open_new = real_open_new
 type(vfs.local).same_volume = real_same
 s = states(t)
 assert s == {"good.bin": tm.VERIFIED, "bad.bin": tm.VERIFY_FAILED}, s
 assert "checksums differ" in next(f.error for f in t.files if f.rel == "bad.bin")
 assert not os.path.exists(P("src3", "good.bin")), "move: verified original removed"
 assert os.path.exists(P("src3", "bad.bin")), "move: an original whose copy failed verification is KEPT"
+assert os.listdir(P("dst3")) == ["good.bin"], "a bad copy isn't left there as if it were the file"
 
 # -- 4. verification off
 opts["verify"] = False
@@ -135,31 +141,30 @@ assert states(t) == {"big.bin": tm.NOT_COPIED} and not os.listdir(P("dst5"))
 assert ("no_space", t.id) in events
 
 # -- 6. drive fills up mid-way: stop there (earlier files fine, the rest "not copied")
-real_open_write = LocalFS.open_write
-def full_on_third(self, path):
-    if path.endswith("f3.bin"):
+def full_on_third(self, path, private=False):
+    if "f3.bin" in path:
         raise OSError(errno.ENOSPC, "No space left on device")
-    return real_open_write(self, path)
-LocalFS.open_write = full_on_third
+    return real_open_new(self, path, private)
+LocalFS.open_new = full_on_third
 for i in range(1, 6):
     write(P("src6", f"f{i}.bin"), bytes([i]) * 1000)
 os.makedirs(P("dst6"))
 t = wait(engine.start([P("src6", f"f{i}.bin") for i in range(1, 6)], P("dst6"), move=False))
-LocalFS.open_write = real_open_write
+LocalFS.open_new = real_open_new
 s = states(t)
 assert t.state == tm.NO_SPACE and "full" in t.message, t.message
 assert s["f1.bin"] == s["f2.bin"] == tm.VERIFIED and s["f3.bin"] == tm.FAILED
 assert s["f4.bin"] == s["f5.bin"] == tm.NOT_COPIED, s
 
 # -- 7. other errors never stop it (a write error on one file in the middle)
-def eacces_on_2(self, path):
-    if path.endswith("f2.bin"):
+def eacces_on_2(self, path, private=False):
+    if "f2.bin" in path:
         raise OSError(errno.EACCES, "Permission denied")
-    return real_open_write(self, path)
-LocalFS.open_write = eacces_on_2
+    return real_open_new(self, path, private)
+LocalFS.open_new = eacces_on_2
 os.makedirs(P("dst7"))
 t = wait(engine.start([P("src6", f"f{i}.bin") for i in range(1, 6)], P("dst7"), move=False))
-LocalFS.open_write = real_open_write
+LocalFS.open_new = real_open_new
 s = states(t)
 assert t.state == tm.DONE and s["f2.bin"] == tm.FAILED and [s[f"f{i}.bin"] for i in (1, 3, 4, 5)] == [tm.VERIFIED] * 4
 

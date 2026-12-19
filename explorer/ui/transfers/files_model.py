@@ -2,6 +2,8 @@
 a green tick when it arrived (and was verified), a red cross when it failed."""
 from __future__ import annotations
 
+import time
+from bisect import bisect_left
 from typing import List, Optional
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
@@ -42,6 +44,7 @@ class TransferFilesModel(QAbstractTableModel):
         self._rows: Optional[List[int]] = None        # filtered row -> file index (None = all)
         self._count = 0
         self._sort = None                             # a click on a header (ui/columns.py)
+        self._rebuild_after = 0.0                     # (see refresh)
 
     def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
         self.beginResetModel()
@@ -78,10 +81,15 @@ class TransferFilesModel(QAbstractTableModel):
         self._count = len(files) if self._rows is None else len(self._rows)
 
     def refresh(self) -> None:
-        """Called on a timer while the transfer runs: new rows or new states."""
+        """Called on a timer while the transfer runs: new rows or new states. Filtering or sorting a
+        very long list takes a while, in which nothing is copied: then it is done less often."""
         old = self._count
         old_rows = self._rows
-        self._rebuild()
+        began = time.monotonic()
+        in_order = self.which == "all" and self._sort is None
+        if in_order or began >= self._rebuild_after or not (self.transfer and self.transfer.active):
+            self._rebuild()
+            self._rebuild_after = began + (time.monotonic() - began) * tm.COUNT_SHARE
         if self._count != old or (old_rows is not None and old_rows != self._rows):
             if self._count > old and (self._rows is None or (old_rows or []) == self._rows[:old]):
                 self.beginInsertRows(QModelIndex(), old, self._count - 1)    # (keeps the scroll position)
@@ -99,13 +107,15 @@ class TransferFilesModel(QAbstractTableModel):
 
     def row_of_current(self) -> int:
         """Row of the file being copied now (for "follow")."""
-        if self.transfer is None:
+        at = self.transfer.at if self.transfer is not None else -1
+        if self._rows is None:
+            return at if at < self._count else -1
+        if self._sort is None:                        # (filtered: where it is, or would be)
+            return min(bisect_left(self._rows, at), self._count - 1) if at >= 0 else -1
+        try:
+            return self._rows.index(at)
+        except ValueError:
             return -1
-        for row in range(self._count):
-            f = self.file_at(row)
-            if f is not None and f.state in (tm.COPYING, tm.VERIFYING):
-                return row
-        return -1
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else self._count

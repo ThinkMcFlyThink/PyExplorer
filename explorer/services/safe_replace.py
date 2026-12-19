@@ -4,13 +4,19 @@ Putting a new version of a file where an old one is - without ever being left wi
 Writing straight over the old file empties it first: cancelled, a full drive, a server that goes
 away or a power cut half-way, and the old version is gone with nothing in its place. Instead:
 
-    target = SafeTarget(fs, path)          # path may be free, or hold the file being replaced
-    ... write to target.write_to ...       # path itself if it is free, else a new file beside it
-    target.commit()                        # the new version takes the old one's place, in one step
-    target.discard()                       # (or: give up - the old file was never touched)
+    target = SafeTarget(fs, path, replace=True)      # path may be free, or hold the file being replaced
+    with target.open() as writer: ...                # path itself if it is free, else a new file beside it
+    target.commit()                                  # the new version takes the old one's place, in one step
+    target.discard()                                 # (or: give up - the old file was never touched)
+    target.path                                      # what it is called in the end
 
-``move_into_place(fs, src, dst)`` is the same for a move within one drive (a rename), and
-``copy_link(src, dst)`` for a link copied as a link.
+``move_into_place(fs, src, dst, replace)`` is the same for a move within one drive (a rename), and
+``copy_link(fs, src, dst, replace)`` for a link copied as a link.
+
+``replace`` is True only for a file the user agreed to replace. Without it, whatever has the name by
+now is kept and the new one gets the next free name ("photo (2).jpg"): another program was quicker,
+two files of one name were picked from different folders, or their names differ only in capitals and
+the drive doesn't tell those apart. (Two such files moved into one folder left only the second.)
 
 A file never takes the place of a folder, nor a folder that of a file: that would delete
 everything in it. It is refused ("in the way"). Folders of the same name are merged by whoever
@@ -21,14 +27,17 @@ Used by both ways of copying: services/transfer_engine.py and services/fileops.p
 from __future__ import annotations
 
 import errno
+import itertools
 import logging
 import os
 import secrets
 import stat as stat_mod
-from typing import Optional
+import time
+from typing import BinaryIO, Optional
 
 from ..core.platform_info import IS_WINDOWS
 from ..vfs.local import is_link_path
+from .disk_io import rename_new
 
 log = logging.getLogger(__name__)
 
@@ -58,23 +67,82 @@ def what_is_there(fs, path: str, follow_links: bool = True) -> Optional[str]:
         return None if exc.errno == errno.ENOENT else UNKNOWN
 
 
-def beside(fs, path: str, ending: str) -> str:
+def unique_name(fs, folder: str, name: str, is_dir: bool = False, first: int = 2) -> str:
+    """'report.pdf' -> 'report (2).pdf' (the first one that doesn't exist; ``first``: from this number on)."""
+    stem, ext = (name, "") if is_dir else os.path.splitext(name)
+    if stem.startswith(".") and not ext and not is_dir:       # ".bashrc"
+        stem, ext = name, ""
+    numbers = itertools.count(first)
+    candidate = name if first == 2 else f"{stem} ({next(numbers)}){ext}"
+    while _taken(fs, fs.join(folder, candidate)):
+        candidate = f"{stem} ({next(numbers)}){ext}"
+    return candidate
+
+
+def _taken(fs, path: str) -> bool:
+    return fs.exists(path) or (fs.is_local and os.path.lexists(path))       # (a link that leads nowhere has a name too)
+
+
+def free_path(fs, path: str, is_dir: bool = False, first: int = 2) -> str:
+    """``path``, or the next free name beside it ("photo (2).jpg")."""
+    folder = fs.parent(path)
+    return fs.join(folder, unique_name(fs, folder, fs.basename(path), is_dir, first))
+
+
+def beside(fs, path: str, ending: str, mark: str = "") -> str:
     """A free name in the same folder, hidden, that still says what it belongs to."""
     folder = fs.parent(path)
-    return fs.join(folder, f".{fs.basename(path)[:40]}.{secrets.token_hex(4)}.{ending}")
+    return fs.join(folder, f".{fs.basename(path)[:40]}.{mark or secrets.token_hex(4)}.{ending}")
 
 
-def put_in_place(fs, new: str, path: str) -> None:
+def take_name(fs, new: str, path: str, is_dir: bool = False, patience: float = 0.0) -> str:
+    """``new`` is called ``path`` from now on - or, if something has that name, the next free one:
+    nothing is replaced. Returns the name it got. ``patience``: seconds to wait while Windows says
+    it is in use (a virus scanner or the search index often has a new file open for a moment)."""
+    wanted, taken, waited = path, 0, 0.0
+    while True:
+        try:
+            if fs.is_local:
+                rename_new(new, path)
+            elif what_is_there(fs, path) in (None, UNKNOWN):      # (a server says no itself if it exists)
+                fs.rename(new, path)
+            else:
+                raise FileExistsError(errno.EEXIST, "It exists", path)
+            return path
+        except FileExistsError:
+            taken += 1
+            if taken > 1000:
+                raise
+            path = free_path(fs, wanted, is_dir, 2 if taken == 1 else taken + 1)
+        except PermissionError:
+            if not IS_WINDOWS or waited >= patience:
+                raise
+            waited += _wait(waited)
+
+
+def _wait(waited: float) -> float:
+    pause = min(max(waited, 0.01), 0.5)
+    time.sleep(pause)
+    return pause
+
+
+def put_in_place(fs, new: str, path: str, patience: float = 0.0) -> None:
     """``new`` (in the same folder or drive) takes the place of the file ``path``. On failure both are still
-    there, under their own names."""
-    try:
-        fs.replace(new, path)                            # one step: there is always one of the two
-        return
-    except OSError as exc:
-        if IS_WINDOWS and fs.is_local and isinstance(exc, PermissionError):
-            raise PermissionError(f"“{fs.basename(path)}” is open in a program, or protected. "
-                                  "It was left as it is") from exc
-        log.debug("%s can't be replaced in one step (%s): moving the old one aside", path, exc)
+    there, under their own names. ``patience``: see take_name."""
+    waited = 0.0
+    while True:
+        try:
+            fs.replace(new, path)                        # one step: there is always one of the two
+            return
+        except OSError as exc:
+            if IS_WINDOWS and fs.is_local and isinstance(exc, PermissionError):
+                if waited < patience:
+                    waited += _wait(waited)
+                    continue
+                raise PermissionError(f"“{fs.basename(path)}” is open in a program, or protected. "
+                                      "It was left as it is") from exc
+            log.debug("%s can't be replaced in one step (%s): moving the old one aside", path, exc)
+            break
     # Some servers (and some mounted ones) don't rename over an existing file: the old one steps
     # aside, and comes back if the new one can't take its place.
     aside = beside(fs, path, "old")
@@ -100,45 +168,111 @@ def put_in_place(fs, new: str, path: str) -> None:
 
 
 class SafeTarget:
-    def __init__(self, fs, path: str, src: str = "") -> None:
-        """``src``: the local file being copied, if it is one."""
+    def __init__(self, fs, path: str, src: str = "", replace: bool = False, mark: str = "",
+                 free: bool = False) -> None:
+        """``src``: the local file being copied, if it is one. ``replace``: the user agreed to
+        replace what is there. ``mark``: write beside it even when the name is free, with this in
+        the temporary name - then only a whole, checked file is ever called ``path``. ``free``:
+        nothing has that name, so it needn't be asked (a folder just made on a server)."""
         self.fs, self.path, self.write_to = fs, path, path
-        there = what_is_there(fs, path)
-        self.replacing = there is not None
-        if there == FOLDER:
-            raise in_the_way(fs, path, FOLDER)
-        if not self.replacing:
-            return
-        if fs.is_local:
-            # A link: the file it leads to gets the new version, as when writing through it - unless
-            # that is the very file being copied.
-            if os.path.islink(path) and not (src and _same_file(src, path)):
-                self.path = os.path.realpath(path)
-            if there == FILE and not os.access(self.path, os.W_OK):
-                raise PermissionError(errno.EACCES, "This file is read-only", self.path)
-            self.write_to = beside(fs, self.path, "part")
-            os.close(os.open(self.write_to, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            fs.copy_access(self.path, self.write_to)      # (before the copy, which brings its own mode)
-        else:
-            self.write_to = beside(fs, self.path, "part")
+        self._wanted = path
+        self.replacing = False
+        self._private = bool(src)                    # (until it gets the permissions of ``src``)
+        self._made = False
+        there = what_is_there(fs, path) if replace or not (mark or free) else None     # (marked: commit() finds out)
+        if replace and there is not None:
+            self.replacing = True
+            if there == FOLDER:
+                raise in_the_way(fs, path, FOLDER)
+            if fs.is_local:
+                # A link: the file it leads to gets the new version, as when writing through it - unless
+                # that is the very file being copied.
+                if os.path.islink(path) and not (src and _same_file(src, path)):
+                    self.path = os.path.realpath(path)
+                if there == FILE and not os.access(self.path, os.W_OK):
+                    raise PermissionError(errno.EACCES, "This file is read-only", self.path)
+            self.write_to = beside(fs, self.path, "part", mark)
+        elif mark or there == UNKNOWN:
+            self.write_to = beside(fs, path, "part", mark)
+        elif there is not None:                      # something took the name since the user was asked
+            self.path = self.write_to = free_path(fs, path)
+
+    def open(self) -> BinaryIO:
+        """The new file, to write to. It is always a new one: if something takes the name at this
+        very moment, it keeps it and the next free one is used."""
+        tries = 0
+        while True:
+            try:
+                self._made = not self.fs.is_local                 # (a server may have made it and then fail)
+                writer = self.fs.open_new(self.write_to, self._private or self.replacing)
+                break
+            except FileExistsError:
+                tries += 1
+                if self.write_to != self.path or tries > 1000:
+                    raise
+                self.path = self.write_to = free_path(self.fs, self._wanted, first=tries + 1)
+        self._made = True
+        if self.replacing and self.fs.is_local:
+            self.fs.copy_access(self.path, self.write_to)         # (before the copy, which brings its own mode)
+        return writer
 
     def commit(self) -> None:
-        if not self.replacing:
-            return
+        """It is finished: from now on it is called ``path``, and discard() leaves it alone."""
         try:
-            if not self.fs.is_local:
-                self.fs.copy_access(self.path, self.write_to)
-            put_in_place(self.fs, self.write_to, self.path)
+            if self.replacing:
+                if not self.fs.is_local:
+                    self.fs.copy_access(self.path, self.write_to)
+                put_in_place(self.fs, self.write_to, self.path, patience=0.5)
+            elif self.write_to != self.path:
+                self.path = take_name(self.fs, self.write_to, self.path, patience=2.0)
         except BaseException:
             self.discard()
             raise
+        self._made = False
 
     def discard(self) -> None:
-        """Remove what was written. The file being replaced, if there is one, isn't touched."""
+        """Remove what was written - if anything was: never something that isn't ours. The file
+        being replaced, if there is one, isn't touched."""
+        if not self._made:
+            return
+        self._made = False
         try:
             self.fs.remove_file(self.write_to)
+        except PermissionError:
+            if IS_WINDOWS and self.fs.is_local:                   # (it has the "read-only" of its original by now)
+                try:
+                    os.chmod(self.write_to, stat_mod.S_IWRITE)
+                    os.remove(self.write_to)
+                except OSError:
+                    pass
         except OSError:
             pass
+
+
+def look_at(reader, path: str):
+    """What an original is like (os.stat) at the moment it is read: from the open file, which is
+    quicker and surely the same one. None if it isn't a local file (``path`` empty)."""
+    if not path:
+        return None
+    try:
+        return getattr(reader, "stat", None) or os.fstat(reader.fileno())
+    except (AttributeError, OSError, ValueError):
+        try:
+            return os.stat(path)
+        except OSError:
+            return None
+
+
+def remove_original(fs, path: str, seen, size: int, mtime: float) -> None:
+    """The end of a move: its copy is safe, so ``path`` goes - unless it changed since it was copied
+    (a download that is still running, a program that just saved it). ``seen``: look_at() when it
+    was read; ``size`` and ``mtime``: from the listing before that. Unchanged since either is enough."""
+    if fs.is_local and seen is not None:
+        now = os.stat(path)
+        if (now.st_size, now.st_mtime_ns) != (seen.st_size, seen.st_mtime_ns) and \
+                (now.st_size, now.st_mtime) != (size, mtime):
+            raise OSError(errno.EBUSY, "it was changed while it was being moved. Both are there now")
+    fs.remove_file(path)
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -161,30 +295,51 @@ def is_real_folder(fs, entry) -> bool:
     return entry.is_dir and not entry.is_link and not (fs.is_local and is_link_path(entry.path))
 
 
-def move_into_place(fs, src: str, dst: str) -> None:
-    """Rename ``src`` to ``dst`` on the same drive. A file there is replaced; a folder never is."""
+def _one_thing(a: str, b: str) -> bool:
+    """Two names of one file (hard links), or one name reached by two ways. Links themselves, not where they lead."""
+    x, y = os.lstat(a), os.lstat(b)
+    return bool(x.st_ino) and (x.st_dev, x.st_ino) == (y.st_dev, y.st_ino)
+
+
+def _not_onto_its_own(fs, src: str, dst: str) -> None:
+    """A link put in the place of the very file it leads to would leave a link to itself, and no file."""
+    if fs.is_local and is_link_path(src) and not is_link_path(dst) and _same_file(src, dst):
+        raise OSError(f"This is a link to the “{fs.basename(dst)}” that is there. Both were left as they are")
+
+
+def move_into_place(fs, src: str, dst: str, replace: bool = False) -> str:
+    """Rename ``src`` to ``dst`` on the same drive. A file there is replaced if the user agreed
+    (``replace``), otherwise both are kept; a folder is never replaced. Returns the name it got."""
     there = what_is_there(fs, dst, follow_links=False)
-    if there is None or there == UNKNOWN:
+    if not fs.is_local and there in (None, UNKNOWN):
         fs.rename(src, dst)
-        return
-    if there == FOLDER or what_is_there(fs, src, follow_links=False) == FOLDER:
+        return dst
+    is_dir = what_is_there(fs, src, follow_links=False) == FOLDER
+    if fs.is_local and there in (FILE, FOLDER) and _one_thing(src, dst):
+        # Renaming one name of a file to the other does nothing: drop the old name - unless both
+        # are the same name, reached through a linked folder.
+        if not is_dir and not _same_file(os.path.dirname(src), os.path.dirname(dst)):
+            os.remove(src)
+        return dst
+    if there in (None, UNKNOWN) or not replace:
+        return take_name(fs, src, dst, is_dir)
+    if there == FOLDER or is_dir:
         raise in_the_way(fs, dst, there)
-    if fs.is_local:
-        a, b = os.lstat(src), os.lstat(dst)
-        if a.st_ino and (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino):
-            # Two names of one file. Renaming one to the other does nothing: drop the old name -
-            # unless both are the same name, reached through a linked folder.
-            if not _same_file(os.path.dirname(src), os.path.dirname(dst)):
-                os.remove(src)
-            return
+    _not_onto_its_own(fs, src, dst)
     put_in_place(fs, src, dst)
+    return dst
 
 
-def copy_link(fs, src: str, dst: str) -> None:
-    """Copy the local link ``src`` as a link. A file or link at ``dst`` is replaced."""
+def copy_link(fs, src: str, dst: str, replace: bool = False) -> str:
+    """Copy the local link ``src`` as a link. A file or link at ``dst`` is replaced if the user
+    agreed (``replace``), otherwise both are kept. Returns the name it got."""
     there = what_is_there(fs, dst, follow_links=False)
+    if there is not None and not replace:
+        dst, there = free_path(fs, dst), None
     if there == FOLDER:
         raise in_the_way(fs, dst, FOLDER)
+    if there is not None:
+        _not_onto_its_own(fs, src, dst)
     made = dst if there is None else beside(fs, dst, "part")
     os.symlink(os.readlink(src), made, target_is_directory=os.path.isdir(src))
     if made != dst:
@@ -193,3 +348,4 @@ def copy_link(fs, src: str, dst: str) -> None:
         except BaseException:
             os.remove(made)
             raise
+    return dst

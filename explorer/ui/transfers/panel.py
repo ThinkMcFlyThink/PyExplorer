@@ -273,8 +273,7 @@ class TransferPanel(QWidget):
                 label.setText("")
             self.plot.set_samples([], 0)
             return
-        files = sum(1 for f in t.files if not f.is_dir) + t.files_trimmed
-        folders = sum(1 for f in t.files if f.is_dir)
+        files, folders = t.file_count, t.folder_count
         what = f"{files:,} file{'s' if files != 1 else ''}"
         if folders:
             what += f" in {folders:,} folder{'s' if folders != 1 else ''}"

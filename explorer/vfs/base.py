@@ -129,6 +129,11 @@ class FileSystem:
     def open_write(self, path: str) -> BinaryIO:
         raise NotImplementedError
 
+    def open_new(self, path: str, private: bool = False) -> BinaryIO:
+        """open_write for a file that isn't there yet: FileExistsError if it is, where the file
+        system can tell. ``private``: closed to other users until it is given its permissions."""
+        return self.open_write(path)
+
     def set_mtime(self, path: str, mtime: float) -> None:
         """Best effort; used to preserve dates when copying."""
 

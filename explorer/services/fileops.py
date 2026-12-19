@@ -30,7 +30,7 @@ from ..core.platform_info import IS_WINDOWS
 from ..core.tasks import CANCELLED, Cancelled, Job, JobManager, TaskRunner
 from .platform_ops import move_to_trash, temp_download_dir
 from .safe_replace import (FILE, SafeTarget, copy_link, in_the_way, is_real_folder, move_into_place, same_folder,
-                           what_is_there)
+                           unique_name, what_is_there)
 
 CHUNK = 1024 * 1024
 FAST_LOCAL_COPY_LIMIT = 64 * 1024 * 1024     # below this, use shutil.copy2 (kernel-accelerated)
@@ -50,31 +50,20 @@ class Conflict:
     CANCEL = "cancel"
 
 
-def unique_name(fs, folder: str, name: str, is_dir: bool = False) -> str:
-    """'report.pdf' -> 'report (2).pdf' (first one that doesn't exist)."""
-    stem, ext = (name, "") if is_dir else os.path.splitext(name)
-    if stem.startswith(".") and not ext and not is_dir:       # ".bashrc"
-        stem, ext = name, ""
-    n = 2
-    candidate = name
-    while fs.exists(fs.join(folder, candidate)):
-        candidate = f"{stem} ({n}){ext}"
-        n += 1
-    return candidate
-
-
 def resolve_conflict(dst_fs, dest_dir: str, entry: FileEntry, target: str, policy: dict,
-                     ask: Callable) -> Optional[str]:
-    """Where to put ``entry`` when ``target`` may already exist: ``target`` (free, a folder
-    to merge into - never to replace - or a file to overwrite), a free name next to it (keep both), or None (skip).
+                     ask: Callable) -> Tuple[Optional[str], bool]:
+    """Where to put ``entry`` when ``target`` may already exist -> (path, replace).
+    path: ``target`` (free, a folder to merge into, or a file to replace), a free name next to it
+    (keep both), or None (skip). replace: the user said that the file there may go - without it,
+    nothing that turns up under that name later is replaced (services/safe_replace.py).
     ``ask(entry, existing) -> (choice, apply_all)`` is asked unless ``policy["choice"]``
     already holds an answer for all. May raise Cancelled."""
     try:
         existing = dst_fs.stat(target)
     except OSError:
-        return target                                 # no conflict
+        return target, False                          # no conflict
     if existing.is_dir and entry.is_dir and not entry.is_link:
-        return target                                 # folders merge; files inside may conflict
+        return target, False                          # folders merge; files inside may conflict
     choice = policy["choice"]
     if choice is None:
         choice, apply_all = ask(entry, existing)
@@ -83,10 +72,10 @@ def resolve_conflict(dst_fs, dest_dir: str, entry: FileEntry, target: str, polic
     if choice == Conflict.CANCEL:
         raise Cancelled()
     if choice == Conflict.SKIP:
-        return None
+        return None, False
     if choice == Conflict.RENAME:
-        return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir))
-    return target                                     # overwrite
+        return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir)), False
+    return target, True                               # overwrite
 
 
 class FileOperations:
@@ -130,7 +119,7 @@ class FileOperations:
         try:
             # ---- phase 1: plan ------------------------------------------
             self._jobs.update(job, None, "Preparing…")
-            plan = []                       # (kind, src_fs, src_entry, dst_path, top)
+            plan = []                       # (kind, src_fs, src_entry, dst_path, replace what is there?, top)
             total = 0
             for src in sources:
                 job.token.check()
@@ -154,11 +143,11 @@ class FileOperations:
                 if problem:
                     errors.append(f"{name}: can't be made here ({problem})")
                     continue
-                target = dst_fs.join(dest_dir, name)
+                target, replace = dst_fs.join(dest_dir, name), False
                 if here_already:                                # copy into same folder = duplicate
                     target = dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, name, entry.is_dir))
                 else:
-                    target = resolve_conflict(dst_fs, dest_dir, entry, target, policy, self._ask_conflict)
+                    target, replace = resolve_conflict(dst_fs, dest_dir, entry, target, policy, self._ask_conflict)
                     if target is None:
                         continue
                 top = len(tops)
@@ -174,12 +163,13 @@ class FileOperations:
                     tops[top]["note"] = "Replaced an existing file (that one can't be brought back)"
                 start = len(plan)
                 by_rename = move and src_fs is dst_fs and src_fs.same_volume(src, dest_dir)
-                for kind, s_entry, d_path in self._expand(src_fs, entry, target, dst_fs, job, policy, by_rename):
+                for kind, s_entry, d_path, may in self._expand(src_fs, entry, target, dst_fs, job, policy, by_rename,
+                                                               replace):
                     if kind == "skip":                          # (d_path: why, if it isn't the user's choice)
                         if d_path:
                             errors.append(f"{s_entry.name}: not {'moved' if move else 'copied'} ({d_path})")
                         continue
-                    plan.append((kind, src_fs, s_entry, d_path, top))
+                    plan.append((kind, src_fs, s_entry, d_path, may, top))
                     if kind == "file":
                         total += s_entry.size
                     elif kind == "mkdir" and move:
@@ -190,13 +180,14 @@ class FileOperations:
 
             # ---- phase 2: do it ------------------------------------------
             done_bytes = 0
-            for kind, src_fs, entry, dst, top in plan:
+            for kind, src_fs, entry, dst, may, top in plan:
                 job.token.check()
                 try:
                     if kind == "rename":
-                        move_into_place(dst_fs, entry.path, dst)    # (a file there: the user chose "overwrite")
+                        named = move_into_place(dst_fs, entry.path, dst, may)
                         if dst == tops[top]["dst"]:
-                            created.append(dst)
+                            tops[top]["dst"] = named                 # ("photo (2).jpg" if the name was taken since)
+                            created.append(named)
                     elif kind == "mkdir":
                         there = what_is_there(dst_fs, dst)
                         if there == FILE:
@@ -206,7 +197,10 @@ class FileOperations:
                     elif kind == "file":
                         self._jobs.update(job, done_bytes / total if total else None,
                                           f"{entry.name}  ({human_size(done_bytes)} of {human_size(total)})")
-                        done_bytes = self._copy_file(src_fs, entry, dst_fs, dst, job, done_bytes, total)
+                        done_bytes, named = self._copy_file(src_fs, entry, dst_fs, dst, job, done_bytes, total, may)
+                        if dst == tops[top]["dst"] and named != dst:
+                            tops[top]["dst"] = named
+                            created[created.index(dst)] = named
                         if move:                                 # its copy is made: now the original goes
                             if entry.is_link and src_fs.is_local:
                                 src_fs.remove_tree(entry.path)   # (the link only - a folder link too)
@@ -236,52 +230,55 @@ class FileOperations:
         return created
 
     def _expand(self, src_fs, entry: FileEntry, target: str, dst_fs, job: Job, policy: dict,
-                by_rename: bool = False):
-        """Turn one source into a flat list of (kind, entry, dst) steps (recursive).
+                by_rename: bool = False, replace: bool = False):
+        """Turn one source into a flat list of (kind, entry, dst, replace) steps (recursive).
         ``by_rename``: a move within one drive. ONE rename - unless it is a folder and one of that
         name is there: then what is in it moves, item by item, into that folder (which keeps
         everything it had)."""
         if by_rename and is_real_folder(src_fs, entry) and dst_fs.is_dir(target):
             by_rename = src_fs.same_volume(entry.path, target)   # (else: a drive mounted there, or a link to one)
         elif by_rename:
-            yield ("rename", entry, target)
+            yield ("rename", entry, target, replace)
             return
         elif not entry.is_dir or entry.is_link:
-            yield ("file", entry, target)
+            yield ("file", entry, target, replace)
             return
-        yield ("mkdir", entry, target)
+        yield ("mkdir", entry, target, False)
         merging = dst_fs.exists(target)
         for child in src_fs.list_dir(entry.path):
             job.token.check()
             problem = _bad_name(child.name, dst_fs)
             if problem:
-                yield ("skip", child, problem)                # (the caller reports it)
+                yield ("skip", child, problem, False)         # (the caller reports it)
                 continue
-            child_target = dst_fs.join(target, child.name)
+            child_target, child_replace = dst_fs.join(target, child.name), False
             if merging:                                         # (two folders of one name: no question)
-                child_target = resolve_conflict(dst_fs, target, child, child_target, policy, self._ask_conflict)
+                child_target, child_replace = resolve_conflict(dst_fs, target, child, child_target, policy,
+                                                               self._ask_conflict)
                 if child_target is None:
-                    yield ("skip", child, None)                   # the user chose to skip it
+                    yield ("skip", child, None, False)            # the user chose to skip it
                     continue
-            yield from self._expand(src_fs, child, child_target, dst_fs, job, policy, by_rename)
+            yield from self._expand(src_fs, child, child_target, dst_fs, job, policy, by_rename, child_replace)
 
-    def _copy_file(self, src_fs, entry: FileEntry, dst_fs, dst: str, job: Job, done: int, total: int) -> int:
+    def _copy_file(self, src_fs, entry: FileEntry, dst_fs, dst: str, job: Job, done: int, total: int,
+                   replace: bool = False) -> Tuple[int, str]:
+        """-> (bytes done so far, the name the copy got)"""
         if entry.is_link and src_fs.is_local and dst_fs.is_local:
             points_to_folder = os.path.isdir(entry.path)
             try:                                         # a link stays a link (as in the transfer window)
-                copy_link(dst_fs, entry.path, dst)
-                return done
+                return done, copy_link(dst_fs, entry.path, dst, replace)
             except OSError:
                 if points_to_folder or not IS_WINDOWS:
                     raise
                 # Windows makes links only in Developer Mode: copy the file it points at instead
-        target = SafeTarget(dst_fs, dst, entry.path if src_fs.is_local else "")    # (beside a file being replaced)
+        target = SafeTarget(dst_fs, dst, entry.path if src_fs.is_local else "", replace)    # (beside a file being replaced)
         try:
             if src_fs.is_local and dst_fs.is_local and entry.size < FAST_LOCAL_COPY_LIMIT:
+                target.open().close()                    # (made here: copy2 would write over anything)
                 shutil.copy2(entry.path, target.write_to)
                 target.commit()
-                return done + entry.size
-            with src_fs.open_read(entry.path) as reader, dst_fs.open_write(target.write_to) as writer:
+                return done + entry.size, target.path
+            with src_fs.open_read(entry.path) as reader, target.open() as writer:
                 while True:
                     job.token.check()
                     chunk = reader.read(CHUNK)
@@ -302,7 +299,7 @@ class FileOperations:
         except BaseException:
             target.discard()                  # don't leave half-copied files around
             raise
-        return done
+        return done, target.path
 
     # ==================================================================
     # Delete
@@ -571,16 +568,16 @@ class FileOperations:
             return
         entry = src_fs.stat(here)
         steps = list(self._expand(src_fs, entry, original, dst_fs, job, {"choice": Conflict.CANCEL}))
-        total = sum(e.size for kind, e, _ in steps if kind == "file")
+        total = sum(e.size for kind, e, _, _ in steps if kind == "file")
         done = 0
-        for kind, e, dst in steps:
+        for kind, e, dst, _ in steps:
             job.token.check()
             if kind == "skip":
                 raise OSError(f"{e.name}: {dst or 'skipped'}")
             if kind == "mkdir":
                 dst_fs.mkdir(dst)
             else:
-                done = self._copy_file(src_fs, e, dst_fs, dst, job, done, total)
+                done, _ = self._copy_file(src_fs, e, dst_fs, dst, job, done, total)
         src_fs.remove_tree(here, job.token)
 
     def _remove_made(self, path: str, kind: str, job: Job) -> None:
@@ -607,8 +604,8 @@ class FileOperations:
             try:
                 entry = fs.stat(uri)
                 target = os.path.join(temp_download_dir(), safe_name(entry.name))
-                self._copy_file(fs, entry, local_fs, target, job, 0, entry.size)
-                return target
+                # (one downloaded before, for another program, is replaced by how it is now)
+                return self._copy_file(fs, entry, local_fs, target, job, 0, entry.size, replace=True)[1]
             finally:
                 self._jobs.finish(job)
 

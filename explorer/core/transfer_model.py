@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Dict, List, Optional, Tuple
+from collections import Counter
+from operator import attrgetter
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 PENDING, COPYING, VERIFYING = "pending", "copying", "verifying"
 VERIFIED, COPIED, MOVED = "verified", "copied", "moved"
@@ -46,16 +48,20 @@ PREPARING, RUNNING, PAUSED = "preparing", "running", "paused"
 DONE, CANCELLED, NO_SPACE, ERROR = "done", "cancelled", "no_space", "error"
 ACTIVE = {PREPARING, RUNNING, PAUSED}
 
+COUNT_AT_ONCE = 2000              # so few files are counted whenever somebody asks (see Transfer.tally)
+COUNT_SHARE = 20                  # more of them: at most 1/20 of the time goes into counting, while it runs
+
 MAX_SAMPLES = 600                 # speed plot points kept per transfer (every 0.5 s: 5 minutes, then thinned)
 SAVE_BUDGET_FILES = 50_000        # full file lists written to transfers.json, newest transfers first
 MAX_BAD_ROWS = 10_000             # failed / not-copied rows always saved (per transfer), whatever the budget
 
 
 class FileItem:
-    __slots__ = ("src", "dst", "rel", "size", "is_dir", "state", "error", "action", "top")
+    __slots__ = ("src", "dst", "rel", "size", "is_dir", "state", "error", "action", "top", "replace", "mtime")
 
     def __init__(self, src: str, dst: str, rel: str, size: int = 0, is_dir: bool = False,
-                 action: str = "file", top: int = 0, state: str = PENDING, error: str = "") -> None:
+                 action: str = "file", top: int = 0, state: str = PENDING, error: str = "",
+                 replace: bool = False, mtime: float = 0.0) -> None:
         self.src = src
         self.dst = dst
         self.rel = rel              # shown in the list: path below the copied item ("Photos/2024/a.jpg")
@@ -65,6 +71,13 @@ class FileItem:
         self.top = top              # which of the transfer's sources it belongs to
         self.state = state
         self.error = error
+        self.replace = replace      # a file is there, and the user said it may be replaced
+        self.mtime = mtime          # from the listing (a server isn't asked again; has it changed since?)
+
+    def arrived_as(self, dst: str, name: str) -> None:
+        """Its name was taken by the time it arrived, so it got another one ("photo (2).jpg")."""
+        self.dst = dst
+        self.rel = f"{self.rel.rpartition('/')[0]}/{name}".lstrip("/")
 
     def to_list(self) -> list:
         return [self.src, self.dst, self.rel, self.size, self.is_dir, self.state, self.error]
@@ -75,6 +88,14 @@ class FileItem:
         if state not in FINAL:
             state = NOT_COPIED                    # the app closed mid-transfer
         return cls(src, dst, rel, int(size), bool(is_dir), state=state, error=error)
+
+
+class Tally(NamedTuple):
+    files: Dict[str, int]         # state -> how many files are in it
+    folders: Dict[str, int]       # the same for the folders
+
+
+_state_of = attrgetter("state")
 
 
 class Transfer:
@@ -93,35 +114,57 @@ class Transfer:
         self.total_bytes = 0
         self.done_bytes = 0                       # bytes written (verification reads are not counted)
         self.current = ""                         # the file being worked on
+        self.at = -1                              # ...and about where it is in ``files``
         self.samples: List[Tuple[float, float]] = []   # (seconds since start, bytes per second)
         self.files_trimmed = 0                    # loaded from disk without all its rows (budget)
         self.active_seconds = 0.0                 # time spent copying (pauses excluded): for the average speed
         self.job = None                           # core.tasks.Job (status bar + cancel), while running
+        self._tally: Optional[Tally] = None       # the last count, and until when it is good enough
+        self._tally_until = 0.0
 
     # -- numbers ------------------------------------------------------------------
+    def tally(self) -> Tally:
+        """How many files and folders there are, by state. Exact once the transfer has ended. While
+        it runs the last count may be given again: the window asks several times a second, and going
+        through half a million files each time left the copying hardly any time of its own (Python
+        does one thing at a time) - it went 30 times slower."""
+        now = time.monotonic()
+        if self._tally is not None and now < self._tally_until and len(self.files) > COUNT_AT_ONCE:
+            return self._tally
+        files = self.files
+        folders = Counter(f.state for f in files if f.is_dir)
+        counts = Counter(map(_state_of, files))
+        counts.subtract(folders)
+        self._tally = Tally({state: n for state, n in counts.items() if n > 0}, dict(folders))
+        took = time.monotonic() - now
+        self._tally_until = now + took * COUNT_SHARE if self.active else float("inf")
+        return self._tally
+
     @property
     def active(self) -> bool:
         return self.state in ACTIVE
 
     def counts(self) -> Dict[str, int]:
-        out: Dict[str, int] = {}
-        for f in self.files:
-            if not f.is_dir:
-                out[f.state] = out.get(f.state, 0) + 1
-        return out
+        """state -> how many files (folders aren't counted) are in it."""
+        return dict(self.tally().files)
 
     @property
     def file_count(self) -> int:
-        return sum(1 for f in self.files if not f.is_dir) + self.files_trimmed
+        return sum(self.tally().files.values()) + self.files_trimmed
+
+    @property
+    def folder_count(self) -> int:
+        return sum(self.tally().folders.values())
 
     @property
     def progress(self) -> float:
         if self.total_bytes:
             return min(1.0, self.done_bytes / self.total_bytes)
-        files = [f for f in self.files if not f.is_dir] or self.files
-        if not files:
+        tally = self.tally()
+        counts = tally.files or tally.folders
+        if not counts:
             return 1.0 if not self.active else 0.0
-        return sum(1 for f in files if f.state in FINAL) / len(files)
+        return sum(n for state, n in counts.items() if state in FINAL) / sum(counts.values())
 
     @property
     def elapsed(self) -> float:
@@ -167,6 +210,7 @@ class Transfer:
             self.message = message
         self.finished = time.time()
         self.current = ""
+        self._tally = None                        # (from now on the count is exact)
 
     # -- saving ------------------------------------------------------------------
     def to_dict(self, max_files: Optional[int] = None) -> dict:
