@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776ab" alt="Python 3.9 or newer">
   <img src="https://img.shields.io/badge/Qt-6-41cd52" alt="Qt 6">
   <img src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows%20%C2%B7%20macOS-555" alt="Linux, Windows and macOS">
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/Licence-PolyForm%20Noncommercial-8a63d2" alt="Licence: PolyForm Noncommercial"></a>
 </p>
 
 <p align="center">
@@ -145,3 +146,9 @@ missing or untested, and [Security](docs/security.md) describes how hostile file
 Every part is a separate, replaceable piece, and the core never touches the interface library.
 [How the code is organised](docs/development.md) has the map of the modules, recipes for adding a view, a theme, a
 utility or a file system, and the tests.
+
+## Licence
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md). You may use, change and share PyExplorer, also as part of your own
+noncommercial projects, as long as you pass on the licence and the line in [NOTICE](NOTICE). Selling it, or any other
+commercial use, is not allowed. The licence text is what counts; this is only a summary.
