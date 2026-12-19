@@ -218,6 +218,11 @@ check(info_for("book.epub").as_text().startswith("[General]"), "Copy details: pl
 s = Section("x").add("a", "").add("b", None).add("c", []).add("d", 0).add("e", ["x", ""])
 check(s.rows == [("d", "0"), ("e", "x")], "Section.add skips empty values")
 
+sizes = {(1920, 1080): "1080p", (1920, 800): "1080p", (1440, 1080): "1080p", (1080, 1920): "1080p", (2560, 1440): "1440p",
+         (2560, 1600): "1440p", (3840, 2160): "4K UHD", (3840, 1600): "4K UHD", (7680, 4320): "8K", (1280, 720): "720p",
+         (960, 720): "720p", (720, 576): "SD", (640, 480): "SD", (320, 240): ""}
+check({s: tools.resolution_label(*s) for s in sizes} == sizes, "video sizes by the names people use (1920 x 1080 is 1080p)")
+
 if HAVE_FFMPEG:
     i = info_for("clip.mkv")
     v, m = rows(i, "Video"), rows(i, "Media")

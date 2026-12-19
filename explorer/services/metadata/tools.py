@@ -196,8 +196,9 @@ def resolution_label(width: int, height: int) -> str:
     if not width or not height:
         return ""
     w, h = max(width, height), min(width, height)
-    for min_w, min_h, label in ((7600, 4000, "8K"), (3800, 1600, "4K UHD"), (2500, 1080, "1440p"),
-                                (1900, 800, "1080p"), (1240, 520, "720p"), (700, 400, "SD")):
+    # Wide films are known by their width (1920x800 is 1080p), 4:3 ones by their height (1440x1080 too).
+    for min_w, min_h, label in ((7600, 4000, "8K"), (3800, 2000, "4K UHD"), (2500, 1400, "1440p"),
+                                (1900, 1000, "1080p"), (1240, 700, "720p"), (700, 400, "SD")):
         if w >= min_w or h >= min_h:
             return label
     return ""
