@@ -1,0 +1,53 @@
+# Archives: zip, 7z, tar and more
+
+Archives open like folders, and you see what extracting does before it happens.
+
+<p align="center"><img src="images/extract.png" alt="The Extract dialog previews the folder as it will look afterwards" width="780"></p>
+
+**Open them like folders.** Double-click a zip, 7z, RAR or tar archive and you are inside
+it: the address bar shows it as a step (`Downloads › photos.zip › 2024`), and Up leads back
+out. Typing `/home/me/photos.zip/2024` in the address bar works too. Inside you can open
+files (an app gets a temporary copy), copy or drag things out (to another folder, the
+desktop, an email…) and search. Archives are read-only here: to change one, extract it.
+Other formats 7-Zip reads (ISO, CAB, DMG, WIM, DEB…) and zip-based files (APK, EPUB, DOCX…)
+open with *Open as folder* in the right-click menu. *Settings → Archives* can make a
+double-click open archives in their app instead.
+
+**Extract.** Right-click an archive:
+- *Extract here*: an archive with one folder at its top goes right next to it; one with
+  several items goes into a new folder named after it, so nothing spills out.
+- *Extract to “name/”*: always into its own folder.
+- *Extract…*: choose where, whether to make a new folder, what to do with **files that
+  already exist** (ask, replace, skip, keep both), and a password if needed. The dialog
+  **previews the destination folder as it will look afterwards**: new folders and files in
+  green, folders that already exist in blue, files that will be replaced or asked about in
+  yellow, renamed ones (and their new name) in purple, skipped ones struck through.
+  Long lists are shortened ("… 120 more"); folders with conflicts are always opened, so
+  no conflict is hidden. It also says how much space is needed and how much is free.
+  What it shows is exactly what happens.
+
+Inside an archive, right-click selected items for *Extract…*. Extracting runs in the
+background (status bar and Activity tab, with Cancel), never writes outside the
+destination (names like `../x` are refused), and goes into the History tab: Undo removes
+what was new, never anything that was already there.
+
+**Compress.** Right-click files or folders:
+- *Compress to “name.zip”*: in one go, next to them, in the format from *Settings → Archives*.
+- *Compress…* (also *File → Compress…*): the **Compress** panel, in its own window or, with its
+  *Open as tab* button, as a tab (like Transfers). Choose the items (drop more on it), where
+  and under which name, the **format** (ZIP, 7z, TAR + gzip / XZ / bzip2, plain TAR), the
+  **level** (store … ultra), a **password** (with 7z, the file names can be hidden too),
+  **split** into parts of so many MB, what to **leave out** (`*.tmp; .git; node_modules`) and
+  whether to include hidden files. It counts what will go in before you start, lists the
+  archives made with their progress, size before → after and result, and can cancel or
+  show them. A half-made archive never stays behind.
+
+ZIP and TAR need nothing extra. 7z, RAR, ISO and the other formats, passwords and split
+archives use **7-Zip** when it is installed (free: 7-zip.org on Windows, the `7zip` or
+`p7zip` package on Linux, `brew install sevenzip` on macOS).
+
+<p align="center"><img src="images/compress.png" alt="The Compress panel" width="780"></p>
+
+---
+
+← [Duplicates](duplicates.md) · [All pages](README.md) · [Pods](pods.md) →

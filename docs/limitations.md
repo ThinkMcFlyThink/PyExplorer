@@ -1,0 +1,35 @@
+# Known limitations
+
+- **Tree view on gigantic folders:** Qt's tree has to visit every row, so with
+  100,000+ items *in one folder* it pauses for about a second each time the list
+  refreshes. Details, Icons and List stay smooth at that size.
+- **The Windows terminal** needs `pip install pywinpty` to be a full console.
+  Without it, each line you type runs as a separate command.
+- Deleting can't be undone from PyExplorer (the trash keeps what Delete removed). What else can and can't is in
+  [History](history-and-activity.md).
+- Tested on Linux. Windows- and macOS-specific code paths (drive list, recycle
+  bin, Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
+  Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
+  opened through Explorer) are written but not tested on those systems. The cloud logic
+  is tested with simulated attributes.
+- Servers aren't discovered automatically yet: type the address once or save it with Connect….
+- Archives are read-only when browsed: files can't be added to or removed from an existing
+  archive (extract, change, compress again). Archives on network shares open in their app;
+  copy them to this computer to browse them. Archives with encrypted contents can be
+  browsed and extracted with their password; 7z archives whose file NAMES are encrypted
+  can't be opened yet.
+- Permissions/ACLs can't be viewed or edited from PyExplorer yet.
+- Disk usage reads folders one by one (about a million files in 10 s on an SSD, or none at
+  all when Search has indexed the folder); it can't read the NTFS master file table the way
+  WizTree does.
+- Duplicates is a test build: nothing is merged, moved, linked or deleted. It looks in folders on
+  this computer and mounted drives (not SFTP / SMB addresses). Renamed and moved files are found by
+  *Verify with checksums*, not by the quick comparison.
+- Utility windows (Search, Rename… in a window of their own) are not reopened at start-up;
+  as tabs they are.
+- Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them
+  through a more complex API.
+
+---
+
+← [Security](security.md) · [All pages](README.md) · [How the code is organised](development.md) →
