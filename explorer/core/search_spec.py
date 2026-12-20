@@ -46,10 +46,6 @@ class SearchSpec:
     max_results: int = 250_000
 
     @property
-    def has_content(self) -> bool:
-        return bool(self.content)
-
-    @property
     def is_empty(self) -> bool:
         """Nothing asked for at all (an empty search lists everything - allowed, but
         the Search tab waits for the user to type something first)."""

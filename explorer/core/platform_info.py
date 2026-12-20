@@ -139,30 +139,6 @@ def gvfs_root() -> Optional[str]:
     return os.path.join(runtime, "gvfs") if runtime else None
 
 
-def gvfs_mounts(root: Optional[str] = None) -> List[Tuple[str, str]]:
-    """[(label, path)] for shares the desktop has mounted through GVFS, e.g.
-    /run/user/1000/gvfs/smb-share:server=truenas.local,share=media  ->  "media on truenas.local" """
-    root = root or gvfs_root()
-    if root is None:
-        return []
-    out = []
-    try:
-        names = sorted(os.listdir(root))
-    except OSError:
-        return out
-    for name in names:
-        kind, _, params = name.partition(":")
-        info = dict(p.split("=", 1) for p in params.split(",") if "=" in p)
-        server = info.get("server") or info.get("host") or kind
-        share = info.get("share")
-        if share:
-            label = f"{share} on {server}"
-        else:
-            label = f"{server} ({kind.upper()})" if kind else name
-        out.append((label, os.path.join(root, name)))
-    return out
-
-
 def fstab_network_entries(fstab: str = "/etc/fstab", proc_mounts: str = "/proc/mounts") -> List[dict]:
     """SMB/NFS shares listed in /etc/fstab. Each: spec, mountpoint, fstype, options,
     mounted (bool) and user_mountable (bool: has the "user"/"users" option, so a

@@ -22,7 +22,14 @@ A file never takes the place of a folder, nor a folder that of a file: that woul
 everything in it. It is refused ("in the way"). Folders of the same name are merged by whoever
 plans the copy or move, item by item.
 
-Used by both ways of copying: services/transfer_engine.py and services/fileops.py. No Qt.
+When two folders are made the same (Sync), a file has to get exactly the name it has in the other
+one, and what may be replaced or removed is what was compared, not what is there by now:
+
+    exact=True          taken by something else since: refused, instead of "photo (2).jpg"
+    expect=(size, date) the file there isn't the one that was compared any more: left alone (as_expected)
+    keep_old=...        called just before the old version loses its name, to put it in the trash
+
+Used by services/transfer_engine.py and services/group_copy.py. No Qt.
 """
 from __future__ import annotations
 
@@ -33,8 +40,9 @@ import os
 import secrets
 import stat as stat_mod
 import time
-from typing import BinaryIO, Optional
+from typing import BinaryIO, Callable, Optional, Tuple
 
+from ..core.paths import numbered
 from ..core.platform_info import IS_WINDOWS
 from ..vfs.local import is_link_path
 from .disk_io import rename_new
@@ -42,6 +50,7 @@ from .disk_io import rename_new
 log = logging.getLogger(__name__)
 
 FILE, FOLDER, UNKNOWN = "file", "folder", "unknown"
+SAME_TIME = 2.0                   # seconds: FAT drives and some servers keep times no more exactly than this
 
 
 def in_the_way(fs, path: str, there: str) -> OSError:
@@ -49,6 +58,24 @@ def in_the_way(fs, path: str, there: str) -> OSError:
     if there == FOLDER:
         return IsADirectoryError(f"A folder called “{name}” is in the way. It was left as it is")
     return NotADirectoryError(f"A file called “{name}” is in the way. It was left as it is")
+
+
+def as_expected(fs, path: str, expect: Optional[Tuple[int, float]]) -> None:
+    """OSError unless the file at ``path`` still has the size and date it had when it was decided what
+    happens to it."""
+    if expect is None:
+        return
+    try:
+        if fs.is_local:
+            st = os.stat(path)
+            size, mtime = st.st_size, st.st_mtime
+        else:
+            entry = fs.stat(path)
+            size, mtime = entry.size, entry.mtime
+    except FileNotFoundError:
+        raise OSError(f"“{fs.basename(path)}” isn't there any more") from None
+    if size != expect[0] or abs(mtime - expect[1]) > SAME_TIME:
+        raise OSError(f"“{fs.basename(path)}” was changed in the meantime. It was left as it is")
 
 
 def what_is_there(fs, path: str, follow_links: bool = True) -> Optional[str]:
@@ -69,14 +96,8 @@ def what_is_there(fs, path: str, follow_links: bool = True) -> Optional[str]:
 
 def unique_name(fs, folder: str, name: str, is_dir: bool = False, first: int = 2) -> str:
     """'report.pdf' -> 'report (2).pdf' (the first one that doesn't exist; ``first``: from this number on)."""
-    stem, ext = (name, "") if is_dir else os.path.splitext(name)
-    if stem.startswith(".") and not ext and not is_dir:       # ".bashrc"
-        stem, ext = name, ""
-    numbers = itertools.count(first)
-    candidate = name if first == 2 else f"{stem} ({next(numbers)}){ext}"
-    while _taken(fs, fs.join(folder, candidate)):
-        candidate = f"{stem} ({next(numbers)}){ext}"
-    return candidate
+    names = numbered(name, is_dir, first)
+    return next(n for n in (itertools.chain([name], names) if first == 2 else names) if not _taken(fs, fs.join(folder, n)))
 
 
 def _taken(fs, path: str) -> bool:
@@ -95,10 +116,11 @@ def beside(fs, path: str, ending: str, mark: str = "") -> str:
     return fs.join(folder, f".{fs.basename(path)[:40]}.{mark or secrets.token_hex(4)}.{ending}")
 
 
-def take_name(fs, new: str, path: str, is_dir: bool = False, patience: float = 0.0) -> str:
-    """``new`` is called ``path`` from now on - or, if something has that name, the next free one:
-    nothing is replaced. Returns the name it got. ``patience``: seconds to wait while Windows says
-    it is in use (a virus scanner or the search index often has a new file open for a moment)."""
+def take_name(fs, new: str, path: str, is_dir: bool = False, patience: float = 0.0, exact: bool = False) -> str:
+    """``new`` is called ``path`` from now on - or, if something has that name, the next free one
+    (``exact``: refused): nothing is replaced. Returns the name it got. ``patience``: seconds to wait
+    while Windows says it is in use (a virus scanner or the search index often has a new file open
+    for a moment)."""
     wanted, taken, waited = path, 0, 0.0
     while True:
         try:
@@ -111,8 +133,8 @@ def take_name(fs, new: str, path: str, is_dir: bool = False, patience: float = 0
             return path
         except FileExistsError:
             taken += 1
-            if taken > 1000:
-                raise
+            if exact or taken > 1000:
+                raise in_the_way(fs, path, what_is_there(fs, path) or FILE) from None
             path = free_path(fs, wanted, is_dir, 2 if taken == 1 else taken + 1)
         except PermissionError:
             if not IS_WINDOWS or waited >= patience:
@@ -169,13 +191,16 @@ def put_in_place(fs, new: str, path: str, patience: float = 0.0) -> None:
 
 class SafeTarget:
     def __init__(self, fs, path: str, src: str = "", replace: bool = False, mark: str = "",
-                 free: bool = False) -> None:
+                 free: bool = False, exact: bool = False, expect: Optional[Tuple[int, float]] = None,
+                 keep_old: Optional[Callable[[str], None]] = None) -> None:
         """``src``: the local file being copied, if it is one. ``replace``: the user agreed to
         replace what is there. ``mark``: write beside it even when the name is free, with this in
         the temporary name - then only a whole, checked file is ever called ``path``. ``free``:
-        nothing has that name, so it needn't be asked (a folder just made on a server)."""
+        nothing has that name, so it needn't be asked (a folder just made on a server). ``exact``,
+        ``expect``, ``keep_old``: see the top of this file."""
         self.fs, self.path, self.write_to = fs, path, path
         self._wanted = path
+        self._exact, self._expect, self._keep_old = exact, expect, keep_old
         self.replacing = False
         self._private = bool(src)                    # (until it gets the permissions of ``src``)
         self._made = False
@@ -184,6 +209,7 @@ class SafeTarget:
             self.replacing = True
             if there == FOLDER:
                 raise in_the_way(fs, path, FOLDER)
+            as_expected(fs, path, expect)
             if fs.is_local:
                 # A link: the file it leads to gets the new version, as when writing through it - unless
                 # that is the very file being copied.
@@ -195,6 +221,8 @@ class SafeTarget:
         elif mark or there == UNKNOWN:
             self.write_to = beside(fs, path, "part", mark)
         elif there is not None:                      # something took the name since the user was asked
+            if exact:
+                raise in_the_way(fs, path, there)
             self.path = self.write_to = free_path(fs, path)
 
     def open(self) -> BinaryIO:
@@ -208,7 +236,7 @@ class SafeTarget:
                 break
             except FileExistsError:
                 tries += 1
-                if self.write_to != self.path or tries > 1000:
+                if self.write_to != self.path or self._exact or tries > 1000:
                     raise
                 self.path = self.write_to = free_path(self.fs, self._wanted, first=tries + 1)
         self._made = True
@@ -220,11 +248,14 @@ class SafeTarget:
         """It is finished: from now on it is called ``path``, and discard() leaves it alone."""
         try:
             if self.replacing:
+                as_expected(self.fs, self.path, self._expect)     # (it may have taken a while to get here)
                 if not self.fs.is_local:
                     self.fs.copy_access(self.path, self.write_to)
+                if self._keep_old is not None:
+                    self._keep_old(self.path)
                 put_in_place(self.fs, self.write_to, self.path, patience=0.5)
             elif self.write_to != self.path:
-                self.path = take_name(self.fs, self.write_to, self.path, patience=2.0)
+                self.path = take_name(self.fs, self.write_to, self.path, patience=2.0, exact=self._exact)
         except BaseException:
             self.discard()
             raise
@@ -307,9 +338,10 @@ def _not_onto_its_own(fs, src: str, dst: str) -> None:
         raise OSError(f"This is a link to the “{fs.basename(dst)}” that is there. Both were left as they are")
 
 
-def move_into_place(fs, src: str, dst: str, replace: bool = False) -> str:
+def move_into_place(fs, src: str, dst: str, replace: bool = False, exact: bool = False) -> str:
     """Rename ``src`` to ``dst`` on the same drive. A file there is replaced if the user agreed
-    (``replace``), otherwise both are kept; a folder is never replaced. Returns the name it got."""
+    (``replace``), otherwise both are kept (``exact``: it is refused); a folder is never replaced.
+    Returns the name it got."""
     there = what_is_there(fs, dst, follow_links=False)
     if not fs.is_local and there in (None, UNKNOWN):
         fs.rename(src, dst)
@@ -322,7 +354,7 @@ def move_into_place(fs, src: str, dst: str, replace: bool = False) -> str:
             os.remove(src)
         return dst
     if there in (None, UNKNOWN) or not replace:
-        return take_name(fs, src, dst, is_dir)
+        return take_name(fs, src, dst, is_dir, exact=exact)
     if there == FOLDER or is_dir:
         raise in_the_way(fs, dst, there)
     _not_onto_its_own(fs, src, dst)

@@ -185,6 +185,22 @@ def open_external_terminal(directory: str, preferred: str = "", program: str = "
 
 
 # -- trash -----------------------------------------------------------------------
+_DRIVE_FIXED = 3
+
+
+def has_trash(path: str) -> bool:
+    """Does the trash keep what is deleted at this local path? Windows has a Recycle Bin on built-in
+    drives only: on a stick, a memory card or a network drive "move it to the Recycle Bin" deletes it
+    for good, without a word. (Linux and macOS say so when they can't.)"""
+    if not IS_WINDOWS:
+        return True
+    import ctypes
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    try:
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == _DRIVE_FIXED
+    except (AttributeError, OSError):
+        return False
+
 
 def _trash_windows(path: str) -> None:
     import ctypes

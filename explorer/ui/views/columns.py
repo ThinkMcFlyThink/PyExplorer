@@ -24,7 +24,6 @@ so the tab still has one view widget, like with every other view mode.
 from __future__ import annotations
 
 from collections import OrderedDict
-from operator import attrgetter
 from typing import List, Optional
 
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, QRect, QSize, Qt, QTimer
@@ -33,8 +32,6 @@ from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QListView, QStyledItemDelegate
 
 from ...core.fileinfo import FileEntry
-from ...core.folder_model import filter_entries
-from ...core.sorting import key_func
 from .. import symbols
 from ..drag import DropSession, has_files
 from ..models.file_model import FileModel
@@ -324,16 +321,7 @@ class ColumnsView(ViewBehaviour, QListView):
 
     def _prepare(self, entries: List[FileEntry]) -> List[FileEntry]:
         """Sorted like the current folder, hidden files as set; no instant filter (that is for here)."""
-        m = self.host.listing
-        keyf = key_func(m.sort_key)
-        for e in entries:
-            e.sk = keyf(e)
-        sk = attrgetter("sk")
-        dirs = sorted((e for e in entries if e.is_dir), key=sk, reverse=m.reverse)
-        files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
-        pins = self.ctx.pins
-        pinned = pins.names_in(entries[0].parent) if entries and pins is not None else frozenset()
-        return filter_entries(dirs, files, None, m.show_hidden, m.folders_first, m.reverse, pinned)
+        return self.host.arranged(entries, None, self.host.listing.show_hidden)
 
     # -- the column on the right: inside the selected folder ----------------------------------------
     def _previewable(self) -> Optional[str]:

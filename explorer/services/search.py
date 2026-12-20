@@ -23,19 +23,18 @@ usage: a folder it has read is searched without reading the disk again.
 from __future__ import annotations
 
 import math
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Iterator, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
-from ..core.paths import index_dir, is_inside
+from ..core.paths import index_dir, is_inside, name_of
 from ..core.query import compile_query, scan_terms
 from ..core.search_spec import SearchSpec
-from ..core.tasks import CancelToken, TaskRunner
+from ..core.tasks import Cancelled, CancelToken, TaskRunner
 from .content_search import ContentMatcher
-from .file_index import DIR, HIDDEN, Cancelled, FileIndex, pattern_for
+from .file_index import DIR, HIDDEN, FileIndex, pattern_for
 from .index_manager import IndexManager
 
 BATCH = 2000                 # results handed to the UI at a time
@@ -46,7 +45,6 @@ CONTENT_WORKERS = 4          # files read at once when searching inside files
 class SearchStats:
     matches: int
     seconds: float
-    index_age: float          # seconds since the (oldest) index used was built
     indexed: int              # entries in the indexes searched
     built_now: bool           # an index had to be built for this search
     truncated: bool
@@ -127,7 +125,7 @@ class SearchService:
         if not self.indexes.loaded:
             progress("Loading the search index…")
             if not self.indexes.ensure_loaded(lambda: token.cancelled):
-                return SearchStats(0, 0.0, 0, 0, False, False)
+                return SearchStats(0, 0.0, 0, False, False)
         terms, exact = scan_terms(spec.name, spec.case_sensitive)
         patterns = sorted((pattern_for(*t) for t in terms), key=lambda p: -p.weight)
         matcher = None
@@ -143,18 +141,18 @@ class SearchService:
                 idx = None                          # a folder made after the index was built: read it now
             if idx is None:
                 built_now = True
-                name = os.path.basename(loc.rstrip("/\\")) or loc
+                name = name_of(loc)
                 progress(f"Indexing {name}…")
                 try:
                     idx = self.indexes.build(
                         loc, token, lambda st, name=name: progress(f"Indexing {name}… {st.entries:,} items"))
                 except Cancelled:
-                    return SearchStats(0, time.monotonic() - start, 0, 0, built_now, False)
+                    return SearchStats(0, time.monotonic() - start, 0, built_now, False)
             elif self.indexes.is_stale(idx):
                 self.indexes.refresh_in_background(idx.root, self._runner)
             plan.append((idx, loc))
         if token.cancelled:
-            return SearchStats(0, time.monotonic() - start, 0, 0, built_now, False)
+            return SearchStats(0, time.monotonic() - start, 0, built_now, False)
         if matcher is not None:
             progress("Looking inside files…")
         found = 0
@@ -188,9 +186,8 @@ class SearchService:
         finally:
             if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
-        ages = [time.time() - idx.built_at for idx, _ in plan]
-        return SearchStats(found, time.monotonic() - start, max(ages) if ages else 0,
-                           sum(idx.count for idx, _ in plan), built_now, truncated, checked[0])
+        return SearchStats(found, time.monotonic() - start, sum(idx.count for idx, _ in plan), built_now, truncated,
+                           checked[0])
 
     # -- the fast part: name scan + filters over the index -------------------------------
     def _candidates(self, idx: FileIndex, location: str, spec: SearchSpec, patterns: list,

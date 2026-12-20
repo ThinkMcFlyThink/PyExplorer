@@ -26,31 +26,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, 
 
 from ...core.events import Topics
 from ...core.file_history import Record, can_undo_kind
-from ...core.formatting import human_time, items_label
+from ...core.formatting import human_time, plural
+from ...core.paths import folder_of, name_of
 from ...core.platform_info import home
 from ..columns import manage_columns, sort_spec, sorted_by
 from .base import UtilityTab
-
-
-def _base(path: Optional[str]) -> str:
-    """Last part of a local path or a URI (cheap: no file system lookups)."""
-    if not path:
-        return ""
-    trimmed = path.rstrip("/\\")
-    cut = max(trimmed.rfind("/"), trimmed.rfind("\\"))
-    return trimmed[cut + 1:] if cut >= 0 else trimmed
-
-
-def _parent(path: Optional[str]) -> str:
-    if not path:
-        return ""
-    trimmed = path.rstrip("/\\")
-    cut = max(trimmed.rfind("/"), trimmed.rfind("\\"))
-    return trimmed[:cut] or trimmed[:cut + 1] if cut >= 0 else ""
-
-
-def _folder_name(folder: str) -> str:
-    return _base(folder) or folder
 
 
 # ---------------------------------------------------------------------------
@@ -141,12 +121,12 @@ class HistoryModel(QAbstractItemModel):
         if len(items) == 1:
             item = self._item_text(rec, first)
         else:
-            item = items_label(len(items))
-        src_dirs = {_parent(it.get("src")) for it in items if it.get("src")}
-        dst_dirs = {_parent(it.get("dst")) for it in items if it.get("dst")}
+            item = plural(len(items), 'item')
+        src_dirs = {folder_of(it.get("src")) for it in items if it.get("src")}
+        dst_dirs = {folder_of(it.get("dst")) for it in items if it.get("dst")}
 
         def where(dirs: Set[str]) -> str:
-            return _folder_name(next(iter(dirs))) if len(dirs) == 1 else f"{len(dirs):,} folders"
+            return name_of(next(iter(dirs))) if len(dirs) == 1 else f"{len(dirs):,} folders"
         if rec.kind == "rename":
             details = f"in {where(src_dirs)}"
         elif rec.kind == "move":
@@ -165,10 +145,10 @@ class HistoryModel(QAbstractItemModel):
     @staticmethod
     def _item_text(rec: Record, it: dict) -> str:
         if rec.kind == "rename":
-            return f"{_base(it.get('src'))}  →  {_base(it.get('dst'))}"
-        if rec.kind in ("move", "copy") and _base(it.get("src")) != _base(it.get("dst")):
-            return f"{_base(it.get('src'))}  →  {_base(it.get('dst'))}"
-        return _base(it.get("dst") or it.get("src"))
+            return f"{name_of(it.get('src'))}  →  {name_of(it.get('dst'))}"
+        if rec.kind in ("move", "copy") and name_of(it.get("src")) != name_of(it.get("dst")):
+            return f"{name_of(it.get('src'))}  →  {name_of(it.get('dst'))}"
+        return name_of(it.get("dst") or it.get("src"))
 
     @staticmethod
     def _item_paths(rec: Record, it: dict) -> str:
@@ -229,7 +209,7 @@ class HistoryModel(QAbstractItemModel):
                     note = rec.items[0].get("note") or rec.items[0].get("blocked")
                     tip += f"\n{note}" if note else ""
                 else:
-                    tip = f"{rec.label} {items_label(len(rec.items))} - expand to see them"
+                    tip = f"{rec.label} {plural(len(rec.items), 'item')} - expand to see them"
                 if rec.session_only:
                     tip += "\nToo large to keep after closing: kept for this session only"
                 if rec.undo_label and rec.pending():
@@ -364,7 +344,7 @@ class HistoryTab(UtilityTab):
     def _update_subtitle(self) -> None:
         history = self.ctx.history
         total = len(history)
-        text = f"{total:,} action{'s' if total != 1 else ''}"
+        text = plural(total, "action")
         if len(self.model.rows) != total:
             text += f" ({len(self.model.rows):,} shown)"
         if self.ctx.settings.get("history.keep", True):
@@ -413,7 +393,7 @@ class HistoryTab(UtilityTab):
         ids, indexes = self._selection_to_undo()
         n = self._undoable(ids, indexes)
         self.undo_btn.setEnabled(not self._busy and n > 0)
-        self.undo_btn.setText(f"Undo {items_label(n)}" if n and not self._busy else
+        self.undo_btn.setText(f"Undo {plural(n, 'item')}" if n and not self._busy else
                               ("Undoing…" if self._busy else "Undo"))
         self.clear_btn.setEnabled(len(self.ctx.history) > 0)
 
@@ -466,9 +446,9 @@ class HistoryTab(UtilityTab):
         it = rec.items[item_no or 0]
         path = self._current_path(rec, it)
         if path:
-            self.navigate(_parent(path) or path, select=[path])
+            self.navigate(folder_of(path) or path, select=[path])
         else:
-            folder = _parent(it.get("src") or it.get("dst"))
+            folder = folder_of(it.get("src") or it.get("dst"))
             if folder:
                 self.navigate(folder)
 
@@ -484,7 +464,7 @@ class HistoryTab(UtilityTab):
         ids, indexes = self._selection_to_undo()
         n = self._undoable(ids, indexes)
         label = rec.undo_label if len(ids) == 1 and rec.undo_label else "Undo"
-        act = menu.addAction(f"{label} ({items_label(n)})" if n else label, self.undo_selected)
+        act = menu.addAction(f"{label} ({plural(n, 'item')})" if n else label, self.undo_selected)
         act.setEnabled(n > 0 and not self._busy)
         act.setShortcut(QKeySequence("Ctrl+Z"))
         menu.addSeparator()
@@ -492,7 +472,7 @@ class HistoryTab(UtilityTab):
         if item_no is not None or len(rec.items) == 1:
             path = self._current_path(rec, it)
             menu.addAction("Open containing folder", lambda: self._open_location(index)).setEnabled(
-                bool(path or _parent(it.get("src") or it.get("dst"))))
+                bool(path or folder_of(it.get("src") or it.get("dst"))))
             menu.addAction("Copy path", lambda: self.ctx.commands.copy_text(path or it.get("src") or ""))
         if any(None in keys for keys in self._selected_keys().values()):
             menu.addAction("Remove from history", self.forget_selected)

@@ -409,18 +409,6 @@ check(not os.path.exists(os.path.join(dest, "escaped.txt")) and os.path.exists(o
       and bad and bad[0].state == FAILED, "transfer window: a '../' name from a server fails; nothing lands outside")
 
 errors = []
-ops = FileOperations(TwoFS(), runner, jobs, lambda s, d: ("skip", True), lambda title, e: errors.extend(e),
-                     lambda f: None)
-dest2 = tempfile.mkdtemp()
-done = []
-ops.transfer([os.path.join(server_root, "folder")], dest2, move=False, on_done=done.append)
-end = time.time() + 15
-while time.time() < end and not done:
-    disp.pump_once()
-    time.sleep(0.01)
-check(not os.path.exists(os.path.join(dest2, "escaped.txt")) and any("escaped" in e for e in errors),
-      "simple copier: the same - reported, not written")
-
 try:
     import paramiko
 except ImportError:
@@ -467,7 +455,7 @@ if paramiko is not None and POSIX:
             return remote_fs
 
     deleted = []
-    FileOperations(OnlyRemote(), runner, jobs, lambda s, d: ("skip", True), lambda t, e: errors.extend(e),
+    FileOperations(OnlyRemote(), runner, jobs, lambda t, e: errors.extend(e),
                    lambda f: None).delete(["sftp://h:22/shortcut"], permanent=True, on_done=deleted.append)
     end = time.time() + 10
     while time.time() < end and not deleted:
@@ -600,19 +588,17 @@ if POSIX and os.geteuid() != 0:
         def resolve(self, path):
             return self.fs
 
-    errors.clear()
     target = tempfile.mkdtemp()
-    done = []
-    FileOperations(Both(), runner, jobs, lambda s, d: ("skip", True), lambda title, e: errors.extend(e),
-                   lambda f: None).transfer([os.path.join(moving, "box")], target, move=True, on_done=done.append)
+    t = TransferEngine(Both(), runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s, d: ("skip", True),
+                       lambda f: None, lambda k, i: None, lambda e, t: None).start([os.path.join(moving, "box")], target, True)
     end = time.time() + 15
-    while time.time() < end and not done:
+    while time.time() < end and t.active:
         disp.pump_once()
         time.sleep(0.01)
     check(os.path.exists(os.path.join(moving, "box", "unreadable.txt")) and
           not os.path.exists(os.path.join(moving, "box", "a.txt")) and
           os.path.exists(os.path.join(target, "box", "a.txt")),
-          "a move (simple copier) keeps the file it couldn't copy; the moved one is gone from the source")
+          "a move keeps the file it couldn't copy; the moved one is gone from the source")
     os.chmod(os.path.join(moving, "box", "unreadable.txt"), 0o644)
 
 # ======================================================================================

@@ -107,31 +107,6 @@ class LocalFileSystem(FileSystem):
                     entry.cloud = state_from_stat(st)
                 yield entry
 
-    def list_dir_light(self, path: str) -> Iterator[FileEntry]:
-        if IS_WINDOWS:                 # Windows hands us size/date for free with the listing
-            yield from self.list_dir(path)
-            return
-        with os.scandir(path) as it:
-            for de in it:
-                try:
-                    is_dir = de.is_dir()           # uses the directory's type info: no extra disk access
-                    is_link = de.is_symlink()
-                except OSError:
-                    continue
-                yield FileEntry(de.name, de.path, path, is_dir, 0, -1.0, is_link, de.name.startswith("."))
-
-    def fill_details(self, entry: FileEntry) -> None:
-        if entry.mtime != -1:
-            return
-        try:
-            st = os.stat(entry.path)
-            entry.size = 0 if entry.is_dir else st.st_size
-            entry.mtime = st.st_mtime
-            if _CLOUD_AWARE:
-                entry.cloud = state_from_stat(st)
-        except OSError:
-            entry.mtime = 0.0
-
     def stat(self, path: str) -> FileEntry:
         st = os.stat(path)
         is_link = os.path.islink(path)

@@ -11,7 +11,9 @@ from explorer.core.connections import Connections
 from explorer.vfs.registry import VfsRegistry
 from explorer.vfs.sftp import CredentialsProvider
 from explorer.services import fileops as fileops_mod
+from explorer.core.transfer_model import TransferLog
 from explorer.services.fileops import FileOperations
+from explorer.services.transfer_engine import TransferEngine
 
 cfg = os.environ["PYEXPLORER_CONFIG_DIR"]
 
@@ -82,8 +84,10 @@ jobs = JobManager(disp, bus)
 vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json")), bus), CredentialsProvider())
 hist = FileHistory(None)
 answers = {"choice": ("rename", True)}
-ops = FileOperations(vfs, runner, jobs, lambda s, d: answers["choice"], lambda t, e: print("ERR", t, e),
-                     lambda folders: None, lambda kind, items: disp.post(hist.record, kind, items))
+record = lambda kind, items: disp.post(hist.record, kind, items)
+engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s, d: answers["choice"],
+                        lambda folders: None, record, lambda event, t: None)
+ops = FileOperations(vfs, runner, jobs, lambda t, e: print("ERR", t, e), lambda folders: None, record, engine.copy_to)
 
 
 def pump_until(cond, t=10):
@@ -102,6 +106,13 @@ def run(start):
     for _ in range(20):                      # the history record is posted right after on_done
         disp.pump_once()
     return out[0]
+
+
+def transfer(sources, dest, move):
+    t = engine.start(sources, dest, move)
+    pump_until(lambda: not t.active)
+    for _ in range(20):
+        disp.pump_once()
 
 
 def latest():
@@ -152,7 +163,7 @@ assert all(e is None for e in undo(rec).values()) and open(P("s", "one")).read()
 # -- move (same volume) + undo; folder with content
 write(P("m", "src", "folder", "f.txt"), "F")
 os.makedirs(P("m", "dst"))
-run(lambda cb: ops.transfer([P("m", "src", "folder")], P("m", "dst"), move=True, on_done=cb))
+transfer([P("m", "src", "folder")], P("m", "dst"), move=True)
 rec = latest()
 assert rec.kind == "move" and rec.items[0]["dst"] == P("m", "dst", "folder") and rec.items[0]["dir"]
 assert undo(rec) == {0: None} and open(P("m", "src", "folder", "f.txt")).read() == "F"
@@ -160,7 +171,7 @@ assert not os.path.exists(P("m", "dst", "folder"))
 
 # -- move back across "volumes" (copy + delete path), keeping the original name after "keep both"
 write(P("k", "src", "doc.txt"), "ORIG"); write(P("k", "dst", "doc.txt"), "OTHER")
-run(lambda cb: ops.transfer([P("k", "src", "doc.txt")], P("k", "dst"), move=True, on_done=cb))
+transfer([P("k", "src", "doc.txt")], P("k", "dst"), move=True)
 rec = latest()
 assert rec.items[0]["dst"] == P("k", "dst", "doc (2).txt"), rec.items
 assert not rec.items[0].get("blocked"), "keep-both is not a merge"
@@ -175,13 +186,13 @@ assert not os.path.exists(P("k", "dst", "doc (2).txt"))
 
 # -- a folder merged into an existing one can't be undone (it would take the old contents too)
 write(P("g", "src", "pics", "new.jpg")); write(P("g", "dst", "pics", "old.jpg"))
-run(lambda cb: ops.transfer([P("g", "src", "pics")], P("g", "dst"), move=True, on_done=cb))
+transfer([P("g", "src", "pics")], P("g", "dst"), move=True)
 rec = latest()
 assert rec.items[0].get("blocked") and rec.pending() == []
 
 # -- copy + undo -> the copies go to the trash; the originals stay
 write(P("c", "a.txt")); write(P("c", "b.txt")); os.makedirs(P("c2"))
-run(lambda cb: ops.transfer([P("c", "a.txt"), P("c", "b.txt")], P("c2"), move=False, on_done=cb))
+transfer([P("c", "a.txt"), P("c", "b.txt")], P("c2"), move=False)
 rec = latest()
 assert rec.kind == "copy" and len(rec.items) == 2
 assert undo(rec, [1]) == {0: None} and trashed[-1] == P("c2", "b.txt"), "undo one file of an action"
@@ -192,7 +203,7 @@ assert rec.undone and not os.path.exists(P("c2", "a.txt")) and os.path.exists(P(
 # -- copy that replaced a file: listed, but not undoable
 write(P("r", "x.txt"), "new"); write(P("r2", "x.txt"), "old")
 answers["choice"] = ("overwrite", True)
-run(lambda cb: ops.transfer([P("r", "x.txt")], P("r2"), move=False, on_done=cb))
+transfer([P("r", "x.txt")], P("r2"), move=False)
 answers["choice"] = ("rename", True)
 assert latest().items[0].get("blocked") and latest().pending() == []
 

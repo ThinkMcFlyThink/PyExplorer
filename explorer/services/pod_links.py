@@ -15,10 +15,12 @@ network shares need symbolic links.
 """
 from __future__ import annotations
 
+import itertools
 import os
 from dataclasses import dataclass, field
 from typing import List
 
+from ..core.paths import name_of, numbered
 from ..core.platform_info import IS_WINDOWS
 from ..core.pods import MARKER, write_marker
 
@@ -28,16 +30,6 @@ class PodResult:
     made: List[str] = field(default_factory=list)       # the new links
     errors: List[str] = field(default_factory=list)
     kept: List[str] = field(default_factory=list)       # remove_pod: items that are not links (left alone)
-
-
-def _free(folder: str, name: str) -> str:
-    """``name``, or "name (2).ext"... if the Pod already holds that name."""
-    stem, ext = os.path.splitext(name)
-    candidate, n = name, 2
-    while os.path.lexists(os.path.join(folder, candidate)):
-        candidate = f"{stem} ({n}){ext}"
-        n += 1
-    return candidate
 
 
 def _junction(target: str, link: str) -> None:
@@ -87,7 +79,8 @@ def add_to_pod(pod: str, sources: List[str]) -> PodResult:
             continue
         if os.path.normcase(os.path.dirname(src)) == os.path.normcase(os.path.abspath(pod)):
             continue                                          # already in this Pod
-        name = _free(pod, os.path.basename(src.rstrip("/\\")) or src)
+        name = name_of(src)
+        name = next(n for n in itertools.chain([name], numbered(name)) if not os.path.lexists(os.path.join(pod, n)))
         link = os.path.join(pod, name)
         try:
             make_link(os.path.realpath(src), link)

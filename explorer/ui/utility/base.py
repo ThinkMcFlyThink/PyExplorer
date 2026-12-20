@@ -142,7 +142,6 @@ class UtilityTab(QWidget):
         return None
 
     search_mode = False                         # (folder tabs show a Location column when True)
-    search_text = None
 
     def selected_entries(self) -> List[FileEntry]:
         return self.view.selected_entries() if self.view is not None else []

@@ -37,7 +37,7 @@ MENUS = [
 
 
 def _theme_items():
-    from .theme import grouped
+    from .themes import grouped
     items = ["theme.system", "-"]
     for group, keys in grouped():
         items.append((f"{group} themes", [f"theme.{k}" for k in keys]))

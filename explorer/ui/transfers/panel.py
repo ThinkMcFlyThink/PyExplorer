@@ -23,48 +23,32 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, 
-                               QLabel, QProgressBar, QPushButton, QSplitter, QTableView, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel,
+                               QProgressBar, QPushButton, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from ...core import transfer_model as tm
-from ...core.formatting import human_size, human_time
+from ...core.formatting import human_size, human_time, plural, time_taken
+from ...core.paths import folder_of, name_of
 from ..columns import SORT_ROLE, manage_columns
+from ..utility.hosted import HostedPanel
 from .files_model import FILTERS, TransferFilesModel
 from .speed_plot import SpeedPlot
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 
 
-def _short(path: str) -> str:
-    trimmed = path.rstrip("/\\")
-    cut = max(trimmed.rfind("/"), trimmed.rfind("\\"))
-    return trimmed[cut + 1:] or path if cut >= 0 else trimmed
-
-
-def _parent(path: str) -> str:
-    trimmed = path.rstrip("/\\")
-    cut = max(trimmed.rfind("/"), trimmed.rfind("\\"))
-    return (trimmed[:cut] or trimmed[:cut + 1]) if cut >= 0 else ""
-
-
-def _duration(seconds: Optional[float]) -> str:
-    if seconds is None:
-        return ""
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds} s"
-    if seconds < 3600:
-        return f"{seconds // 60} min {seconds % 60:02d} s"
-    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
-
-
 def title_of(t: tm.Transfer) -> str:
-    verb = {"copy": ("Copying", "Copied"), "move": ("Moving", "Moved")}[t.kind][0 if t.active else 1]
-    what = _short(t.sources[0]) if len(t.sources) == 1 else f"{len(t.sources)} items"
-    return f"{verb} {what} → {_short(t.dest)}"
+    if t.title:
+        return f"{t.verb} {t.title}"
+    what = name_of(t.sources[0]) if len(t.sources) == 1 else f"{len(t.sources)} items"
+    return f"{t.verb} {what} → {name_of(t.dest)}"
+
+
+def paths_of(t: tm.Transfer) -> str:
+    return "\n".join(t.sources) + ("" if t.title else f"\n→ {t.dest}")
 
 
 def result_of(t: tm.Transfer) -> tuple:
@@ -87,36 +71,12 @@ def result_of(t: tm.Transfer) -> tuple:
     return "✓", "Verified" if t.verify else "Done", "ok"
 
 
-class TransferPanel(QWidget):
-    mode_requested = Signal()                     # the "Open as tab / in a window" button
-
+class TransferPanel(HostedPanel):
     def __init__(self, ctx, parent=None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
+        super().__init__(ctx, clear_tip="Forget finished transfers (running ones stay). Your files are not touched.",
+                         parent=parent)
         self._items: Dict[str, QTreeWidgetItem] = {}
         self.selected: Optional[tm.Transfer] = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        bar = QFrame(self, objectName="UtilityPanel")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 6, 8, 6)
-        self.summary_label = QLabel("", self, objectName="Dim")
-        row.addWidget(self.summary_label, 1)
-        self.mode_btn = QPushButton("Open as tab", self)
-        self.mode_btn.clicked.connect(self.mode_requested.emit)
-        self.clear_btn = QPushButton("Clear finished", self)
-        self.clear_btn.setToolTip("Forget finished transfers (running ones stay). Your files are not touched.")
-        self.clear_btn.clicked.connect(self._clear)
-        row.addWidget(self.mode_btn)
-        row.addWidget(self.clear_btn)
-        outer.addWidget(bar)
-
-        split = QSplitter(Qt.Orientation.Vertical, self)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(1)                       # a 1px line like everywhere else (Qt keeps a 5px grab area)
-        outer.addWidget(split, 1)
 
         # -- the list of transfers ------------------------------------------------
         self.list = QTreeWidget(self)
@@ -131,7 +91,7 @@ class TransferPanel(QWidget):
         manage_columns(self.list, ctx, "transfers", fixed=2, stretch=1,
                        widths={0: 28, 2: 70, 3: 80, 4: 110, 5: 120, 6: 110})
         self.list.currentItemChanged.connect(lambda cur, _: self._select_item(cur))
-        split.addWidget(self.list)
+        self.split.addWidget(self.list)
 
         # -- details of the selected transfer -------------------------------------------
         details = QWidget(self)
@@ -210,10 +170,9 @@ class TransferPanel(QWidget):
         self.table.doubleClicked.connect(self._open_file_folder)
         self.table.setVisible(self.files_cb.isChecked())
         d.addWidget(self.table, 1)
-        split.addWidget(details)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 3)
-        self.split = split
+        self.split.addWidget(details)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 3)
         self.refresh()
 
     # ==================================================================
@@ -246,7 +205,7 @@ class TransferPanel(QWidget):
             item.setData(5, SORT_ROLE, t.started)
             for col in (0, 6):
                 item.setForeground(col, QColor(pal.get(colour, "#888888")))
-            item.setToolTip(1, "\n".join(t.sources) + f"\n→ {t.dest}")
+            item.setToolTip(1, paths_of(t))
             item.setToolTip(6, t.message or result)
         if self.selected is None and self.list.topLevelItemCount():
             self.list.setCurrentItem(self.list.topLevelItem(0))
@@ -254,7 +213,7 @@ class TransferPanel(QWidget):
             self.select(None)
         active = [t for t in transfers if t.active]
         n = len(transfers)
-        text = f"{n} transfer{'s' if n != 1 else ''}"
+        text = plural(n, "transfer")
         if active:
             text += f" · {len(active)} running"
         self.summary_label.setText(text)
@@ -274,13 +233,14 @@ class TransferPanel(QWidget):
             self.plot.set_samples([], 0)
             return
         files, folders = t.file_count, t.folder_count
-        what = f"{files:,} file{'s' if files != 1 else ''}"
+        what = plural(files, "file")
         if folders:
-            what += f" in {folders:,} folder{'s' if folders != 1 else ''}"
-        verb = title_of(t).split(" ", 1)[0]
-        src_folder = _short(_parent(t.sources[0])) if t.sources else ""
-        self.title_label.setText(f"{verb} {what} ({human_size(t.total_bytes)}) from {src_folder} to {_short(t.dest)}")
-        self.title_label.setToolTip("\n".join(t.sources) + f"\n→ {t.dest}")
+            what += f" in {plural(folders, 'folder')}"
+        src_folder = name_of(folder_of(t.sources[0])) if t.sources else ""
+        self.title_label.setText(f"{title_of(t)}: {what} ({human_size(t.total_bytes)} to copy)" if t.title else
+                                 f"{t.verb} {what} ({human_size(t.total_bytes)}) from {src_folder} to {name_of(t.dest)}")
+        self.title_label.setToolTip(paths_of(t))
+        self.open_btn.setText("Open folder" if t.title else "Open destination")
         self.progress.setValue(int(t.progress * 1000))
         self.progress_label.setText(f"{human_size(t.done_bytes)} of {human_size(t.total_bytes)} · {t.progress * 100:.0f} %")
         s = self.stats
@@ -291,15 +251,15 @@ class TransferPanel(QWidget):
             s["speed"].setText(f"average {human_size(t.average_speed)}/s" if t.done_bytes else "")
         if t.active:
             left = t.eta
-            s["time"].setText(f"{_duration(t.elapsed)} so far" + (f", about {_duration(left)} left" if left else ""))
+            s["time"].setText(f"{time_taken(t.elapsed)} so far" + (f", about {time_taken(left)} left" if left else ""))
         else:
-            s["time"].setText(f"{human_time(t.started)} - took {_duration(t.elapsed)}")
+            s["time"].setText(f"{human_time(t.started)} - took {time_taken(t.elapsed)}")
         c = t.counts()
         good = sum(c.get(k, 0) for k in tm.GOOD)
         parts = [f"✓ {good:,}"]
         if t.failed:
             parts.append(f"✗ {t.failed:,} failed")
-        for state, word in ((tm.SKIPPED, "skipped"), (tm.NOT_COPIED, "not copied")):
+        for state, word in ((tm.SKIPPED, "skipped"), (tm.NOT_COPIED, "not done" if t.title else "not copied")):
             if c.get(state):
                 parts.append(f"{c[state]:,} {word}")
         waiting = sum(v for k, v in c.items() if k not in tm.FINAL)
@@ -368,9 +328,5 @@ class TransferPanel(QWidget):
         f = self.files.file_at(index.row())
         if f is None:
             return
-        target = f.dst if f.state in tm.GOOD else f.src
-        self.ctx.commands.open_location(_parent(target) or target, new_tab=True)
-
-    def set_mode_label(self, in_tab: bool) -> None:
-        self.mode_btn.setText("Open in a window" if in_tab else "Open as tab")
-        self.mode_btn.setToolTip("Move this to its own window" if in_tab else "Move this into the main window, as a tab")
+        target = f.dst if f.dst and (f.state in tm.GOOD or f.action == "mkdir") else f.src
+        self.ctx.commands.open_location(folder_of(target) or target, new_tab=True)

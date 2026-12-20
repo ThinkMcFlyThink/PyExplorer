@@ -19,12 +19,14 @@ from PySide6.QtWidgets import QApplication, QColorDialog
 from . import APP_NAME, APP_VERSION
 from .core.events import Topics
 from .core.fileinfo import FileEntry
+from .core.formatting import plural
 from .core.paths import is_inside, outermost
 from .core.platform_info import IS_WINDOWS, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
 from .services.drop_rules import DropRules
+from .services.platform_ops import has_trash
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
 from .ui.views.registry import view_class
@@ -505,21 +507,16 @@ class Commands:
         self.ctx.runner.submit(network_drives.connect, drive, *(login or ()), pool="io", on_done=done, on_error=failed)
 
     def start_transfer(self, paths: List[str], dest: str, move: bool) -> None:
-        """Every copy/move (paste, drop, to the other panel). PyExplorer's own engine with the
-        transfer window, unless Settings -> Transfers -> engine is "simple".
+        """Every copy/move (paste, drop, to the other panel), with the transfer window.
         Into a Pod: links to the originals instead (they stay where they are)."""
         paths = outermost(paths)                    # (also what other apps put on the clipboard, or drop)
         if self.ctx.pods is not None and self.ctx.pods.is_pod(dest):
             self.add_to_pod(dest, paths)
             return
         watching = self._tabs_showing(dest)         # pasted / dropped here: selected once they arrive
-        if self.ctx.transfers is not None and self.ctx.settings.get("transfers.engine", "pyexplorer") != "simple":
-            transfer = self.ctx.transfers.start(paths, dest, move)
-            if watching and transfer is not None:
-                self._select_on_arrival[transfer.id] = watching
-        else:
-            self.ctx.fileops.transfer(paths, dest, move=move,
-                                      on_done=lambda made: self._select_arrived(watching, dest, made))
+        transfer = self.ctx.transfers.start(paths, dest, move)
+        if watching:
+            self._select_on_arrival[transfer.id] = watching
 
     def _tabs_showing(self, folder: str) -> list:
         """[(tab, what is selected in it)] for every folder tab showing ``folder`` (a Tree view: also
@@ -595,7 +592,7 @@ class Commands:
                 tab = self.active_tab()
                 if tab is not None and getattr(tab, "path", None) == pod:
                     tab._select_after_load = list(result.made)
-            text = f"Linked {len(result.made)} item{'s' if len(result.made) != 1 else ''} into the Pod " \
+            text = f"Linked {plural(len(result.made), 'item')} into the Pod " \
                    f"(the originals stay where they are)"
             if result.errors:
                 dialogs.show_errors(self._window(), "Some items couldn't be linked", result.errors)
@@ -688,22 +685,21 @@ class Commands:
         else:
             self.status("Select an archive (zip, 7z, tar…) to extract", "error")
 
-    def open_history(self) -> None:
-        """Ctrl+H: the History tab. There is only one - if it is open somewhere, go to it."""
+    def _open_the_one(self, kind: str) -> None:
+        """A utility there is only one of: if it is open somewhere, go to it."""
         for tab in self.all_tabs():
-            if getattr(tab, "KIND", None) == "history":
+            if getattr(tab, "KIND", None) == kind:
                 tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
                 return
-        self.area.active_panel.open_utility("history")
+        self.area.active_panel.open_utility(kind)
+
+    def open_history(self) -> None:
+        """Ctrl+H: what was done to files, and undoing it."""
+        self._open_the_one("history")
 
     def open_activity(self) -> None:
-        """Ctrl+Shift+J: the Activity tab (every operation running, and the last ones that
-        finished). There is only one - if it is open somewhere, go to it."""
-        for tab in self.all_tabs():
-            if getattr(tab, "KIND", None) == "activity":
-                tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
-                return
-        self.area.active_panel.open_utility("activity")
+        """Ctrl+Shift+J: every operation running, and the last ones that finished."""
+        self._open_the_one("activity")
 
     def undo_history(self, record_ids: List[str], indexes: Optional[dict] = None,
                      on_done: Optional[Callable[[], None]] = None) -> None:
@@ -729,7 +725,7 @@ class Commands:
         def next_one() -> None:
             if not queue:
                 failed = totals["failed"]
-                text = f"Undone {totals['ok']:,} item{'s' if totals['ok'] != 1 else ''}"
+                text = f"Undone {plural(totals['ok'], 'item')}"
                 if failed:
                     text += f" - {len(failed)} could not be: " + "; ".join(failed[:3])
                 self.status(text, "error" if failed else "info")
@@ -865,21 +861,6 @@ class Commands:
     def toggle_folders_first(self) -> None:
         self.ctx.settings.set("view.folders_first", not self.ctx.settings.get("view.folders_first"))
         self._publish_sort()
-
-    def toggle_column(self, column: str) -> None:
-        """Show or hide a column. Shown again, it goes back near its usual place among the
-        columns now shown (they keep the order you gave them)."""
-        from .ui.views.details import DEFAULT_ORDER
-        cols = list(self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"]))
-        if column in cols:
-            if column != "name":
-                cols.remove(column)
-        else:
-            rank = {c: i for i, c in enumerate(DEFAULT_ORDER)}
-            mine = rank.get(column, len(DEFAULT_ORDER))
-            at = next((i for i, c in enumerate(cols) if c != "name" and rank.get(c, 99) > mine), len(cols))
-            cols.insert(at, column)
-        self.ctx.settings.set("view.visible_columns", cols)
 
     def set_column_order(self, order: List[str]) -> None:
         """The columns were dragged into a new order (a header, or the column list): every
@@ -1129,9 +1110,8 @@ class Commands:
             paths = [p for p in paths if p not in pods]
             if not paths:
                 return
-        remote = any(not self.ctx.vfs.resolve(p).is_local for p in paths)
-        use_trash = self.ctx.settings.get("behaviour.use_trash", True)
-        permanent = permanent or remote or not use_trash
+        no_trash = any(not self.ctx.vfs.resolve(p).is_local or not has_trash(p) for p in paths)
+        permanent = permanent or no_trash or not self.ctx.settings.get("behaviour.use_trash", True)
         if permanent or self.ctx.settings.get("behaviour.confirm_delete", True):
             what = self.ctx.vfs.resolve(paths[0]).basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
             if permanent:
@@ -1380,9 +1360,6 @@ class Commands:
         if self.area.active_panel is not None:
             self.area.active_panel.open_utility("settings", {"page": page} if page else None)
 
-    def preferences(self) -> None:                       # (older name)
-        self.open_settings()
-
     def clear_history(self) -> None:
         if len(self.ctx.history) and dialogs.confirm(
                 self._window(), "Clear history", "Forget the whole history of what you did to your files?\n"
@@ -1393,7 +1370,7 @@ class Commands:
     def update_all_search_indexes(self) -> None:
         """Settings -> Search: re-read every place that has an index, in the background."""
         def started(count: int) -> None:
-            self.status(f"Updating the search index of {count} place{'s' if count != 1 else ''} in the background…"
+            self.status(f"Updating the search index of {plural(count, 'place')} in the background…"
                         if count else "Nothing is indexed yet - the first search of a place builds its index")
         self.ctx.search.refresh(everywhere=True, on_started=started)
 

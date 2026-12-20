@@ -17,12 +17,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
-from PySide6.QtCore import QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QIcon, QPainter
 
 from ..core import cloud
-
-COLUMN = "badges"
+from .icons import paint_dot
 
 
 @dataclass
@@ -79,12 +78,6 @@ def paint(painter: QPainter, rect: QRect, badges: List[Badge], palette: dict) ->
         else:
             badge.icon.paint(painter, box)
         if badge.dot:
-            d = max(4.0, size * 0.36)
-            dot = QRectF(box.right() - d * 0.6, box.top() - d * 0.2, d, d)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(palette.get("bg", "#ffffff")))
-            painter.drawEllipse(dot.adjusted(-1, -1, 1, 1))
-            painter.setBrush(QColor(palette.get("ok", "#3fb950")))
-            painter.drawEllipse(dot)
+            paint_dot(painter, box, size, palette.get("bg", "#ffffff"), palette.get("ok", "#3fb950"))
         x += size + gap
     painter.restore()

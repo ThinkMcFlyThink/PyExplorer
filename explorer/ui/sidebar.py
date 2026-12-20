@@ -83,15 +83,20 @@ class SidebarDelegate(QStyledItemDelegate):
         row = row_rect.adjusted(0, self._header_gap(index), 0, 0)
         return eject_button.button_rect(row, eject_button.side_for(self.sidebar.fontMetrics()))
 
-    def _paint_header(self, painter, option, index, arrow: QRect) -> None:
-        """A section header (PLACES, DRIVES…) with a small arrow at its end: ▾ open, ▸ folded.
-        Clicking anywhere on the header folds or unfolds it."""
+    def _draw_up_to(self, button: QRect, painter, option, index) -> None:
+        """The row as usual, with its text shortened to leave room for ``button``."""
         view = self.sidebar
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         text = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
-        opt.text = eject_button.elide_before(opt.text, text, arrow, opt.fontMetrics)
+        opt.text = eject_button.elide_before(opt.text, text, button, opt.fontMetrics)
         view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+
+    def _paint_header(self, painter, option, index, arrow: QRect) -> None:
+        """A section header (PLACES, DRIVES…) with a small arrow at its end: ▾ open, ▸ folded.
+        Clicking anywhere on the header folds or unfolds it."""
+        view = self.sidebar
+        self._draw_up_to(arrow, painter, option, index)
         pal = view.ctx.theme.palette
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         color = QColor(pal.get("fg" if hovered else "fg_dim", "#888888"))
@@ -111,13 +116,8 @@ class SidebarDelegate(QStyledItemDelegate):
         eject_path = index.data(EJECT_ROLE)
         button = None
         if eject_path:
-            view = self.sidebar
-            button = eject_button.button_rect(option.rect, eject_button.side_for(view.fontMetrics()))
-            opt = QStyleOptionViewItem(option)
-            self.initStyleOption(opt, index)
-            text = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, view)
-            opt.text = eject_button.elide_before(opt.text, text, button, opt.fontMetrics)
-            view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+            button = eject_button.button_rect(option.rect, eject_button.side_for(self.sidebar.fontMetrics()))
+            self._draw_up_to(button, painter, option, index)
         else:
             super().paint(painter, option, index)
         usage = self._usage(index)

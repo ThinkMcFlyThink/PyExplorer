@@ -13,7 +13,7 @@ window's title, "close me" closes the window.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -241,6 +241,3 @@ class UtilityWindows:
     def close_all(self) -> None:
         for window in list(self.windows):
             window.close()
-
-    def states(self) -> Dict[str, list]:
-        return {w.tab.KIND: w.tab.get_state() for w in self.windows if w.tab is not None}

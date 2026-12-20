@@ -5,7 +5,7 @@ What the Duplicates pages share: the theme's colours for what happens to a file,
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from PySide6.QtCore import QRect, Signal
 from PySide6.QtGui import QColor, QPainter
@@ -177,12 +177,3 @@ def kind_text(kind: str, copies: int = 2, ignored: int = 0) -> str:
     if copies > 2 and kind not in ("shared", "inside"):
         label += f" ×{copies}"
     return f"{symbol}  {label}"
-
-
-def element(text: str, parent=None, dim: bool = False) -> QLabel:
-    label = QLabel(text, parent, objectName="Dim" if dim else "")
-    return label
-
-
-def optional(value: Optional[str], default: str = "") -> str:
-    return value if value else default

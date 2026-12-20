@@ -16,16 +16,14 @@ import time
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-from ...core.formatting import human_size
+from ...core.formatting import human_size, plural
 from ...core.sorting import natural_key
-from ..archives import open_tar
+from ..archives import SEVEN_EXTS as ARCHIVE_EXTS, TAR_EXTS, is_tar_name, open_tar, pairs, seven_zip, to_int
 from . import tools
 from .base import Info, InfoProvider, Source
 
 ZIP_EXTS = {"zip", "jar", "war", "ear", "apk", "aab", "xpi", "whl", "nupkg", "vsix", "ipa", "crx", "kmz", "sketch"}
-TAR_EXTS = {"tar", "tgz", "tbz", "tbz2", "txz", "tlz", "taz"}
-SEVEN_EXTS = {"7z", "rar", "iso", "dmg", "cab", "msi", "wim", "xar", "arj", "lzh", "lha", "cpio", "rpm", "deb",
-              "udf", "vhd", "vhdx", "vmdk", "qcow2", "squashfs", "chm", "zst", "lz4", "lzma", "z"}
+SEVEN_EXTS = (ARCHIVE_EXTS - {"cbr", "cb7"}) | {"vmdk", "qcow2", "lz4"}        # (comics: books.py)
 STREAM_EXTS = {"gz", "bz2", "xz"}
 ZIP_METHODS = {0: "Stored", 8: "Deflate", 9: "Deflate64", 12: "BZip2", 14: "LZMA", 93: "Zstandard", 95: "XZ",
                98: "PPMd", 99: "AES encrypted"}
@@ -36,18 +34,6 @@ FORMAT_NAMES = {"7z": "7-Zip", "rar": "RAR", "rar5": "RAR 5", "iso": "ISO disc i
                 "arj": "ARJ", "lzh": "LZH", "rpm": "RPM", "ar": "ar", "zstd": "Zstandard", "lzma": "LZMA"}
 LIST_BUDGET = 2.5         # seconds spent reading a compressed tar before giving a partial answer
 TOP_LEVEL_ROWS = 14
-
-
-def seven_zip() -> Optional[str]:
-    """The 7-Zip program, or None (the same search as the rest of the app: on Windows it is
-    found in Program Files too, not only on the PATH)."""
-    from ..archives import seven_zip as find
-    return find()
-
-
-def is_tar_name(name: str) -> bool:
-    low = name.lower()
-    return low.endswith((".tar.gz", ".tar.bz2", ".tar.xz", ".tar.lz", ".tar.z")) or low.rsplit(".", 1)[-1] in TAR_EXTS
 
 
 class Listing:
@@ -103,7 +89,7 @@ class Listing:
         s.add("Format", self.format)
         more = "" if self.complete else "+"
         folders = max(self.folders, len(self._dirs))
-        s.add("Contents", f"{_plural(self.files, 'file', more)}, {_plural(folders, 'folder', more)}")
+        s.add("Contents", f"{plural(self.files, 'file', more)}, {plural(folders, 'folder', more)}")
         if self.size:
             s.add("Unpacked size", ("at least " if not self.complete else "") + human_size(self.size))
             packed = self.packed or (physical_size if self.complete else 0)
@@ -214,7 +200,7 @@ def read_7z(path: str, token) -> Listing:
         raise
     text = raw.decode("utf-8", "replace")
     head, _, body = text.partition("\n----------\n")
-    props = dict(_pairs(head.split("\n--\n", 1)[-1]))
+    props = dict(pairs(head.split("\n--\n", 1)[-1]))
     kind = props.get("Type", "")
     out.format = FORMAT_NAMES.get(kind.lower(), kind.upper())
     if props.get("Solid"):
@@ -222,32 +208,14 @@ def read_7z(path: str, token) -> Listing:
     if "Headers Error" in props or "Encrypted = +" in head:
         out.headers_encrypted = True
     for block in body.split("\n\n"):
-        item = dict(_pairs(block))
+        item = dict(pairs(block))
         if "Path" not in item:
             continue
         is_dir = item.get("Folder") == "+" or "D" in item.get("Attributes", "")[:1]
-        out.add(item["Path"], is_dir, _int(item.get("Size")), _int(item.get("Packed Size")),
+        out.add(item["Path"], is_dir, to_int(item.get("Size")), to_int(item.get("Packed Size")),
                 item.get("Method", "").split(":")[0].split(" ")[0], item.get("Encrypted") == "+")
     out.comment = props.get("Comment", "")
     return out
-
-
-def _plural(n: int, word: str, more: str = "") -> str:
-    return f"{n:,}{more} {word}" + ("" if n == 1 and not more else "s")
-
-
-def _pairs(block: str):
-    for line in block.splitlines():
-        key, sep, value = line.partition(" = ")
-        if sep:
-            yield key.strip(), value.strip()
-
-
-def _int(text) -> int:
-    try:
-        return int(text)
-    except (TypeError, ValueError):
-        return 0
 
 
 # -- packages -----------------------------------------------------------------------------

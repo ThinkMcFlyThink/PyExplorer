@@ -17,15 +17,10 @@ import os
 from typing import Dict, FrozenSet, Iterable, List, Set, Tuple
 
 from .events import EventBus, Topics
+from .paths import folder_key
 from .storage import JsonStore
 
 EMPTY: FrozenSet[str] = frozenset()
-
-
-def folder_key(folder: str) -> str:
-    if "://" in folder:
-        return folder.rstrip("/") or folder
-    return os.path.normcase(os.path.normpath(folder))
 
 
 def split(path: str) -> Tuple[str, str]:

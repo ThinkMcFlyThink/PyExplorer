@@ -57,12 +57,14 @@ import threading
 import time
 from array import array
 from bisect import bisect_left, bisect_right
-from collections import defaultdict, deque
+from collections import defaultdict
 from itertools import accumulate
 from operator import itemgetter
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..core.fileinfo import FileEntry
+from ..core.tasks import Cancelled
+from .walker import walk_folders
 
 DIR, HIDDEN, LINK, MOUNT, SPECIAL = 1, 2, 4, 8, 16     # bits in ``flags``
 # LINK     a symlink - or on Windows a junction or a drive mounted in a folder: never entered
@@ -76,10 +78,6 @@ HAS_ALLOC = not IS_WINDOWS             # st_blocks: the space a file takes on th
 _WIDE = re.compile("[^\x00-\xff]")     # a character that makes a string 2-4 bytes per character
 _MAX_TIME = 0xFFFFFFFF
 _size_of = itemgetter(2)               # the size in a _list_local row
-
-
-class Cancelled(Exception):
-    pass
 
 
 class BuildStatus:
@@ -658,68 +656,48 @@ def build_local(root: str, skip: Iterable[str] = (), workers: int = 1, token=Non
     # Columns.add, inlined: this loop runs once per file on the whole disk.
     appends = (names.append, cols.parent.append, cols.flags.append, cols.size.append, cols.mtime.append,
                cols.alloc.append if cols.alloc is not None else None, devices.append)
-    pending = deque([0])
-    busy = [0]
-    cond = threading.Condition()
     lock = threading.Lock()
     last_report = [0, time.monotonic()]
 
-    def work() -> None:
-        while True:
-            with cond:
-                while not pending and busy[0] and not (token is not None and token.cancelled):
-                    cond.wait(0.05)
-                if (token is not None and token.cancelled) or (not pending and not busy[0]):
-                    cond.notify_all()
-                    return
-                d = pending.popleft()
-                busy[0] += 1
-            folder = dirs[d]
-            why = ""
-            try:
-                listing = _list_local(folder, devices[d])
-            except OSError as exc:
-                listing, why = [], exc.strerror or str(exc) or "can't be read"
-            with lock:
-                if why:
-                    unreadable[d] = why
-                base = folder if folder.endswith(sep) else folder + sep
-                new_dirs = []
-                add_name, add_parent, add_flags, add_size, add_mtime, add_alloc, add_device = appends
-                for name, fl, sz, mt, al, dv in listing:
-                    if fl & DIR and not fl & LINK:
-                        child = base + name
-                        if os.path.normcase(child) not in skip_set:    # skipped ones stay listed, unentered
-                            sub = add_folder(child)
-                            add_device(dv)
-                            dir_entry[sub] = len(names)
-                            new_dirs.append(sub)
-                    add_name(name)
-                    add_parent(d)
-                    add_flags(fl)
-                    add_size(sz)
-                    add_mtime(mt)
-                    if add_alloc is not None:
-                        add_alloc(al)
-                count = len(names)
-                status.entries = count
-                status.folders += len(new_dirs)
-                status.bytes += sum(map(_size_of, listing))
-                status.current = folder
-            if progress is not None and (count - last_report[0] >= 20000 or
-                                         time.monotonic() - last_report[1] >= 0.25):
-                last_report[0], last_report[1] = count, time.monotonic()
-                progress(status)
-            with cond:
-                pending.extend(new_dirs)
-                busy[0] -= 1
-                cond.notify_all()
+    def read(d: int, _own) -> List[int]:
+        folder = dirs[d]
+        why = ""
+        try:
+            listing = _list_local(folder, devices[d])
+        except OSError as exc:
+            listing, why = [], exc.strerror or str(exc) or "can't be read"
+        with lock:
+            if why:
+                unreadable[d] = why
+            base = folder if folder.endswith(sep) else folder + sep
+            new_dirs = []
+            add_name, add_parent, add_flags, add_size, add_mtime, add_alloc, add_device = appends
+            for name, fl, sz, mt, al, dv in listing:
+                if fl & DIR and not fl & LINK:
+                    child = base + name
+                    if os.path.normcase(child) not in skip_set:    # skipped ones stay listed, unentered
+                        sub = add_folder(child)
+                        add_device(dv)
+                        dir_entry[sub] = len(names)
+                        new_dirs.append(sub)
+                add_name(name)
+                add_parent(d)
+                add_flags(fl)
+                add_size(sz)
+                add_mtime(mt)
+                if add_alloc is not None:
+                    add_alloc(al)
+            count = len(names)
+            status.entries = count
+            status.folders += len(new_dirs)
+            status.bytes += sum(map(_size_of, listing))
+            status.current = folder
+        if progress is not None and (count - last_report[0] >= 20000 or time.monotonic() - last_report[1] >= 0.25):
+            last_report[0], last_report[1] = count, time.monotonic()
+            progress(status)
+        return new_dirs
 
-    threads = [threading.Thread(target=work, name=f"px-index-{k}", daemon=True) for k in range(max(1, workers))]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    walk_folders([0], read, workers, token, name="px-index")
     if token is not None and token.cancelled:
         raise Cancelled()
     return cols.index(sep, now or time.time())

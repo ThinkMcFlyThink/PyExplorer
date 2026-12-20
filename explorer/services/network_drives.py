@@ -31,7 +31,6 @@ DWORD, LPWSTR = ctypes.c_uint32, ctypes.c_wchar_p       # (wintypes.DWORD is 8 b
 OK = 0
 LOGIN_FAILED = {5, 86, 1244, 1311, 1312, 1326, 1327, 1330, 1331, 1907, 1909, 2202}
 IN_USE = {2401, 2404}                                   # files on the drive are open
-OTHER_LOGIN = 1219                                      # this server is in use with another user name
 NOT_CONNECTED, ALREADY_REMEMBERED = 2250, 1202
 MESSAGES = {
     5: "The server refused access: check the user name and password",

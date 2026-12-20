@@ -296,10 +296,11 @@ spin(timeout=0.2)
 check(tab.qmodel.badge_overlays and tab.qmodel.data(index, Qt.ItemDataRole.DecorationRole).cacheKey() != plain,
       "Icons view: the badges are on the icons again")
 ctx.commands.set_view_mode("details")
-ctx.commands.toggle_column("badges")
+columns = ctx.settings.get("view.visible_columns")
+ctx.settings.set("view.visible_columns", [c for c in columns if c != "badges"])
 spin(timeout=0.2)
 check("badges" not in tab.qmodel.columns and tab.qmodel.badge_overlays, "without the column: back on the icons")
-ctx.commands.toggle_column("badges")
+ctx.settings.set("view.visible_columns", columns)
 
 print("the speed graph")
 from explorer.ui.transfers.speed_plot import clean_samples, monotone_path  # noqa: E402
@@ -427,10 +428,6 @@ check(ctx.settings.get("view.visible_columns")[-1] == "status" and "status" in t
 QTest.mouseClick(listing.viewport(), L, NOMOD, row_point(0))
 check(ctx.settings.get("view.visible_columns")[0] == "name", "Name can't be hidden")
 popup.close()
-ctx.commands.toggle_column("badges")
-check("badges" not in ctx.settings.get("view.visible_columns"), "hidden from the menu...")
-ctx.commands.toggle_column("badges")
-check(ctx.settings.get("view.visible_columns")[1] == "badges", "...and shown again near its usual place")
 from explorer.core import settings_schema as schema  # noqa: E402
 from explorer.ui.settings.editors import make_editor  # noqa: E402
 setting = next(s for _p, _g, s in schema.all_settings() if s.key == "view.visible_columns")
@@ -452,15 +449,15 @@ ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "mod
 
 print("every list with columns arranges them the same way (ui/columns.py)")
 from PySide6.QtWidgets import QAbstractItemView, QTableView  # noqa: E402
-from explorer.ui.compress.controller import CompressWindow  # noqa: E402
 from explorer.ui.compress.panel import CompressPanel  # noqa: E402
+from explorer.ui.utility.hosted import PanelWindow  # noqa: E402
 ctx.commands.open_history()
 ctx.commands.open_activity()
 ctx.commands.open_rename([os.path.join(root, "notes.txt")])
 ctx.commands.open_transfers()
 ctx.commands.open_disk_usage(root)
 ctx.commands.open_duplicates([root])
-compress = CompressWindow(ctx)
+compress = PanelWindow(ctx, "Compress", "archives.window_geometry")
 compress.set_panel(CompressPanel(ctx, compress))
 compress.show()
 spin(timeout=0.6)
@@ -547,11 +544,9 @@ ctx.commands.paste(dest)
 check(spin(lambda: selected_names() == ["a (2).txt", "b (2).txt", "pics"], 15),
       "...under the names they got (Keep both; a folder is merged into the one there)")
 os.remove(os.path.join(dest, "a (2).txt"))
-ctx.settings.set("transfers.engine", "simple")
 tab.view.select_paths([os.path.join(dest, "old.txt")])
 ctx.commands.start_transfer([os.path.join(src_dir, "a.txt")], dest, move=False)
-check(spin(lambda: selected_names() == ["a (2).txt"], 15), "...with the simple copier too")
-ctx.settings.set("transfers.engine", "pyexplorer")
+check(spin(lambda: selected_names() == ["a (2).txt"], 15), "...one file alone too")
 ctx.commands._select_arrived([(tab, frozenset({os.path.join(dest, "something else")}))], dest,
                              [os.path.join(dest, "old.txt")])
 spin(timeout=0.3)

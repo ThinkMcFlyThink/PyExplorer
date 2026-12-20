@@ -315,9 +315,6 @@ PAGES: List[Page] = [
     )),
     Page("transfers", "Transfers", "transfer", "Copying and moving files (Ctrl+J).", groups=(
         G("Copying", (
-            S("transfers.engine", "Copy and move with", "", kind="choice",
-              options=(("pyexplorer", "PyExplorer's transfer window (verified, per-file results)"),
-                       ("simple", "The simple copier (status bar only, no verification)"))),
             S("transfers.verify", "Verify every file", "Each copy is read back and compared with a checksum of the "
               "original.", keywords="checksum"),
             S("transfers.algorithm", "Checksum", "", kind="choice",

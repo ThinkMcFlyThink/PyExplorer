@@ -1,10 +1,10 @@
 """
 Tests that copying, moving and renaming never lose what was there before
-(services/safe_replace.py, used by services/transfer_engine.py and services/fileops.py).
+(services/safe_replace.py, used by services/transfer_engine.py and services/group_copy.py).
 
     python tests/test_safe_replace.py
 
-Everything runs with both ways of copying (the transfer window's engine and the simple one):
+Everything runs with both ways small files go (in groups, and one at a time):
 1. Replacing a file: cancelled, failing, a full drive, a bad copy - the old version stays, whole,
    and nothing is left beside it. When it works: the new content, date and permissions.
 2. Moving a folder onto one of the same name merges them; files in both are asked about.
@@ -29,14 +29,12 @@ os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-safe-")
 from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.tasks import JobManager, TaskRunner, UIDispatcher  # noqa: E402
 from explorer.core.transfer_model import TransferLog  # noqa: E402
-from explorer.services import fileops as fileops_module  # noqa: E402
 from explorer.services.fileops import FileOperations  # noqa: E402
 from explorer.services.transfer_engine import TransferEngine  # noqa: E402
 from explorer.vfs.local import LocalFileSystem  # noqa: E402
 from explorer.vfs.sftp import CredentialsProvider, SFTPFileSystem  # noqa: E402
 
 POSIX = os.name == "posix"
-fileops_module.FAST_LOCAL_COPY_LIMIT = 1                    # (so the simple engine copies in pieces, as a server's)
 
 
 def check(cond, message):
@@ -68,37 +66,34 @@ def ask(src, dst):
     return answer["choice"], False
 
 
-engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: {"verify": True, "algorithm": "blake2b"}, ask,
+options = {"verify": True, "algorithm": "blake2b", "small_files": "auto"}
+engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: dict(options), ask,
                         lambda folders: None, lambda kind, items: None, lambda ev, t: None)
-ops = FileOperations(vfs, runner, jobs, ask, lambda title, errors: problems.extend(errors), lambda folders: None)
+ops = FileOperations(vfs, runner, jobs, lambda title, errors: problems.extend(errors), lambda folders: None)
 
 
 class Run:
-    """One copy or move with either engine."""
+    """One copy or move, its small files one way or the other."""
 
     def __init__(self, which, sources, dest, move):
         asked.clear(), problems.clear()
-        self.which, self.result = which, []
-        if which == "window":
-            self.t = engine.start(sources, dest, move)
-        else:
-            self.job = ops.transfer(sources, dest, move, on_done=self.result.append)
+        options["small_files"] = "auto" if which == "in groups" else "one"
+        self.t = engine.start(sources, dest, move)
 
     def cancel(self):
-        engine.cancel(self.t) if self.which == "window" else self.job.token.cancel()
+        engine.cancel(self.t)
 
     def wait(self):
         end = time.time() + 20
-        while time.time() < end and (self.t.active if self.which == "window" else not self.result):
+        while time.time() < end and self.t.active:
             disp.pump_once()
             time.sleep(0.002)
         for _ in range(20):
             disp.pump_once()
-        if self.which == "window":
-            assert not self.t.active
-            problems.extend(f.error for f in self.t.files if f.error and f.state in ("failed", "verify_failed"))
-            if self.t.state in ("no_space", "error"):
-                problems.append(self.t.message)
+        assert not self.t.active
+        problems.extend(f.error for f in self.t.files if f.error and f.state in ("failed", "verify_failed"))
+        if self.t.state in ("no_space", "error"):
+            problems.append(self.t.message)
         return self
 
 
@@ -159,10 +154,10 @@ def normal():
 
 
 OLD, NEW = b"the old version", b"N" * 700_000
-ENGINES = ("window", "simple")
+ENGINES = ("in groups", "one at a time")
 
 for which in ENGINES:
-    print(f"replacing a file ({'the transfer window' if which == 'window' else 'the simple engine'})")
+    print(f"replacing a file ({which})")
     for move in (False, True):
         word = "move" if move else "copy"
         real_same = LocalFileSystem.same_volume
@@ -246,13 +241,13 @@ class BadDrive(Full):
 
 
 LocalFileSystem.open_new = lambda self, p, private=False: BadDrive(real_new(self, p, private))
-run = Run("window", [P("new", "a.bin")], P("there"), False).wait()
+run = Run("in groups", [P("new", "a.bin")], P("there"), False).wait()
 normal()
 check(tree(P("there")) == {"a.bin": OLD} and run.t.files[0].state == "verify_failed" and "was kept" in run.t.files[0].error,
       "a copy that came out different: thrown away, the old version kept")
 reading(".part", lambda n: (time.sleep(0.01), run2[0].cancel() if n == 3 else None))
 run2 = []
-run2.append(Run("window", [P("new", "a.bin")], P("there"), False))
+run2.append(Run("in groups", [P("new", "a.bin")], P("there"), False))
 run2[0].wait()
 normal()
 check(run2[0].t.state == "cancelled" and tree(P("there")) == {"a.bin": OLD}, "cancelled while it is being checked: the same")

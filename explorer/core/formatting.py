@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from typing import Optional
 
 # size units: (divisor, unit names)
 SIZE_UNITS = {
@@ -93,8 +94,21 @@ def example_time(pattern: str) -> str:
         return pattern
 
 
-def items_label(count: int) -> str:
-    return f"{count:,} item" + ("" if count == 1 else "s")
+def plural(n: int, word: str, more: str = "") -> str:
+    """(1, "file") -> "1 file"; (1200, "file") -> "1,200 files"; with ``more`` "+": "1,200+ files"."""
+    return f"{n:,}{more} {word}" + ("" if n == 1 and not more else "s")
+
+
+def time_taken(seconds: Optional[float]) -> str:
+    """42 -> "42 s"; 3727 -> "1 h 02 min". (How long a film is: services/metadata/tools.duration.)"""
+    if seconds is None:
+        return ""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60:02d} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
 
 
 def elapsed(start: float) -> str:

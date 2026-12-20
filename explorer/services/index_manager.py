@@ -38,8 +38,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from ..core.paths import is_inside, make_private
 from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
-from ..core.tasks import CancelToken
-from .file_index import (DIR, HIDDEN, LINK, BuildStatus, Cancelled, FileIndex, build_from_entries, build_local,
+from ..core.tasks import Cancelled, CancelToken
+from .file_index import (DIR, HIDDEN, LINK, BuildStatus, FileIndex, build_from_entries, build_local,
                          seconds)
 from .walker import auto_workers, parallel_walk
 

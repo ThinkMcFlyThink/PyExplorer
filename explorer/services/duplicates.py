@@ -57,48 +57,45 @@ Merging copies of a folder
     plan.check_contents(token, progress)                      # quick: size and date, a sample where dates differ
     plan.check_contents(token, progress, full=True)           # checksums, and renamed / moved files found
     d = plan.decide(entry, target, rule, picks)               # what the merged folder keeps of one file
-    ops = plan.operations(target, rule, naming, picks)        # the copies and trips to the trash
+    steps = plan.operations(target, rule, naming, picks)      # the copies and trips to the trash
+    plan.work(steps, roots[target], old)                      # ...for the copy engine, which carries them out
+
+Reading the copies side by side is services/lineup.py, shared with Sync.
 
 TEST BUILD: ``CHANGES_ENABLED`` is False. Everything is worked out and shown, but nothing that
-changes files runs: ``execute_*`` refuse unless called with ``force=True`` (the tests do that,
-on files of their own).
+changes files runs: ``work``, ``trash_work`` and ``execute_hard_links`` refuse unless called with
+``force=True`` (the tests do that, on files of their own).
 """
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import os
 import re
 import stat as stat_mod
-import threading
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
-
-from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from ..core import cloud
-from ..core.fileinfo import EXT_CATEGORY
-from ..core.tasks import Cancelled
+from ..core.fileinfo import EXT_CATEGORY, ext_of
+from ..core.paths import folder_key, is_inside, name_of, separators
+from ..core.tasks import Cancelled, Pause
+from ..core.transfer_model import FileItem
+from ..vfs.local import LocalFileSystem
+from . import hashing
 from .disk_usage import Node
-
-try:                                     # (optional: much less work for the processor than BLAKE2b)
-    import xxhash as _xxhash
-except ImportError:                      # pragma: no cover - depends on what is installed
-    _xxhash = None
+from .hashing import PART
+from .lineup import SAME_TIME, UNREADABLE, Entry, Side, Version, check_unchanged, line_up, read_checksums
+from .old_versions import OldVersions
+from .transfer_engine import Leg, Plan
 
 # Merging, trashing, moving and linking are worked out but never carried out (a test build).
 CHANGES_ENABLED = False
 
-HASH_NAME = "xxHash3" if _xxhash is not None else "BLAKE2b"
-READERS = 4                              # files read at once by the full check (disks answer faster)
-SAME_TIME = 2.0                          # seconds: FAT and some copy tools keep times to 2 s
-
+LOCAL = LocalFileSystem()
 DEFAULT_IGNORE = ("Thumbs.db", "desktop.ini", ".DS_Store", "._*", ".localized", "ehthumbs.db")
 MAX_COPIES_PER_FILE = 32         # a key found more often than this (LICENSE, index.js...) doesn't vote
-PART = 64 * 1024                 # bytes read at each end of a file in the second pass
-CHUNK = 1024 * 1024
 ALL = 0.999                      # "all of it" (sizes add up in floating point)
 CONTAINED_AT_LEAST = 0.5         # all of one folder in another: a match when it is at least half its size
 
@@ -237,12 +234,6 @@ class _Tree:
         for _ in range(dl - du):
             node = node.parent
         return node is upper
-
-    def place_of(self, node: Node) -> Node:
-        while node.parent is not None and node not in self.root_set:
-            node = node.parent
-        return node
-
 
 def _pair(x: Node, y: Node) -> Tuple[Node, Node]:
     return (x, y) if id(x) < id(y) else (y, x)
@@ -550,7 +541,7 @@ def _subfolders(parents: List[Node]) -> set:
     return {_norm_name(d.name) for p in parents for d in p.dirs}
 
 
-def _files_below(tree_or_none, node: Node, ignore: Ignore, skip: Optional[Node] = None):
+def _files_below(node: Node, ignore: Ignore, skip: Optional[Node] = None):
     """(relative path, size, path) of every file that counts below ``node`` (``skip``: a folder left out)."""
     stack = [(node, "")]
     while stack:
@@ -573,7 +564,7 @@ def _group(tree: _Tree, ignore: Ignore, members: List[Node], content: Optional[D
     for i, m in enumerate(members):
         skip = members[1] if inside and i == 0 else None
         own: Dict[tuple, int] = {}
-        for rel, size, path in _files_below(tree, m, ignore, skip):
+        for rel, size, path in _files_below(m, ignore, skip):
             if content is not None and path in content:
                 key = ("c", size, content[path])
             else:
@@ -625,10 +616,9 @@ def verify_match(match: FolderMatch, token=None, progress: Optional[Callable[[in
     compared with checksums. Files that differ no longer count as the same."""
     ignore = ignore or Ignore()
     members = match.members
-    tree = _Tree(members, ignore)
     per: List[Dict[tuple, str]] = []
     for m in members:
-        per.append({(os.path.normcase(rel), size): path for rel, size, path in _files_below(tree, m, ignore)})
+        per.append({(os.path.normcase(rel), size): path for rel, size, path in _files_below(m, ignore)})
     every = set(per[0]).intersection(*per[1:])
     total = sum(k[1] for k in every) * len(members) or 1
     done = 0
@@ -637,7 +627,7 @@ def verify_match(match: FolderMatch, token=None, progress: Optional[Callable[[in
         digests = set()
         for own in per:
             try:
-                digests.add(checksum(own[key], token))
+                digests.add(hashing.checksum(own[key], token))
             except OSError:
                 digests.add(None)
             done += key[1]
@@ -652,99 +642,6 @@ def verify_match(match: FolderMatch, token=None, progress: Optional[Callable[[in
             match.kind = "similar"
     match.checked = "content" if not differ else "differs"
     return match
-
-
-# ======================================================================
-# Reading files: checksums
-# ======================================================================
-def partial_hash(path: str, size: int) -> bytes:
-    """The first and last 64 KB (the whole file, when that's all it is)."""
-    h = hashlib.blake2b(digest_size=16)
-    with open(path, "rb") as fh:
-        if size <= 2 * PART:
-            h.update(fh.read())
-        else:
-            h.update(fh.read(PART))
-            fh.seek(-PART, os.SEEK_END)
-            h.update(fh.read(PART))
-    return h.digest()
-
-
-def new_hash():
-    """The checksum used for whole files: xxHash3 (128 bits) when installed, else BLAKE2b."""
-    return _xxhash.xxh3_128() if _xxhash is not None else hashlib.blake2b(digest_size=32)
-
-
-def full_hash(path: str, token=None, read: Optional[Callable[[int], None]] = None, pause=None) -> bytes:
-    """The checksum of the whole file (read now; see checksum() for the remembered one)."""
-    h = new_hash()
-    with open(path, "rb") as fh:
-        while True:
-            if token is not None and token.cancelled:
-                raise Cancelled()
-            if pause is not None:
-                pause.wait()
-            block = fh.read(CHUNK)
-            if not block:
-                break
-            h.update(block)
-            if read is not None:
-                read(len(block))
-    return h.digest()
-
-
-_CACHE: Dict[tuple, bytes] = {}
-_CACHE_LOCK = threading.Lock()
-CACHE_MAX = 500_000
-
-
-def checksum(path: str, token=None, read: Optional[Callable[[int], None]] = None, pause=None,
-             reads: Optional[List[int]] = None) -> bytes:
-    """The whole file's checksum, remembered for the session by (path, size, time): a file Verify,
-    Files or a merge has read isn't read again while it is unchanged. ``reads``: bytes really read
-    are added to reads[0]."""
-    st = os.stat(path)
-    key = (path, st.st_size, st.st_mtime_ns)
-    with _CACHE_LOCK:
-        hit = _CACHE.get(key)
-    if hit is not None:
-        if read is not None:
-            read(st.st_size)
-        return hit
-    digest = full_hash(path, token, read, pause)
-    if reads is not None:
-        reads[0] += st.st_size
-    with _CACHE_LOCK:
-        if len(_CACHE) >= CACHE_MAX:
-            _CACHE.clear()
-        _CACHE[key] = digest
-    return digest
-
-
-def forget_checksums() -> None:
-    with _CACHE_LOCK:
-        _CACHE.clear()
-
-
-class Pause:
-    """Pause / resume a running search (the worker waits between files)."""
-
-    def __init__(self) -> None:
-        self._go = threading.Event()
-        self._go.set()
-
-    def pause(self) -> None:
-        self._go.clear()
-
-    def resume(self) -> None:
-        self._go.set()
-
-    @property
-    def paused(self) -> bool:
-        return not self._go.is_set()
-
-    def wait(self) -> None:
-        self._go.wait()
 
 
 # ======================================================================
@@ -792,7 +689,6 @@ class FilesProgress:
     files: int = 0                            # files looked at (stage 1)
     candidates: int = 0                       # same size as another (after stage 1)
     after_part: int = 0                       # still alike after stage 2
-    part_read: int = 0                        # bytes read in stage 2
     full_total: int = 0                       # bytes to read in stage 3
     full_read: int = 0
     stage_seconds: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
@@ -866,8 +762,7 @@ def find_duplicate_files(roots: Sequence[Node], options: Optional[FileOptions] =
                 if not opts.hidden and _hidden_name(name):
                     continue
                 if opts.kind != "all":
-                    dot = name.rfind(".")
-                    if EXT_CATEGORY.get(name[dot + 1:].lower() if dot > 0 else "", "other") != opts.kind:
+                    if EXT_CATEGORY.get(ext_of(name), "other") != opts.kind:
                         continue
                 by_size[size].append((node, i))
             check()
@@ -906,10 +801,9 @@ def find_duplicate_files(roots: Sequence[Node], options: Optional[FileOptions] =
                 by_part[(size, b"link:" + seen_inodes[inode].path.encode("utf-8", "replace"))].append(copy)
                 continue
             try:
-                part = partial_hash(path, size)
+                part = hashing.partial_hash(path, size)
             except OSError:
                 continue
-            p.part_read += min(size, 2 * PART)
             if inode is not None:
                 seen_inodes[inode] = copy
             by_part[(size, part)].append(copy)
@@ -948,7 +842,7 @@ def find_duplicate_files(roots: Sequence[Node], options: Optional[FileOptions] =
             for c in real:
                 p.current = c.path
                 try:
-                    buckets[checksum(c.path, token, read, pause)].append(c)
+                    buckets[hashing.checksum(c.path, token, read, pause)].append(c)
                 except OSError:
                     continue
         for digest, same in buckets.items():
@@ -999,33 +893,10 @@ NAMINGS = (("letter", "add the copy's letter: report (B).pdf"), ("date", "add th
            ("folder", "put them in a folder: Other versions\\B\\report.pdf"))
 
 
-@dataclass
-class Version:
-    path: str
-    size: int
-    mtime: float
-    digest: Optional[bytes] = None            # the whole file's checksum (the full check)
-    sample: Optional[bytes] = None            # the first and last 64 KB (the quick check, where dates differ)
-    inode: Optional[tuple] = None             # (device, inode): two hard links are one file
-
-
-@dataclass
-class Entry:
-    """A file or folder of the merged folder: what each copy has at that place."""
-    rel: str
-    name: str
-    is_dir: bool
-    versions: List[Optional[Version]]
-    ignored: bool = False
-    children: List["Entry"] = field(default_factory=list)
-    parent: Optional["Entry"] = None
-
-    def has(self, i: int) -> bool:
-        return self.versions[i] is not None
-
-    @property
-    def present(self) -> List[int]:
-        return [i for i, v in enumerate(self.versions) if v is not None]
+class MergeEntry(Entry):
+    """A file or folder of the merged folder: what each copy has at that place. (``left_out``: a file on
+    the Ignore list.)"""
+    __slots__ = ()
 
     @property
     def size(self) -> int:
@@ -1033,49 +904,10 @@ class Entry:
             return sum(c.size for c in self.children)
         return max((v.size for v in self.versions if v is not None), default=0)
 
-    def size_groups(self) -> List[List[int]]:
-        """The copies that have this file, grouped by size (different sizes are never the same file)."""
-        groups: Dict[int, List[int]] = {}
-        for i in self.present:
-            groups.setdefault(self.versions[i].size, []).append(i)
-        return list(groups.values())
-
-    @staticmethod
-    def _group_level(vs: List["Version"]) -> str:
-        if all(v.digest is not None for v in vs):
-            return "d"
-        if all(v.sample is not None for v in vs):
-            return "q"
-        return "s"
-
-    def content_ids(self) -> List[Optional[tuple]]:
-        """What each copy holds, as surely as is known. Copies of different sizes differ; among copies of
-        one size: the checksums when all are known, else the 64 KB samples, else the time (within 2 s)."""
-        out: List[Optional[tuple]] = [None] * len(self.versions)
-        for idx in self.size_groups():
-            vs = [self.versions[i] for i in idx]
-            if len(idx) == 1:
-                out[idx[0]] = ("z", vs[0].size, idx[0])
-                continue
-            level = self._group_level(vs)
-            firsts: List[float] = []
-            for i, v in zip(idx, vs):
-                if level == "d":
-                    out[i] = ("d", v.digest)
-                elif level == "q":
-                    out[i] = ("q", v.size, v.sample)
-                else:
-                    when = next((t for t in firsts if abs(t - v.mtime) <= SAME_TIME), None)
-                    if when is None:
-                        firsts.append(v.mtime)
-                        when = v.mtime
-                    out[i] = ("s", v.size, when)
-        return out
-
     def level(self) -> str:
         """How surely the copies of this file are known to be the same or not: d (checksums) | q (a sample)
         | s (size and date) - the weakest of its groups of one size - or z (no two of one size: they differ)."""
-        levels = [self._group_level([self.versions[i] for i in idx]) for idx in self.size_groups() if len(idx) > 1]
+        levels = [self.group_level(self.versions[i] for i in idx) for idx in self.size_groups() if len(idx) > 1]
         if not levels:
             return "z"
         return "s" if "s" in levels else "q" if "q" in levels else "d"
@@ -1100,12 +932,14 @@ class Entry:
         sure = level == "d" or len({ids[i] for i in present}) == len(present)
         return (f"different ({method})", sure)
 
-    def walk(self) -> Iterable["Entry"]:
-        stack = [self]
-        while stack:
-            e = stack.pop()
-            yield e
-            stack.extend(reversed(e.children))
+
+class Step(NamedTuple):
+    """One thing a merge does."""
+    kind: str                         # copy | replace (the old one goes to the trash) | trash
+    path: str                         # from, or what goes to the trash
+    to: str = ""
+    version: Optional[Version] = None          # what is copied
+    old: Optional[Version] = None              # what is replaced, or goes: only if it is still like that
 
 
 @dataclass
@@ -1134,6 +968,7 @@ class MergePlan:
         self.checked = False                       # compared well enough to decide (the quick check done)
         self.level = "none"                        # none | quick | full (checksums; renamed / moved found)
         self.errors: List[str] = []
+        self.passed_over: List[str] = []           # links and special files: they aren't merged
         self.read_bytes = 0                        # bytes read to compare (not counting remembered checksums)
         self._moved: List[List[Tuple["Entry", int]]] = []     # the same content at more than one place
         self._same_as: Dict[int, Dict[str, Tuple["Entry", int, bool]]] = {}
@@ -1145,72 +980,27 @@ class MergePlan:
     def nested(self) -> List[Tuple[int, int]]:
         """(outer, inner) copies that are one inside the other: they can't be merged (merging would
         move one to the trash with the other in it, or trash the folder it is merged into)."""
-        out = []
-        norm = [os.path.normcase(os.path.abspath(r)).rstrip("/\\") for r in self.roots]
-        for i, a in enumerate(norm):
-            for j, b in enumerate(norm):
-                if i != j and (b == a or b.startswith(a + os.sep)):
-                    out.append((i, j))
-        return out
+        keys = [folder_key(os.path.abspath(r)) for r in self.roots]
+        return [(i, j) for i, a in enumerate(keys) for j, b in enumerate(keys) if i != j and is_inside(b, a)]
 
     # -- reading --------------------------------------------------------------------------------
     @classmethod
     def read(cls, roots: Sequence[str], ignore: Optional[Ignore] = None, token=None) -> "MergePlan":
+        """Raises OSError if one of the copies can't be read at all."""
         ignore = ignore or Ignore(DEFAULT_IGNORE, 0)
         roots = list(roots)
-        n = len(roots)
-        top = Entry("", os.path.basename(roots[0].rstrip("/\\")) or roots[0], True, [None] * n)
-        plan = cls(roots, top, ignore)
-        for i, root in enumerate(roots):
-            try:
-                st = os.stat(root)
-            except OSError as exc:
-                plan.errors.append(f"{root}: {exc.strerror or exc}")
-                continue
-            top.versions[i] = Version(root, 0, st.st_mtime)
-            plan._read_into(top, root, i, n, token)
-        plan._sort(top)
+        lined = line_up([Side(LOCAL, root) for root in roots], token, MergeEntry,
+                        leave_out=lambda _rel, name, is_dir: not is_dir and ignore(name, 1 << 62))
+        plan = cls(roots, lined.top, ignore)
+        plan.errors = [f"{path}: {why}" for _i, path, why in lined.unread]
+        for folder in lined.top.walk():
+            for c in folder.children:
+                for i in c.present:
+                    if c.versions[i].odd and not c.is_dir:         # a link, a socket...
+                        plan.passed_over.append(c.versions[i].path)
+                        c.versions[i] = None
+            folder.children = [c for c in folder.children if c.present]
         return plan
-
-    def _read_into(self, entry: Entry, folder: str, i: int, n: int, token) -> None:
-        stack = [(entry, folder)]
-        while stack:
-            if token is not None and token.cancelled:
-                raise Cancelled()
-            e, path = stack.pop()
-            try:
-                with os.scandir(path) as it:
-                    items = list(it)
-            except OSError as exc:
-                self.errors.append(f"{path}: {exc.strerror or exc}")
-                continue
-            index = {_norm_name(c.name): c for c in e.children}
-            for de in items:
-                try:
-                    if de.is_symlink():
-                        continue
-                    st = de.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                is_dir = stat_mod.S_ISDIR(st.st_mode)
-                if not is_dir and not stat_mod.S_ISREG(st.st_mode):
-                    continue
-                key = _norm_name(de.name)
-                child = index.get(key)
-                if child is None or child.is_dir != is_dir:
-                    rel = (e.rel + os.sep if e.rel else "") + de.name
-                    child = Entry(rel, de.name, is_dir, [None] * n, parent=e)
-                    child.ignored = not is_dir and self.ignore(de.name, 1 << 62)
-                    e.children.append(child)
-                    index[key] = child
-                child.versions[i] = Version(de.path, 0 if is_dir else st.st_size, st.st_mtime,
-                                            inode=(st.st_dev, st.st_ino) if st.st_ino else None)
-                if is_dir:
-                    stack.append((child, de.path))
-
-    def _sort(self, entry: Entry) -> None:
-        for e in entry.walk():
-            e.children.sort(key=lambda c: (not c.is_dir, c.name.lower()))
 
     def files(self) -> Iterable[Entry]:
         return (e for e in self.top.walk() if not e.is_dir)
@@ -1224,11 +1014,11 @@ class MergePlan:
     def _to_sample(self) -> List[Tuple[Entry, List[Version]]]:
         out = []
         for e in self.files():
-            if e.ignored:
+            if e.left_out:
                 continue
             for idx in e.size_groups():
                 vs = [e.versions[i] for i in idx]
-                if len(vs) < 2 or Entry._group_level(vs) != "s":
+                if len(vs) < 2 or e.group_level(vs) != "s":
                     continue
                 if len({v.inode for v in vs}) == 1 and vs[0].inode is not None:
                     continue                               # hard links: one file
@@ -1240,11 +1030,11 @@ class MergePlan:
         """Files in more than one copy taken as the same without their checksums."""
         n = 0
         for e in self.files():
-            if e.ignored or len(e.present) < 2:
+            if e.left_out or len(e.present) < 2:
                 continue
             ids = e.content_ids()
             for idx in e.size_groups():
-                if len(idx) > 1 and Entry._group_level([e.versions[i] for i in idx]) != "d" and \
+                if len(idx) > 1 and e.group_level(e.versions[i] for i in idx) != "d" and \
                         len({ids[i] for i in idx}) < len(idx):
                     n += 1
                     break
@@ -1269,10 +1059,10 @@ class MergePlan:
                 if pause is not None:
                     pause.wait()
                 try:
-                    v.sample = partial_hash(v.path, v.size)
+                    v.sample = hashing.partial_hash(v.path, v.size)
                 except OSError as exc:
                     self.errors.append(f"{v.path}: {exc.strerror or exc}")
-                    v.sample = b"unreadable:" + v.path.encode("utf-8", "replace")
+                    v.sample = UNREADABLE + v.path.encode("utf-8", "replace")
                 done += min(v.size, 2 * PART)
                 self.read_bytes += min(v.size, 2 * PART)
                 if progress is not None:
@@ -1284,7 +1074,7 @@ class MergePlan:
             progress(total, total)
 
     def _check_full(self, token, progress, pause) -> None:
-        files = [e for e in self.files() if not e.ignored]
+        files = [e for e in self.files() if not e.left_out]
         jobs: Dict[int, Version] = {}                    # id(version) -> version, to checksum
         for e in files:                                  # 1. the same place, the same size, in two copies or more
             for idx in e.size_groups():
@@ -1307,7 +1097,7 @@ class MergePlan:
                 v = e.versions[i]
                 if v.sample is None and v.digest is None:
                     try:
-                        v.sample = partial_hash(v.path, v.size)
+                        v.sample = hashing.partial_hash(v.path, v.size)
                         self.read_bytes += min(size, 2 * PART)
                     except OSError as exc:
                         self.errors.append(f"{v.path}: {exc.strerror or exc}")
@@ -1319,52 +1109,20 @@ class MergePlan:
                         v = e.versions[i]
                         if v.digest is None:
                             jobs[id(v)] = v
-        todo = list(jobs.values())
-        # one read for hard links of one file
-        by_inode: Dict[tuple, List[Version]] = defaultdict(list)
-        for v in todo:
-            by_inode[v.inode or ("path", v.path)].append(v)
-        heads = [vs[0] for vs in by_inode.values()]
-        total = sum(v.size for v in heads) or 1
-        done = [0]
-        lock = threading.Lock()
-        reads = [0]
-
-        def read(k: int) -> None:
-            with lock:
-                done[0] += k
-            if progress is not None:
-                progress(done[0], total)
-
-        def one(v: Version) -> None:
-            try:
-                v.digest = checksum(v.path, token, read, pause, reads)
-            except Cancelled:
-                raise
-            except OSError as exc:
-                self.errors.append(f"{v.path}: {exc.strerror or exc}")
-                v.digest = b"unreadable:" + v.path.encode("utf-8", "replace")
-
-        with ThreadPoolExecutor(max_workers=READERS, thread_name_prefix="px-checksum") as pool:
-            for future in [pool.submit(one, v) for v in heads]:
-                future.result()
-        for vs in by_inode.values():
-            for v in vs[1:]:
-                v.digest = vs[0].digest
-        self.read_bytes += reads[0]
+        self.read_bytes += read_checksums(((None, v) for v in jobs.values()), token, progress, pause, self.errors)
         # the same content at more than one place
         where: Dict[bytes, List[Tuple[Entry, int]]] = defaultdict(list)
         for e in files:
             for i in e.present:
                 d = e.versions[i].digest
-                if d is not None and not d.startswith(b"unreadable:"):
+                if d is not None and not d.startswith(UNREADABLE):
                     where[d].append((e, i))
         self._moved = [items for items in where.values() if len({id(e) for e, _i in items}) > 1]
         self._same_as = {}
         self.checked = True
         self.level = "full"
         if progress is not None:
-            progress(total, total)
+            progress(1, 1)
 
     def same_as(self, target: int) -> Dict[str, Tuple["Entry", int, bool]]:
         """Files the kept copy lacks at their place but has (or will have) under another name or in
@@ -1395,7 +1153,7 @@ class MergePlan:
         """Each copy's share of everything (by size; ignored files left out)."""
         total, own = 0, [0] * self.count
         for e in self.files():
-            if e.ignored:
+            if e.left_out:
                 continue
             ids = e.content_ids()
             kinds: Dict[tuple, int] = {}
@@ -1410,7 +1168,7 @@ class MergePlan:
         """(files in every copy, files in any copy, bytes in every copy, bytes in any copy)."""
         fa = fy = ba = by = 0
         for e in self.files():
-            if e.ignored:
+            if e.left_out:
                 continue
             fy += 1
             by += e.size
@@ -1424,7 +1182,7 @@ class MergePlan:
         """(files only this copy has, their bytes, files where this copy has the newest version)."""
         files = size = newest = 0
         for e in self.files():
-            if e.ignored:
+            if e.left_out:
                 continue
             if e.present == [i]:
                 files += 1
@@ -1471,7 +1229,7 @@ class MergePlan:
         differ = len(kinds) > 1
         t = target
         L = LETTERS
-        if e.ignored:
+        if e.left_out:
             return Decision("ign", [t] if e.has(t) else [], "On the Ignore list: left as it is")
         if not differ:
             src = t if e.has(t) else (has[0] if has else t)
@@ -1536,58 +1294,68 @@ class MergePlan:
             return os.path.join("Other versions", LETTERS[i], name)
         return f"{stem} ({LETTERS[i]}){ext}"
 
-    def folder_summary(self, e: Entry, target: int, rule: str, picks=None) -> Tuple[int, int, int, int]:
-        """(files that differ, files copied in, files left out, files waiting) below a folder."""
-        diff = copy = out = waiting = 0
-        for f in e.walk():
-            if f.is_dir:
-                continue
-            d = self.decide(f, target, rule, picks)
-            if d.waiting:
-                waiting += 1
-            if d.kind == "diff":
-                diff += 1
-            elif d.kind == "copy":
-                copy += 1
-            elif d.kind == "out":
-                out += 1
-        return diff, copy, out, waiting
-
     # -- what merging does ---------------------------------------------------------------------------------
     def operations(self, target: int, rule: str = "newest", naming: str = "letter",
-                   picks: Optional[Dict[str, List[int]]] = None,
-                   into: Optional[str] = None) -> List[Tuple[str, str, str]]:
-        """The steps, in order: ("copy", from, to), ("replace", from, to) (the old one to the trash
-        first), ("trash", path, "") ... and last the other copies to the trash. ``into``: a new folder
-        that everything goes into (then every copy goes to the trash)."""
+                   picks: Optional[Dict[str, List[int]]] = None, into: Optional[str] = None) -> List[Step]:
+        """The steps, in order: the copies, what replaces another file, and last the other copies to the
+        trash. ``into``: a new folder that everything goes into (then every copy goes to the trash)."""
         dest_root = into or self.roots[target]
-        ops: List[Tuple[str, str, str]] = []
+        steps: List[Step] = []
         for e in self.files():
             d = self.decide(e, target, rule, picks, naming)
             if d.kind == "ign":
                 continue
             here = os.path.join(dest_root, e.rel)
+            there = e.versions[target] if into is None else None
             if d.kind == "out":
-                if e.has(target) and into is None:
-                    ops.append(("trash", e.versions[target].path, ""))
+                if there is not None:
+                    steps.append(Step("trash", there.path, "", None, there))
                 continue
             if not d.keep:
                 continue
             main = target if target in d.keep else d.keep[0]
-            if into is not None:
-                ops.append(("copy", e.versions[main].path, here))
-            elif main != target:
-                ops.append(("replace" if e.has(target) else "copy", e.versions[main].path, here))
+            if into is not None or main != target:
+                v = e.versions[main]
+                steps.append(Step("replace" if there is not None else "copy", v.path, here, v, there))
             for i in d.keep:
                 if i == main:
                     continue
                 extra = self.extra_name(e, i, naming)
                 folder = os.path.dirname(here) if naming != "folder" else os.path.join(dest_root, os.path.dirname(e.rel))
-                ops.append(("copy", e.versions[i].path, os.path.join(folder, extra)))
+                steps.append(Step("copy", e.versions[i].path, os.path.join(folder, extra), e.versions[i]))
         for i, root in enumerate(self.roots):
             if i != target or into is not None:
-                ops.append(("trash", root, ""))
-        return ops
+                steps.append(Step("trash", root))
+        return steps
+
+    def work(self, steps: Sequence[Step], dest: str, old: OldVersions, force: bool = False) -> Plan:
+        """The steps for the copy engine (transfer_engine.start_plan), which makes and checks every copy
+        before anything goes to the trash: one that fails, and nothing does. A copy of the folder goes
+        only if it is what was compared. ``dest``: the folder merged into."""
+        _allowed(force)
+        going = [s for s in steps if s.kind == "trash"]
+        for s in steps:
+            if s.to and any(is_inside(s.to, g.path) for g in going):
+                raise OSError(f"{s.to} would go to the trash after copying into it: nothing was done")
+        above = len(dest.rstrip(separators(dest))) + 1
+        files: List[FileItem] = []
+        made: set = set()
+        for s in steps:
+            if not s.to:
+                continue
+            for folder in _folders_to(dest, os.path.dirname(s.to)):
+                if folder not in made and not os.path.isdir(folder):
+                    files.append(FileItem(dest, folder, folder[above:] or name_of(dest), 0, True, action="mkdir", exact=True))
+                made.add(folder)
+            files.append(FileItem(s.path, s.to, s.to[above:], s.version.size, replace=s.old is not None,
+                                  mtime=s.version.mtime, exact=True, expect=s.old and (s.old.size, s.old.mtime)))
+        whole = {root: i for i, root in enumerate(self.roots)}
+
+        def unchanged(f: FileItem) -> None:
+            check_unchanged(LOCAL, self.top, whole[f.src], self.passed_over)
+
+        return Plan([Leg(dest, list(self.roots), files)], [_to_trash(g.path, g.old, g.path in whole) for g in going],
+                    old, unchanged)
 
     def summary(self, target: int, rule: str = "newest", picks=None) -> Tuple[int, int, int, int, int]:
         """(files copied in, bytes copied in, files replaced, bytes freed, files waiting)."""
@@ -1616,80 +1384,24 @@ def _allowed(force: bool) -> None:
         raise ChangesDisabled("Changes are switched off in this test build")
 
 
-def _copy_verified(src: str, dst: str, token=None) -> None:
-    """Copy one file and read both back: the copy must have the same checksum. Never overwrites."""
-    if os.path.lexists(dst):
-        raise FileExistsError(f"{dst} already exists")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    h = new_hash()
-    tmp = dst + ".pyx-part"
-    try:
-        with open(src, "rb") as fi, open(tmp, "wb") as fo:
-            while True:
-                if token is not None and token.cancelled:
-                    raise Cancelled()
-                block = fi.read(CHUNK)
-                if not block:
-                    break
-                h.update(block)
-                fo.write(block)
-            fo.flush()
-            os.fsync(fo.fileno())
-        if full_hash(tmp, token) != h.digest():
-            raise OSError(f"The copy of {src} doesn't match the original")
-        os.replace(tmp, dst)
-        st = os.stat(src)
-        os.utime(dst, (st.st_atime, st.st_mtime))
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+def _folders_to(top: str, folder: str) -> List[str]:
+    """``top`` and the folders from there down to ``folder``, which is in it."""
+    chain = [folder]
+    while chain[-1] != top and os.path.dirname(chain[-1]) != chain[-1]:
+        chain.append(os.path.dirname(chain[-1]))
+    return chain[::-1]
 
 
-def execute_merge(ops: List[Tuple[str, str, str]], trash: Callable[[str], None], token=None,
-                  progress: Optional[Callable[[int, int, str], None]] = None, force: bool = False) -> List[str]:
-    """Carry out ``MergePlan.operations``: copies (verified) and trips to the trash. Every copy is
-    made and checked BEFORE anything of the other copies goes to the trash; one failure and nothing
-    more is trashed. Returns the problems (empty: all done)."""
+def _to_trash(path: str, version=None, is_dir: bool = False) -> Tuple[str, FileItem]:
+    """(its folder, it) for Plan.removals. ``version``: what was seen there (anything with a size and a date)."""
+    seen = (version.size, version.mtime) if version is not None else None
+    return os.path.dirname(path), FileItem(path, "", name_of(path), seen[0] if seen else 0, is_dir, action="remove", expect=seen)
+
+
+def trash_work(old: OldVersions, files: Sequence[FileCopy] = (), folders: Sequence[str] = (), force: bool = False) -> Plan:
+    """Duplicate files (the Files tab) or folders to the trash, for the copy engine."""
     _allowed(force)
-    problems: List[str] = []
-    roots = [os.path.normcase(os.path.abspath(p)).rstrip("/\\") for kind, p, _d in ops if kind == "trash"]
-    dests = [os.path.normcase(os.path.abspath(d)) for kind, _s, d in ops if kind in ("copy", "replace")]
-    for d in dests:                                    # (never trash a folder something is copied into)
-        if any(d == r or d.startswith(r + os.sep) for r in roots):
-            return [f"{d} would be moved to the trash after copying into it: nothing was done."]
-    copies = [op for op in ops if op[0] in ("copy", "replace")]
-    trashing = [op for op in ops if op[0] == "trash"]
-    for n, (kind, src, dst) in enumerate(copies):
-        if progress:
-            progress(n, len(copies), dst)
-        try:
-            if kind == "replace" and os.path.lexists(dst):
-                trash(dst)
-            _copy_verified(src, dst, token)
-        except Cancelled:
-            raise
-        except OSError as exc:
-            problems.append(f"{dst}: {exc}")
-    if problems:
-        return problems + ["Nothing was moved to the trash, because not every copy could be made."]
-    for kind, path, _ in trashing:
-        try:
-            trash(path)
-        except OSError as exc:
-            problems.append(f"{path}: {exc}")
-    return problems
-
-
-def execute_trash(paths: Sequence[str], trash: Callable[[str], None], force: bool = False) -> List[str]:
-    """Duplicate files to the trash (the Files tab)."""
-    _allowed(force)
-    problems = []
-    for p in paths:
-        try:
-            trash(p)
-        except OSError as exc:
-            problems.append(f"{p}: {exc}")
-    return problems
+    return Plan([], [_to_trash(c.path, c) for c in files] + [_to_trash(path, is_dir=True) for path in folders], old)
 
 
 def execute_hard_links(pairs: Sequence[Tuple[str, str]], force: bool = False) -> List[str]:
@@ -1708,34 +1420,16 @@ def execute_hard_links(pairs: Sequence[Tuple[str, str]], force: bool = False) ->
     return problems
 
 
-def execute_move(paths: Sequence[str], folder: str, force: bool = False) -> List[str]:
-    """Move duplicate files into ``folder`` (never over a file there)."""
-    _allowed(force)
-    problems = []
-    for p in paths:
-        dst = os.path.join(folder, os.path.basename(p))
-        stem, ext = os.path.splitext(dst)
-        n = 2
-        while os.path.lexists(dst):
-            dst = f"{stem} ({n}){ext}"
-            n += 1
-        try:
-            os.replace(p, dst)
-        except OSError as exc:
-            problems.append(f"{p}: {exc}")
-    return problems
-
-
-def describe_ops(ops: List[Tuple[str, str, str]], limit: int = 12) -> str:
+def describe(steps: Sequence[Step], limit: int = 12) -> str:
     """The steps in words (the test build shows them instead of doing them)."""
     lines = []
-    for kind, a, b in ops[:limit]:
-        if kind == "copy":
-            lines.append(f"copy  {a}\n   →  {b}")
-        elif kind == "replace":
-            lines.append(f"replace  {b}\n   with  {a}")
+    for s in steps[:limit]:
+        if s.kind == "copy":
+            lines.append(f"copy  {s.path}\n   →  {s.to}")
+        elif s.kind == "replace":
+            lines.append(f"replace  {s.to}\n   with  {s.path}")
         else:
-            lines.append(f"to the trash  {a}")
-    if len(ops) > limit:
-        lines.append(f"… and {len(ops) - limit:,} more")
+            lines.append(f"to the trash  {s.path}")
+    if len(steps) > limit:
+        lines.append(f"… and {len(steps) - limit:,} more")
     return "\n".join(lines)

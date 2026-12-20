@@ -47,9 +47,12 @@ class FontCombo(QComboBox):
             self.addItem(family, family)
             if DB.WritingSystem.Latin in DB.writingSystems(family):
                 self.setItemData(self.count() - 1, QFont(family), Qt.ItemDataRole.FontRole)
-        index = self.findData(current or "")
-        if index < 0 and current:               # saved font no longer installed: say so, keep it
-            self.addItem(f"{current} (not installed)", current)
+        self.set_family(current)
+
+    def set_family(self, family: str) -> None:
+        index = self.findData(family or "")
+        if index < 0 and family:                # a saved font that isn't installed any more: say so, keep it
+            self.addItem(f"{family} (not installed)", family)
             index = self.count() - 1
         self.setCurrentIndex(max(0, index))
 

@@ -36,20 +36,18 @@ import stat as stat_mod
 import threading
 import time
 from array import array
-from collections import deque
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
+from ..core.fileinfo import ext_of
+from ..core.formatting import human_size
+from ..core.paths import name_of
 from ..core.platform_info import IS_LINUX, IS_WINDOWS
 from ..core.tasks import Cancelled
 from .file_index import DIR, LINK, MOUNT, SPECIAL
+from .walker import walk_folders
 
 SKIP_ON_LINUX = {"/proc", "/sys", "/dev", "/run", "/snap"}
 LARGEST = 1000                       # files kept in the "largest files" list
-
-
-def _ext(name: str) -> str:
-    dot = name.rfind(".")
-    return name[dot + 1:].lower() if dot > 0 else ""
 
 
 class Node:
@@ -72,12 +70,18 @@ class Node:
         self.error = ""              # why it couldn't be read, if it couldn't
         self.rows = None             # the interface's sorted rows (filled when first shown)
 
-    def own_size(self) -> int:
-        return sum(self.fsizes)
-
     def file_path(self, i: int) -> str:
         return os.path.join(self.path, self.fnames[i]) if "://" not in self.path else \
             self.path.rstrip("/") + "/" + self.fnames[i]
+
+    def add_up(self) -> None:
+        """Its totals, from its own files and its sub-folders' totals; the biggest sub-folder first."""
+        self.size = sum(self.fsizes) + sum(d.size for d in self.dirs)
+        self.alloc = sum(self.fallocs) + sum(d.alloc for d in self.dirs)
+        self.files = len(self.fnames) + sum(d.files for d in self.dirs)
+        self.folders = len(self.dirs) + sum(d.folders for d in self.dirs)
+        self.dirs.sort(key=lambda d: d.size, reverse=True)
+        self.rows = None
 
     def chain(self) -> List["Node"]:
         """This folder and every folder above it, top first."""
@@ -106,7 +110,7 @@ class Scan:
         self.local = fs is None or getattr(fs, "is_local", True)
         self.same_drive = same_drive
         self.workers = workers or (4 if self.local else 8)
-        name = os.path.basename(root.rstrip("/\\")) or root
+        name = name_of(root)
         self.root = Node(name, root, None)
         self.exts: Dict[str, List[int]] = {}
         self.largest: List[Tuple[int, Node, int]] = []
@@ -138,62 +142,26 @@ class Scan:
 
     def _walk(self, start, token, progress, every: float) -> None:
         """Read ``start`` (a Node, or a list of them) and everything below it."""
-        pending = deque(start if isinstance(start, list) else [start])
-        busy = [0]
-        cond = threading.Condition()
-        local_exts: List[Dict[str, List[int]]] = []
-        local_heaps: List[list] = []
-        failure: List[BaseException] = []
         last = [time.monotonic()]
 
-        def worker() -> None:
-            exts: Dict[str, List[int]] = {}
-            heap: list = []
-            local_exts.append(exts)
-            local_heaps.append(heap)
-            while True:
-                with cond:
-                    while not pending and busy[0]:
-                        cond.wait(0.1)
-                        if token is not None and getattr(token, "cancelled", False):
-                            break
-                    if (token is not None and getattr(token, "cancelled", False)) or failure:
-                        cond.notify_all()
-                        return
-                    if not pending:
-                        cond.notify_all()
-                        return
-                    node = pending.popleft()
-                    busy[0] += 1
-                try:
-                    children = self._read(node, exts, heap)
-                except BaseException as exc:          # noqa: BLE001 - reported once, the scan stops
-                    failure.append(exc)
-                    children = []
-                with cond:
-                    pending.extend(children)
-                    busy[0] -= 1
-                    cond.notify_all()
-                if progress is not None and time.monotonic() - last[0] >= every:
-                    last[0] = time.monotonic()
-                    self.current = node.path
-                    progress(self)
+        def read(node: Node, own) -> List[Node]:
+            children = self._read(node, *own)
+            if progress is not None and time.monotonic() - last[0] >= every:
+                last[0] = time.monotonic()
+                self.current = node.path
+                progress(self)
+            return children
 
-        threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, self.workers))]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        if failure:
-            raise failure[0]
+        own = walk_folders(start if isinstance(start, list) else [start], read, self.workers, token,
+                           lambda: ({}, []), "px-usage")
         if token is not None and getattr(token, "cancelled", False):
             raise Cancelled()
-        for exts in local_exts:                          # every thread kept its own; put them together
+        for exts, _heap in own:                          # every thread kept its own; put them together
             for ext, (size, count) in exts.items():
                 total = self.exts.setdefault(ext, [0, 0])
                 total[0] += size
                 total[1] += count
-        merged = self.largest + [item for heap in local_heaps for item in heap]
+        merged = self.largest + [item for _exts, heap in own for item in heap]
         self.largest = heapq.nlargest(LARGEST, merged, key=lambda item: item[0])
 
     def _read(self, node: Node, exts: Dict[str, List[int]], heap: list) -> List[Node]:
@@ -222,7 +190,7 @@ class Scan:
             node.fallocs.append(alloc)
             count += 1
             size_sum += size
-            ext = _ext(name)
+            ext = ext_of(name)
             slot = exts.get(ext)
             if slot is None:
                 exts[ext] = [size, 1]
@@ -283,23 +251,13 @@ class Scan:
             order.append(node)
             stack.extend(node.dirs)
         for node in reversed(order):                       # children before their parents
-            node.size = sum(node.fsizes) + sum(d.size for d in node.dirs)
-            node.alloc = sum(node.fallocs) + sum(d.alloc for d in node.dirs)
-            node.files = len(node.fnames) + sum(d.files for d in node.dirs)
-            node.folders = len(node.dirs) + sum(d.folders for d in node.dirs)
-            node.dirs.sort(key=lambda d: d.size, reverse=True)
-            node.rows = None
+            node.add_up()
         self.has_alloc = self.has_alloc or start.alloc > 0
 
     def _fix_up(self, node: Optional[Node]) -> None:
         """Totals of ``node`` and every folder above it, after something below changed."""
         while node is not None:
-            node.size = sum(node.fsizes) + sum(d.size for d in node.dirs)
-            node.alloc = sum(node.fallocs) + sum(d.alloc for d in node.dirs)
-            node.files = len(node.fnames) + sum(d.files for d in node.dirs)
-            node.folders = len(node.dirs) + sum(d.folders for d in node.dirs)
-            node.dirs.sort(key=lambda d: d.size, reverse=True)
-            node.rows = None
+            node.add_up()
             node = node.parent
 
     def rescan(self, node: Node, token=None) -> Node:
@@ -352,7 +310,7 @@ class Scan:
             node = stack.pop()
             stack.extend(node.dirs)
             for name, size in zip(node.fnames, node.fsizes):
-                slot = exts.setdefault(_ext(name), [0, 0])
+                slot = exts.setdefault(ext_of(name), [0, 0])
                 slot[0] += size
                 slot[1] += 1
         self.exts = exts
@@ -397,7 +355,7 @@ def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
     dirs, dir_entry, parent, flags, sep = idx.dirs, idx.dir_entry, idx.parent, idx.flags, idx.sep
     # Every name at once is quickest for a whole index; for a folder deep inside a big
     # one (the whole computer), fetch just the names below it.
-    name_of = idx.names().__getitem__ if d0 == 0 else idx.name
+    named = idx.names().__getitem__ if d0 == 0 else idx.name
     nodes: List[Optional[Node]] = [None] * len(dirs)
     nodes[d0] = scan.root
     for d in range(d0 + 1, len(dirs)):                     # a folder's id is above its parent's
@@ -413,7 +371,7 @@ def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
         path = dirs[d]
         if IS_LINUX and path in SKIP_ON_LINUX:
             continue
-        node = Node(name_of(i), path, up)
+        node = Node(named(i), path, up)
         up.dirs.append(node)
         nodes[d] = node
     if cancelled():
@@ -434,19 +392,18 @@ def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
         f = flags[i]
         if f & not_a_file:
             if f & DIR and not f & LINK and not entered[i] and not (same_drive and f & MOUNT):
-                name = name_of(i)
+                name = named(i)
                 path = (node.path if node.path.endswith(sep) else node.path + sep) + name
                 if not (IS_LINUX and path in SKIP_ON_LINUX):
                     gap = Node(name, path, node)           # left out by the index: read it now
                     node.dirs.append(gap)
                     gaps.append(gap)
             continue
-        name, size = name_of(i), sizes[i]
+        name, size = named(i), sizes[i]
         node.fnames.append(name)
         node.fsizes.append(size)
         node.fallocs.append(allocs[i] if allocs is not None else 0)
-        dot = name.rfind(".")
-        ext = name[dot + 1:].lower() if dot > 0 else ""
+        ext = ext_of(name)
         slot = exts.get(ext)
         if slot is None:
             exts[ext] = [size, 1]
@@ -485,3 +442,47 @@ def _below(node: Node, top: Node) -> bool:
             return True
         node = node.parent
     return False
+
+
+def load_tree(fs, root: str, token, indexes=None, report: Callable[[str], None] = lambda text: None,
+              fresh: bool = False, updating: bool = False) -> Tuple[Scan, bool]:
+    """(the folder tree of ``root``, whether it is older than Settings allows): for every utility that
+    looks at whole folders. ``indexes``: the search indexes (services/index_manager.IndexManager), to
+    share what is read with Search - then it comes from an index that holds the folder, without
+    reading the disk, and what has to be read becomes an index Search uses. Without it the disk is
+    read for this alone. ``fresh``: read the disk now. ``updating``: it is on show already.
+    ``report(text)``: progress. Blocking: run it in a worker. Raises Cancelled / OSError."""
+    remote = None if fs.is_local else fs
+    lead = ["Reading the disk again · " if updating else "Read "]
+
+    def tell(files: int, folders: int, size: int, current: str) -> None:
+        report(f"{lead[0]}{files:,} files in {folders:,} folders ({human_size(size)}) · {current}")
+
+    def scanning(s: Scan) -> None:
+        tell(s.files, s.folders, s.bytes, s.current)
+
+    began = time.time()
+    if indexes is None:
+        return Scan(root, remote).run(token, scanning), False
+    if remote is None:
+        try:
+            os.stat(root)
+        except OSError as exc:
+            raise OSError(f"Can't read {root}: {exc.strerror or exc}") from exc
+    if not indexes.ensure_loaded(lambda: token.cancelled):
+        raise Cancelled()
+    if not fresh:
+        idx = indexes.index_for(root)
+        if idx is not None:
+            scan = from_index(idx, root, token, fs=remote, progress=scanning)
+            if scan is not None:
+                return scan, indexes.is_stale(idx)
+    if indexes.building(root):
+        lead[0] = "Search is reading this folder - sharing it · "
+    idx = indexes.build(root, token, lambda st: tell(max(0, st.entries - st.folders), st.folders, st.bytes, st.current))
+    indexes.announce(root)                          # open Search tabs: a new index is there
+    scan = from_index(idx, root, token, fs=remote, progress=scanning)
+    if scan is None:                                # (not something an index can hold)
+        return Scan(root, remote).run(token, scanning), False
+    scan.source, scan.started = "disk", began
+    return scan, False

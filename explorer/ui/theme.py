@@ -26,7 +26,7 @@ from PySide6.QtWidgets import QApplication, QStyleFactory
 
 from ..core.events import Topics
 from ..core.paths import private_dir
-from .themes import PALETTES, build, display_name, grouped, mix  # noqa: F401 - re-exported for menus/dialogs
+from .themes import PALETTES, build, mix
 
 THEME_NAMES = ["system"] + list(PALETTES)
 

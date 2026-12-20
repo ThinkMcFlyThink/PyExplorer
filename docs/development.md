@@ -38,7 +38,9 @@ explorer/
   services/                background work (no Qt)
     metadata/              the Info panel's details: one provider per kind of file (registry.py, base.py,
                            media.py, books.py, documents.py, archives.py, fonts.py, torrent.py, binary.py, text.py)
-    scanner.py             streaming folder listing     walker.py   parallel tree walker
+    scanner.py             streaming folder listing     walker.py   reads whole trees, several folders at a time
+    lineup.py              several folders side by side, item by item, and which versions are the same
+    hashing.py             checksums of files, all in one place; remembered while a file is unchanged
     search.py              runs searches: index -> fast name scan -> filters -> contents
     file_index.py          the compact "Everything-style" index (one big name string + arrays)
     index_manager.py       which indexes exist, building, saving, background refresh, patching
@@ -48,9 +50,10 @@ explorer/
     disk_usage.py          Disk usage: totals per folder, types, largest files - from a search index
                            (from_index, shared with Search) or its own parallel scan
     duplicates.py          Duplicates: matching folders (votes that climb to parents), duplicate files in
-                           three passes, merge plans and carrying them out (switched off: CHANGES_ENABLED)
+                           three passes, merge plans (carrying them out is switched off: CHANGES_ENABLED)
     pod_links.py           the links in a Pod (symlinks; junctions / hard links on Windows)
-    transfer_engine.py     PyExplorer's copy/move: plan, space check, copy+checksum, verify, continue on errors
+    transfer_engine.py     EVERY copy and move is made here: plan, space check, copy+checksum, verify, continue
+                           on errors. start (these into that folder), start_plan (a merge, a sync), copy_to (one item)
     group_copy.py          ...many small files: copied, flushed, checked and named in groups
     disk_kind.py           SSD, spinning disk, stick or network? how many files at once each of them likes
     disk_io.py             flushing files together, reading past the system's memory, renaming without replacing
@@ -58,7 +61,8 @@ explorer/
     block_devices.py       disks plugged in but not mounted (lsblk); mount / unmount / eject (udisksctl)
     drive_usage.py         how full each drive is: statvfs, rclone mounts, `rclone about` for cloud folders
     safe_replace.py        a new version takes an old file's place: beside it first, then in one step
-    fileops.py             copy/move/delete jobs; records them for the History tab, and undoes them
+    old_versions.py        where a replaced or removed file goes: the trash, a folder of your choice, nowhere
+    fileops.py             new folders, deleting, the trash, and undoing what the History tab lists
     watcher.py             auto-refresh                   terminal.py (shell back-ends), platform_ops.py
     cloud_providers.py     finds OneDrive/Dropbox/... folders; keep-on-device / free-up-space
     devices.py             drives, mounts, phones, cloud storage -> Drives / Network / Cloud
@@ -73,7 +77,7 @@ explorer/
     qt_bridge.py           hands background results to the UI thread
     models/file_model.py   ONE Qt model used by all four views
     views/                 base.py (shared behaviour) + details.py, grids.py, columns.py (Finder-style); registry.py;
-                           host.py (what the folder tab and the Search tab answer the views alike);
+                           host.py (what the folder tab and the Search tab do alike);
                            header.py (bold column titles + scroll bar below them, for every list with columns)
     tab.py                 one tab (controller)          panel.py  a tab bar and its tabs
     panel_area.py          the panels: any mix of splits (a tree of splitters), ready-made layouts
@@ -84,7 +88,7 @@ explorer/
     elided_label.py        labels that shorten their text instead of widening their bar
     archive_ops.py         what menus do with archives: browse, extract (here / to / dialog), compress
     extract_dialog.py      the Extract dialog and its preview     archive_mime.py  files from archives for other apps
-    compress/              the Compress panel: panel.py, controller.py (window / tab, the archives made), tab.py
+    compress/              the Compress panel: panel.py, controller.py (the archives made, and the tab)
     breadcrumb.py  sidebar.py  terminal_widget.py  terminal_pane.py  statusbar.py
     main_window.py  menubar.py  context_menu.py  dialogs.py  icons.py
     safe_text.py           file names and tags shown as text, never HTML (labels, tooltips, dialogs)
@@ -97,12 +101,14 @@ explorer/
                            are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
     utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
-                           activity_tab.py, usage_tab.py (Disk usage + its treemap; load_tree), window.py (any of
-                           them in a window of its own) (+ the registry that also lists the Transfers and Settings tabs)
+                           activity_tab.py, usage_tab.py (Disk usage), window.py (any of them in a window of its own),
+                           reading.py (those that read folders first: start page, progress, cancel), hosted.py (one
+                           panel for the whole app, in a window or a tab: Transfers, Compress) + the registry of them all
     duplicates/            the Duplicates utility: tab.py, folders_page.py, files_page.py, merge_page.py (cards,
                            table, treemap, the panel for one file), common.py (the theme's colours for it)
-    treemap_layout.py      squarified treemap layout, shared by Disk usage and Duplicates
-    transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, window.py, tab.py, controller.py
+    treemap.py             the treemap: layout, drawing, hover and clicks, for Disk usage and Duplicates
+    transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, controller.py (when it shows
+                           itself; progress in the taskbar; the tab)
     taskbar.py             taskbar / dock progress (Windows, Unity launcher API, XApp)
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
     font_picker.py         drop-down of installed fonts (all, or monospace only), each shown in its own face
@@ -155,7 +161,8 @@ the terminal repaint only what changed.
 | A new Settings page | A `Page(...)` in `core/settings_schema.py`; for more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). |
 | Info for a new kind of file | Subclass `InfoProvider` in `services/metadata/base.py`: set `exts`, write `extract(src)` returning an `Info` of `Section`s (and optionally a preview: image bytes, a path, or a function run later). Add it to the list in `services/metadata/registry.py`. It runs in a worker thread and the panel draws whatever it returns. |
 | A new theme | Add a spec (about a dozen colours) to `SPECS` in `ui/themes.py`. `tests/test_themes.py` checks its contrast. |
-| A new utility tab (e.g. "Compare folders") | Subclass `ui/utility/base.UtilityTab` (build the widgets, `get_state`/`restore`) and add it to `_REGISTRY` in `ui/utility/__init__.py`. The tab bar, styling, session and Ctrl+Shift+T then work for it. |
+| A new utility tab | Subclass `ui/utility/base.UtilityTab` (build the widgets, `get_state`/`restore`) and add it to `_REGISTRY` in `ui/utility/__init__.py`. The tab bar, styling, session and Ctrl+Shift+T then work for it. One that reads folders before it has something to show: `ui/utility/reading.ReadingTab`. |
+| Something that copies, renames and deletes many files | Work out a `Plan` and give it to `ctx.transfers.start_plan(...)` (`services/transfer_engine.py`). It is then checked, listed, paused and cancelled like any other transfer, deletes last and only if all went well, and replaces nothing that changed since you looked. |
 | A new rename rule | Add fields to `RenameRules` and a step to `new_name` in `core/rename_rules.py`, then a card in `ui/utility/rename_tab.py`. |
 | Multi-layer tabs | Only `ui/panel.py` changes. Tabs are self-contained widgets that serialise themselves with `get_state()`, so the session format keeps working. |
 | React to something (e.g. "folder opened") | `ctx.bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, your_function)`. |

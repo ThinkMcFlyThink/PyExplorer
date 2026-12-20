@@ -52,7 +52,8 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Dict, Iterable, List, Optional, Tuple
 
-from ..core.paths import private_dir, prune
+from ..core.fileinfo import ext_of
+from ..core.paths import name_of, numbered, private_dir, prune
 from ..core.platform_info import NO_WINDOW
 from ..core.tasks import Cancelled
 
@@ -100,21 +101,16 @@ def _find_seven_zip() -> Optional[str]:
     return None
 
 
-def _ext(name: str) -> str:
-    dot = name.rfind(".")
-    return name[dot + 1:].lower() if dot > 0 else ""
-
-
 def is_tar_name(name: str) -> bool:
     low = name.lower()
-    return low.endswith(TAR_DOUBLE) or _ext(low) in TAR_EXTS
+    return low.endswith(TAR_DOUBLE) or ext_of(low) in TAR_EXTS
 
 
 def kind_of(name: str) -> str:
     """Which reader handles ``name`` (by its extension): zip | tar | 7z | stream | ""."""
     if is_tar_name(name):
         return "tar"
-    ext = _ext(name)
+    ext = ext_of(name)
     if ext in ZIP_EXTS:
         return "zip"
     if ext in STREAM_EXTS:
@@ -128,7 +124,7 @@ def opens_as_folder(name: str) -> bool:
     """Does a double-click open this file like a folder?"""
     if not kind_of(name):
         return False
-    return is_tar_name(name) or _ext(name) in FOLDER_LIKE
+    return is_tar_name(name) or ext_of(name) in FOLDER_LIKE
 
 
 def stem(name: str) -> str:
@@ -345,7 +341,7 @@ def _index_tar(path: str, token) -> Index:
     return index
 
 
-def _pairs(block: str):
+def pairs(block: str):
     for line in block.splitlines():
         key, sep, value = line.partition(" = ")
         if sep:
@@ -462,12 +458,12 @@ def _is_link_7z(item: Dict[str, str]) -> bool:
 def _index_7z(path: str, token) -> Index:
     text = _run_7z(["l", "-slt", "-sccUTF-8", "--", path], token)     # (no password: "-p", no prompt)
     head, _, body = text.partition("\n----------\n")
-    props = dict(_pairs(head.split("\n--\n", 1)[-1]))
+    props = dict(pairs(head.split("\n--\n", 1)[-1]))
     index = Index(path, "7z", solid=props.get("Solid") == "+", format=props.get("Type", "").upper())
     for n, block in enumerate(body.split("\n\n")):
         if n % 2000 == 0:
             _check(token)
-        item = dict(_pairs(block))
+        item = dict(pairs(block))
         name = clean_name(item.get("Path", ""))
         if name is None or _is_link_7z(item):
             index.left_out += bool(item.get("Path"))  # links are not offered (as with tar)
@@ -480,12 +476,12 @@ def _index_7z(path: str, token) -> Index:
                 mtime = time.mktime(time.strptime(modified[:19], "%Y-%m-%d %H:%M:%S"))
             except ValueError:
                 pass
-        index.add(Member(name, is_dir, 0 if is_dir else _int(item.get("Size")), mtime,
-                         _int(item.get("Packed Size")), item.get("Encrypted") == "+", item.get("Path", "")))
+        index.add(Member(name, is_dir, 0 if is_dir else to_int(item.get("Size")), mtime,
+                         to_int(item.get("Packed Size")), item.get("Encrypted") == "+", item.get("Path", "")))
     return index
 
 
-def _int(text) -> int:
+def to_int(text) -> int:
     try:
         return int(text)
     except (TypeError, ValueError):
@@ -497,13 +493,13 @@ def _index_stream(path: str, token) -> Index:
     name = os.path.basename(path)
     inner = name[:name.rfind(".")] or name
     size = 0
-    if _ext(name) == "gz":
+    if ext_of(name) == "gz":
         with open(path, "rb") as fh:                 # the original size is in the last 4 bytes (mod 4 GB)
             fh.seek(0, os.SEEK_END)
             if fh.tell() >= 18:
                 fh.seek(-4, os.SEEK_END)
                 size = int.from_bytes(fh.read(4), "little")
-    index = Index(path, "stream", format=_ext(name))
+    index = Index(path, "stream", format=ext_of(name))
     index.add(Member(inner, False, size, os.stat(path).st_mtime, raw=inner))
     return index
 
@@ -589,7 +585,7 @@ def open_member(path: str, inner: str, password: str = "") -> BinaryIO:
             zf.close()
             raise OSError(f"{member.basename}: {exc}") from exc
     if index.kind == "stream":
-        return STREAM_EXTS[_ext(path)](path, "rb")
+        return STREAM_EXTS[ext_of(path)](path, "rb")
     if index.kind == "tar" and not index.compressed_tar:
         return _Slice(path, member.offset, member.size)
     if member.encrypted and not password:
@@ -659,7 +655,6 @@ atexit.register(forget_unpacked)
 
 # -- extracting ---------------------------------------------------------------------------------
 NEW, MERGE, REPLACE, SKIP, RENAME, ASK = "new", "merge", "replace", "skip", "rename", "ask"
-POLICIES = (ASK, REPLACE, SKIP, RENAME)
 
 
 @dataclass
@@ -690,17 +685,8 @@ class Plan:
 
 
 def _free_name(rel: str, taken: Callable[[str], bool]) -> str:
-    folder, _, name = rel.rpartition("/")
-    stem_, ext = os.path.splitext(name)
-    if stem_.startswith(".") and not ext:
-        stem_, ext = name, ""
-    n = 2
-    while True:
-        candidate = f"{stem_} ({n}){ext}"
-        full = f"{folder}/{candidate}" if folder else candidate
-        if not taken(full):
-            return full
-        n += 1
+    folder, slash, name = rel.rpartition("/")
+    return next(full for full in (folder + slash + n for n in numbered(name)) if not taken(full))
 
 
 def plan_extract(index: Index, dest: str, roots: Optional[List[str]] = None, base: str = "",
@@ -882,7 +868,7 @@ def _extract_with_python(plan: Plan, password: str, token, report, decide, resul
             if zf is not None:
                 opener = (lambda m=m: zf.open(zf.getinfo(m.raw), pwd=pwd))
             elif index.kind == "stream":
-                opener = (lambda: STREAM_EXTS[_ext(index.path)](index.path, "rb"))
+                opener = (lambda: STREAM_EXTS[ext_of(index.path)](index.path, "rb"))
             else:
                 opener = (lambda m=m: _Slice(index.path, m.offset, m.size))
             _extract_item(plan, item, opener, token, report, decide, result, done, tops)
@@ -1066,7 +1052,7 @@ def gather(sources: List[str], options: CreateOptions, token=None) -> List[Tuple
 
     for src in sources:
         src = os.path.abspath(src)
-        top = os.path.basename(src.rstrip("/\\")) or src
+        top = name_of(src)
         if skip(top, src):
             continue
         if not os.path.isdir(src):

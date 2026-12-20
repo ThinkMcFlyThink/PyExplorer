@@ -63,7 +63,6 @@ class TabContainer(QWidget):
         self._pages: List[QWidget] = []       # in the same order as the tabs
         self._bar = tab_bar
         self._buttons: List[QToolButton] = list(buttons) if isinstance(buttons, (list, tuple)) else [buttons]
-        self._plus = self._buttons[0]
         self._stack = QStackedWidget(self)
         self._position = "top"
         self._vertical_width = 220

@@ -21,115 +21,35 @@ from __future__ import annotations
 import time
 from typing import Dict, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from ...core import transfer_model as tm
 from ...core.events import Topics
-from ...core.formatting import human_size
+from ...core.formatting import human_size, plural
 from ..taskbar import create_taskbar_progress
+from ..utility.hosted import PanelHost, PanelTab
 from .panel import TransferPanel
-from .window import TransferWindow
 
-TICK_MS = 250
 POPUP_AFTER = 1.0                  # seconds a transfer runs before the window opens by itself
 
 
-class TransferUI:
+class TransferUI(PanelHost):
+    KIND, TITLE = "transfers", "Transfers"
+    WHERE, GEOMETRY = "transfers.show_in", "transfers.window_geometry"
+
     def __init__(self, ctx) -> None:
-        self.ctx = ctx
-        self.panel: Optional[TransferPanel] = None
-        self.window: Optional[TransferWindow] = None
-        self.tab = None
-        self.in_tab = ctx.settings.get("transfers.show_in", "window") == "tab"
+        super().__init__(ctx)
         self._waiting: Dict[str, list] = {}      # id -> [transfer, since when]: running, not shown yet
-        self.timer = QTimer(ctx.main)
-        self.timer.setInterval(TICK_MS)
-        self.timer.timeout.connect(self._tick)
         self.taskbar = create_taskbar_progress(ctx.main, windows=lambda: [ctx.main, self.window])
         self._unsub = ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_event)
 
-    # ==================================================================
-    # Where the panel lives
-    # ==================================================================
-    def _ensure_panel(self) -> TransferPanel:
-        if self.panel is None:
-            self.panel = TransferPanel(self.ctx)
-            self.panel.mode_requested.connect(self.toggle_mode)
-        self.panel.set_mode_label(self.in_tab)
-        return self.panel
+    def make_panel(self) -> TransferPanel:
+        return TransferPanel(self.ctx)
 
     def show(self, transfer: Optional[tm.Transfer] = None, activate: bool = True) -> None:
-        panel = self._ensure_panel()
-        if self.in_tab:
-            self._show_tab(activate)
-        else:
-            self._show_window(activate)
         if transfer is not None:
-            panel.select(transfer)
-        panel.refresh()
-
-    def _show_window(self, activate: bool) -> None:
-        if self.window is None:
-            self.window = TransferWindow(self.ctx)
-        if self.panel.parent() is not self.window:
-            self.window.set_panel(self.panel)
-        if not self.window.isVisible():
-            self.window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
-            if self.window.windowHandle() is not None:
-                # Qt passes the attribute on only when it creates the window, the first time: opened
-                # once with Ctrl+J, it then took the keyboard away at every copy and drop.
-                self.window.windowHandle().setProperty("_q_showWithoutActivating", not activate)
-            self.window.show()
-            self.window.raise_()
-        if activate:
-            self.window.raise_()
-            self.window.activateWindow()
-
-    def _show_tab(self, activate: bool) -> None:
-        if self.tab is None:
-            area = self.ctx.main.panel_area
-            area.active_panel.open_utility("transfers", activate=activate)     # -> adopt_tab
-        elif activate:
-            self.tab.panel.activate(self.tab.panel.tab_widget.indexOf(self.tab))
-
-    def adopt_tab(self, tab) -> None:
-        """A Transfers tab was created (by show(), the menu, or session restore): the panel moves in."""
-        if self.tab is not None and self.tab is not tab:
-            old = self.tab
-            self.tab = None
-            old.panel.close_tab(old, remember=False)
-        self.tab = tab
-        self.in_tab = True
-        tab.set_panel(self._ensure_panel())
-        if self.window is not None:
-            self.window.hide()
-        self._tick()
-
-    def tab_closing(self, tab) -> None:
-        if tab is not self.tab:
-            return
-        self.tab = None
-        if self.panel is not None:
-            self.panel.setParent(None)                 # keep it (and its history) for next time
-        self.in_tab = self.ctx.settings.get("transfers.show_in", "window") == "tab"
-
-    def toggle_mode(self) -> None:
-        """The panel's "Open as tab / in a window" button."""
-        if self.in_tab:
-            tab = self.tab
-            self.in_tab = False
-            self._show_window(True)                    # moves the panel out of the tab first
-            if tab is not None:
-                self.tab = None
-                tab.panel.close_tab(tab, remember=False)
-        else:
-            self.in_tab = True
-            if self.window is not None:
-                self.window.hide()
-            self._show_tab(True)
-        if self.panel is not None:
-            self.panel.set_mode_label(self.in_tab)
+            self._ensure_panel().select(transfer)
+        super().show(activate)
 
     # ==================================================================
     # Events from the engine
@@ -177,10 +97,14 @@ class TransferUI:
 
     @staticmethod
     def describe_end(t: tm.Transfer) -> str:
-        verb = "Moved" if t.kind == "move" else "Copied"
         c = t.counts()
         good = sum(c.get(k, 0) for k in tm.GOOD)
-        text = f"{verb} {good:,} file{'s' if good != 1 else ''} ({human_size(t.done_bytes)})"
+        text = f"{t.verb} {plural(good, 'file')} ({human_size(t.done_bytes)})"
+        if t.title:                                          # (a sync, a merge: it may have renamed and removed as well)
+            copied = c.get(tm.VERIFIED, 0) + c.get(tm.COPIED, 0)
+            did = [f"{copied:,} copied ({human_size(t.done_bytes)})"] if copied else []
+            did += [f"{c[state]:,} {word}" for state, word in ((tm.MOVED, "renamed"), (tm.REMOVED, "removed")) if c.get(state)]
+            text = f"{t.verb} {t.title}: " + (", ".join(did) or "nothing to do")
         if t.done_bytes:
             text += f" at {human_size(t.average_speed)}/s"
         if t.state == tm.NO_SPACE:
@@ -205,19 +129,14 @@ class TransferUI:
         return (max(0.0, min(1.0, progress)), all(t.state == tm.PAUSED for t in active),
                 any(t.failed for t in active))
 
+    def progress(self) -> Optional[float]:
+        return self.overall()[0]
+
     def _tick(self) -> None:
         self._show_long_ones()
         progress, paused, error = self.overall()
-        if self.panel is not None and self.panel.isVisible():
-            self.panel.refresh()
         self.taskbar.set(progress, paused=paused, error=error)
-        if self.window is not None:
-            self.window.set_progress_title(progress)
-        if self.tab is not None:
-            self.tab.panel.refresh_tab_label(self.tab)      # not tab_updated(): see there
-            self.tab.panel.tab_bar.update()
-        if progress is None and self.timer.isActive():
-            self.timer.stop()
+        super()._tick()
 
     def confirm_quit(self) -> bool:
         active = self.ctx.transfer_log.active()
@@ -238,3 +157,7 @@ class TransferUI:
         self.timer.stop()
         self.taskbar.set(None)
         self._unsub()
+
+
+class TransfersTab(PanelTab):
+    KIND, TITLE, SHAPE, HOST = TransferUI.KIND, TransferUI.TITLE, "transfer", "transfer_ui"

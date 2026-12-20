@@ -58,11 +58,6 @@ class Action:
         seqs = self.qaction.shortcuts() if self.qaction else []
         return seqs[0].toString(QKeySequence.SequenceFormat.NativeText) if seqs else ""
 
-    @property
-    def accelerator(self) -> str:
-        return self.shortcut
-
-
 class ActionRegistry:
     def __init__(self, window, settings, can_use_files: Callable[[], bool]) -> None:
         self.window = window
@@ -145,7 +140,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     s = ctx.settings
     i = ctx.icons.symbol
     SP = QStyle.StandardPixmap
-    from .ui.theme import THEME_NAMES, display_name
+    from .ui.theme import THEME_NAMES
+    from .ui.themes import display_name
     from .ui.views.registry import VIEW_TYPES
 
     # tabs / panels / window

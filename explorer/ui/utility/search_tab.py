@@ -34,14 +34,13 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
 from ...core.folder_model import FolderModel
-from ...core.formatting import ago
-from ...core.paths import is_inside
+from ...core.formatting import ago, plural
+from ...core.paths import is_inside, name_of
 from ...core.platform_info import home
 from ...core.query import QUERY_HELP, QueryError
 from ...core.search_spec import DAY, SIZE_UNITS, SearchSpec, parse_extensions, parse_names
 from ..models.file_model import FileModel
 from ..views.host import ViewHost
-from ..views.registry import view_class
 from .base import UtilityTab
 
 LIVE_DELAY_MS = 150                      # pause in typing before a name search runs
@@ -396,10 +395,11 @@ class SearchTab(ViewHost, UtilityTab):
         spec = SearchSpec.from_dict(state.get("spec"))
         self.spec = spec
         widgets = state.get("widgets") or {}
-        for w in (self.name_edit, self.content_edit, self.ext_edit, self.exclude_edit, self.whole_cb,
-                  self.case_btn, self.ccase_btn, self.regex_btn, self.word_btn, self.hidden_cb, self.kind_combo,
-                  self.size_combo, self.date_combo, self.size_a, self.size_b, self.size_a_unit, self.size_b_unit,
-                  self.date_a, self.date_b):
+        asked = (self.name_edit, self.content_edit, self.ext_edit, self.exclude_edit, self.whole_cb,
+                 self.case_btn, self.ccase_btn, self.regex_btn, self.word_btn, self.hidden_cb, self.kind_combo,
+                 self.size_combo, self.date_combo, self.size_a, self.size_b, self.size_a_unit, self.size_b_unit,
+                 self.date_a, self.date_b)
+        for w in asked:
             w.blockSignals(True)
         self.name_edit.setText(spec.name)
         self.case_btn.setChecked(spec.case_sensitive)
@@ -421,10 +421,7 @@ class SearchTab(ViewHost, UtilityTab):
         for key, edit in (("date_a", self.date_a), ("date_b", self.date_b)):
             if widgets.get(key):
                 edit.setDate(QDate.fromString(widgets[key], Qt.DateFormat.ISODate))
-        for w in (self.name_edit, self.content_edit, self.ext_edit, self.exclude_edit, self.whole_cb,
-                  self.case_btn, self.ccase_btn, self.regex_btn, self.word_btn, self.hidden_cb, self.kind_combo,
-                  self.size_combo, self.date_combo, self.size_a, self.size_b, self.size_a_unit, self.size_b_unit,
-                  self.date_a, self.date_b):
+        for w in asked:
             w.blockSignals(False)
         self.filters_btn.setChecked(bool(state.get("filters_open")) or self._filters_active(spec))
         self._view_state = state.get("view_state") or {}
@@ -465,7 +462,7 @@ class SearchTab(ViewHost, UtilityTab):
         try:
             return self.ctx.vfs.resolve(path).basename(path) or path
         except OSError:
-            return os.path.basename(path.rstrip("/\\")) or path
+            return name_of(path)
 
     def _choose_folder(self) -> None:
         start = self.spec.locations[0] if self.spec.locations and "://" not in self.spec.locations[0] else home()
@@ -768,7 +765,7 @@ class SearchTab(ViewHost, UtilityTab):
         elif self._stats is not None:
             s = self._stats
             took = f"{max(1, round(s.seconds * 1000))} ms" if s.seconds < 1 else f"{s.seconds:.1f} s"
-            parts.append(f"{s.matches:,} result{'s' if s.matches != 1 else ''} in {took}")
+            parts.append(f"{plural(s.matches, 'result')} in {took}")
             if s.truncated:
                 parts.append("showing the first results only - narrow the search")
             if s.content_checked:
@@ -796,38 +793,13 @@ class SearchTab(ViewHost, UtilityTab):
     # ==================================================================
     # Results view (the same views and model as folder tabs)
     # ==================================================================
-    def ensure_view(self) -> None:
-        mode = self.ctx.settings.get("view.mode", "details")
-        if self.view is not None and self.view_mode == mode:
-            return
-        selected, state = [], self._view_state
-        old = self.view
-        if old is not None:
-            selected = [e.path for e in old.selected_entries()]
-            state = old.get_state() or state
-            old.detach_model()
-            self.view_slot.removeWidget(old)
-            old.hide()
-            old.deleteLater()
-        zoom = self.ctx.settings.get(f"view.zoom.{mode}", 1)
-        self.view = view_class(mode)(self.ctx, self, zoom, self)
-        self.view_mode = mode
-        self.view_slot.addWidget(self.view)
-        self._update_columns(self.spec)
-        self.view.attach_model(self.qmodel)
-        if state:
-            self.view.set_state(state)
-        if selected:
-            self.view.select_paths(selected, scroll=False)
-        self._set_message(getattr(self, "_message", ""))
-
-    def _update_columns(self, spec: SearchSpec) -> None:
+    def _update_columns(self, spec: Optional[SearchSpec] = None) -> None:
         from ..views.details import OPTIONAL_COLUMNS
         visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
         cols = ["name"] + [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS]   # in the order chosen
         at = 2 if cols[1:2] == ["badges"] else 1                 # Location: right after the name (and its badges)
         cols.insert(at, "location")
-        if spec.content:
+        if (spec or self.spec).content:
             cols.insert(at + 1, "match")
         if cols != getattr(self.qmodel, "columns", None):
             self.qmodel.set_columns(cols)
@@ -844,11 +816,6 @@ class SearchTab(ViewHost, UtilityTab):
             from ..views.base import MatchLineDelegate
             self._match_delegate = MatchLineDelegate(view)
             view.setItemDelegateForColumn(cols.index("match"), self._match_delegate)
-
-    def _set_message(self, text: str) -> None:
-        self._message = text
-        if self.view is not None:
-            self.view.set_message(text if self.qmodel.rowCount() == 0 else "")
 
     def _on_sort(self, key: str, reverse: bool, folders_first: bool) -> None:
         self.listing.set_sort(key, reverse, folders_first)

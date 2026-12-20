@@ -5,8 +5,8 @@ app (views, search results, sidebar, file operations).
 It uses ``__slots__`` because a big folder can hold 100,000+ entries and
 slots make each object much smaller and faster than a normal class.
 
-Also here: helpers that turn a file extension into a category (image,
-video...) and a human "Type" label ("PNG image").
+Also here: a name's extension (ext_of), and helpers that turn it into a
+category (image, video...) and a human "Type" label ("PNG image").
 """
 from __future__ import annotations
 
@@ -40,6 +40,12 @@ _FRIENDLY_NAMES = {
 _EXTS: dict = {}
 
 
+def ext_of(name: str) -> str:
+    """The lower-case extension without the dot: "photo.JPG" -> "jpg". Names like ".bashrc" have none."""
+    dot = name.rfind(".")
+    return name[dot + 1:].lower() if dot > 0 else ""
+
+
 def _shared_ext(ext: str) -> str:
     shared = _EXTS.get(ext)
     if shared is None:
@@ -64,9 +70,7 @@ class FileEntry:
         self.mtime = mtime          # modification time, seconds since epoch
         self.is_link = is_link
         self.hidden = hidden
-        # Lower-case extension without the dot. Folders and ".bashrc"-style names have none.
-        dot = name.rfind(".")
-        self.ext = _shared_ext(name[dot + 1:].lower()) if (not is_dir and dot > 0) else ""
+        self.ext = "" if is_dir else _shared_ext(ext_of(name))
         self.sk = None              # cached sort key (filled by FolderModel)
         self.nk = None              # cached "natural" name key (see core/sorting.py)
         self.extra = extra          # free-form dict for special entries (drives, placeholders...)

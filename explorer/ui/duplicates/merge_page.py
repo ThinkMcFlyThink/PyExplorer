@@ -28,8 +28,8 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QAbstractItemModel, QEvent, QModelIndex, QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtCore import QAbstractItemModel, QEvent, QModelIndex, QPoint, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox,
                                QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QScrollArea, QStackedWidget, QStyle, QStyledItemDelegate, QTabBar,
@@ -37,12 +37,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
-from ...core.formatting import human_size
-from ...core.tasks import Cancelled, CancelToken
+from ...core.formatting import human_size, plural
+from ...core.paths import name_of
+from ...core.tasks import Cancelled, CancelToken, Pause
 from ...services import duplicates as dup
+from ...services.hashing import FASTEST_NAME
 from ..columns import manage_columns, sort_spec, sorted_by
 from ..elided_label import ElidedLabel
-from ..treemap_layout import pixel_box, squarify
+from ..treemap import Block, Look, Treemap
 from .common import Bar, Segments, Swatch, colours, guarded, long_date, short_date
 
 FILTERS = (("all", "All"), ("changes", "Changes"), ("copy", "Copied in"), ("diff", "Different"),
@@ -67,7 +69,7 @@ class MergeModel(QAbstractItemModel):
     def __init__(self, page: "MergePage") -> None:
         super().__init__(page)
         self.page = page
-        self._kids: Dict[int, List[dup.Entry]] = {}
+        self._kids: Dict[int, List[dup.MergeEntry]] = {}
         self._row: Dict[int, int] = {}
 
     @property
@@ -84,7 +86,7 @@ class MergeModel(QAbstractItemModel):
         self._sort = sort_spec(column, order)
         self.reset()
 
-    def _cell_key(self, e: dup.Entry, column: int):
+    def _cell_key(self, e: dup.MergeEntry, column: int):
         n = self.plan.count
         if column == 0:
             return e.name
@@ -95,7 +97,7 @@ class MergeModel(QAbstractItemModel):
             return self.page.compared_text(e)
         return self.page.result_text(e)
 
-    def children(self, e: dup.Entry) -> List[dup.Entry]:
+    def children(self, e: dup.MergeEntry) -> List[dup.MergeEntry]:
         kids = self._kids.get(id(e))
         if kids is None:
             kids = [c for c in e.children if self.page.visible(c)]
@@ -106,10 +108,10 @@ class MergeModel(QAbstractItemModel):
                 self._row[id(c)] = n
         return kids
 
-    def entry(self, index: QModelIndex) -> Optional[dup.Entry]:
+    def entry(self, index: QModelIndex) -> Optional[dup.MergeEntry]:
         return index.internalPointer() if index.isValid() else None
 
-    def index_of(self, e: dup.Entry) -> QModelIndex:
+    def index_of(self, e: dup.MergeEntry) -> QModelIndex:
         if self.plan is None or e is self.plan.top or e.parent is None:
             return QModelIndex()
         parent = self.index_of(e.parent)
@@ -183,7 +185,7 @@ class MergeModel(QAbstractItemModel):
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or self.plan is None:
             return None
-        e: dup.Entry = index.internalPointer()
+        e: dup.MergeEntry = index.internalPointer()
         col, n, page = index.column(), self.plan.count, self.page
         pal = page.colours
         if role == Qt.ItemDataRole.BackgroundRole and e.is_dir:
@@ -197,7 +199,7 @@ class MergeModel(QAbstractItemModel):
                 f = QFont(page.table.font())
                 f.setBold(True)
                 return f
-            if role == Qt.ItemDataRole.ForegroundRole and (e.ignored or page.decision(e).kind == "ign"):
+            if role == Qt.ItemDataRole.ForegroundRole and (e.left_out or page.decision(e).kind == "ign"):
                 return QColor(pal["fg_dim"])
             if role == Qt.ItemDataRole.ToolTipRole:
                 return e.rel or e.name
@@ -268,180 +270,53 @@ class _CellDelegate(QStyledItemDelegate):
 # ======================================================================
 # The treemap
 # ======================================================================
-class _Block:
-    __slots__ = ("rect", "entry", "folder")
-
-    def __init__(self, rect: QRectF, entry: Optional[dup.Entry], folder: bool) -> None:
-        self.rect, self.entry, self.folder = rect, entry, folder
-
-
-class MergeTreemap(QWidget):
-    """The merged folder: every file a block as big as it is, in the colour of what happens to it."""
+class MergeTreemap(Treemap):
+    """The merged folder - what the copy merged into will hold after merging, not everything in every
+    copy: files left out, renamed or moved files not copied again and ignored files it doesn't have
+    aren't in it. Each file is as big as the version(s) kept, in the colour of what happens to it."""
     picked = Signal(object)                      # an Entry
-    MIN_SIDE = 3.0
-    MAX_BLOCKS = 30000
+    MAX_BLOCKS = 30_000
 
     def __init__(self, page: "MergePage") -> None:
-        super().__init__(page)
+        super().__init__(page.ctx, page)
         self.page = page
-        self._blocks: List[_Block] = []
-        self._pixmap: Optional[QPixmap] = None
-        self._pixmap_for = None
-        self._hover: Optional[_Block] = None
-        self.selected: Optional[dup.Entry] = None
-        self.setMouseTracking(True)
         self.setMinimumHeight(220)
 
-    def refresh(self) -> None:
-        self._pixmap = None
-        self.update()
+    def top(self):
+        return self.page.plan.top if self.page.plan is not None else None
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._pixmap = None
+    def inside(self, folder: dup.MergeEntry) -> List[Tuple[float, object, bool, str]]:
+        return [(self.page.result_size(c), c, c.is_dir, self.page.folder_title(c) if c.is_dir else c.name)
+                for c in folder.children]
 
-    def _layout(self) -> None:
-        """The merged folder - what the copy merged into will hold after merging, not everything in
-        every copy: files left out, renamed or moved files not copied again and ignored files it
-        doesn't have aren't in it, and each file is as big as the version(s) kept."""
-        self._blocks = []
-        plan = self.page.plan
-        if plan is None or self.page.result_size(plan.top) <= 0:
-            return
-        self._lay(plan.top, QRectF(self.rect()).adjusted(1, 1, -1, -1), 0)
-
-    def _lay(self, e: dup.Entry, rect: QRectF, depth: int) -> None:
-        if rect.width() < self.MIN_SIDE or rect.height() < self.MIN_SIDE or len(self._blocks) > self.MAX_BLOCKS:
-            return
-        size_of = self.page.result_size
-        items = [(size_of(c), c) for c in e.children if size_of(c) > 0]
-        items.sort(key=lambda t: t[0], reverse=True)
-        total = sum(t[0] for t in items)
-        if total <= 0:
-            return
-        scale = rect.width() * rect.height() / total
-        areas, kept, rest = [], [], 0.0
-        for size, c in items:
-            area = size * scale
-            if area < self.MIN_SIDE * self.MIN_SIDE and kept:
-                rest += area
-                continue
-            areas.append(area)
-            kept.append(c)
-        if rest:
-            areas.append(rest)
-            kept.append(None)
-        for r, c in zip(squarify(areas, rect), kept):
-            if c is None:
-                self._blocks.append(_Block(r, None, False))
-            elif c.is_dir:
-                self._blocks.append(_Block(r, c, True))
-                inner = r.adjusted(2, 2 + (12 if r.height() > 40 and r.width() > 50 else 0), -2, -2)
-                if depth < 12:
-                    self._lay(c, inner, depth + 1)
-            else:
-                self._blocks.append(_Block(r, c, False))
-
-    def _render(self) -> QPixmap:
-        from ..themes import best_text_on
-        self._layout()
-        ratio = self.devicePixelRatioF()
-        pm = QPixmap(self.size() * ratio)
-        pm.setDevicePixelRatio(ratio)
+    def look(self) -> Look:
         pal = self.page.colours
-        pm.fill(QColor(pal["bg"]))
-        p = QPainter(pm)
-        p.setPen(Qt.PenStyle.NoPen)
-        small = QFont(p.font())
-        small.setPointSizeF(max(6.0, small.pointSizeF() * 0.85))
-        p.setFont(small)
-        metrics = p.fontMetrics()
-        left_top = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        inks: Dict[str, QColor] = {}
-        for b in self._blocks:
-            r = b.rect
-            box = pixel_box(r)
-            if b.folder:
-                p.fillRect(box, QColor(pal["frame_fill"]))
-                p.setPen(QPen(QColor(pal["frame"]), 1))
-                p.drawRect(box.adjusted(0, 0, -1, -1))
-                p.setPen(Qt.PenStyle.NoPen)
-                if r.height() > 40 and r.width() > 50:
-                    p.setPen(QColor(pal["fg_dim"]))
-                    p.drawText(r.adjusted(5, 1, -5, 0).toRect(), left_top,
-                               metrics.elidedText(self.page.folder_title(b.entry), Qt.TextElideMode.ElideRight,
-                                                  int(r.width() - 10)))
-                    p.setPen(Qt.PenStyle.NoPen)
-                continue
-            if b.entry is None:
-                colour = pal["dim"]
-            else:
-                kind = self.page.decision(b.entry).kind
-                kind = "same" if kind == "out" else kind
-                colour = pal.get(kind, pal["same"]) if self.page.visible(b.entry) else pal["dim"]
-            p.fillRect(box, QColor(colour))
-            if b.entry is not None and r.width() > 60 and r.height() > 16 and self.page.visible(b.entry):
-                ink = inks.get(colour)
-                if ink is None:
-                    ink = inks[colour] = QColor(best_text_on(colour))
-                p.setPen(ink)
-                p.drawText(r.adjusted(4, 2, -4, -1).toRect(), left_top,
-                           metrics.elidedText(b.entry.name, Qt.TextElideMode.ElideRight, int(r.width() - 8)))
-                p.setPen(Qt.PenStyle.NoPen)
-        p.end()
-        return pm
+        return Look(pal["bg"], pal["frame_fill"], pal["frame"], pal["fg_dim"], pal["accent"], pal["fg"])
 
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
+    def colour(self, block: Block) -> str:
         pal = self.page.colours
-        if self.page.plan is None:
-            p.fillRect(self.rect(), QColor(pal["bg"]))
+        if block.item is None or not self.page.visible(block.item):
+            return pal["dim"]
+        kind = self.page.decision(block.item).kind
+        return pal.get("same" if kind == "out" else kind, pal["same"])
+
+    def labelled(self, block: Block) -> bool:
+        return block.item is not None and self.page.visible(block.item)
+
+    def hovered(self, block: Optional[Block]) -> None:
+        if block is None or block.item is None:
+            self.setToolTip("" if block is None else "Many small items")
+            self.page.set_info("")
             return
-        drawn_for = (self.size(), self.devicePixelRatioF())
-        if self._pixmap is None or self._pixmap_for != drawn_for:
-            self._pixmap, self._pixmap_for = self._render(), drawn_for
-        p.drawPixmap(0, 0, self._pixmap)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for b in self._blocks:
-            if b.entry is not None and b.entry is self.selected:
-                p.setPen(QPen(QColor(pal["accent"]), 2))
-                p.drawRect(QRectF(pixel_box(b.rect)).adjusted(1, 1, -1, -1))
-                break
-        if self._hover is not None:
-            p.setPen(QPen(QColor(pal["fg"]), 1))
-            p.drawRect(pixel_box(self._hover.rect).adjusted(0, 0, -1, -1))
+        e = block.item
+        text = f"{e.rel or e.name} · {self.page.where_from(e)} · click for details"
+        self.setToolTip(text)
+        self.page.set_info(text)
 
-    def block_at(self, pos) -> Optional[_Block]:
-        point = QPointF(pos)
-        for b in reversed(self._blocks):
-            if b.rect.contains(point):
-                return b
-        return None
-
-    def mouseMoveEvent(self, event) -> None:
-        block = self.block_at(event.position())
-        if block is not self._hover:
-            self._hover = block
-            if block is None or block.entry is None:
-                self.setToolTip("" if block is None else "Many small items")
-                self.page.set_info("")
-            else:
-                e = block.entry
-                text = f"{e.rel or e.name} · {self.page.where_from(e)} · click for details"
-                self.setToolTip(text)
-                self.page.set_info(text)
-            self.update()
-
-    def leaveEvent(self, event) -> None:
-        self._hover = None
-        self.update()
-
-    def mousePressEvent(self, event) -> None:
-        block = self.block_at(event.position())
-        if block is not None and block.entry is not None and event.button() == Qt.MouseButton.LeftButton:
-            self.selected = block.entry
-            self.update()
-            self.picked.emit(block.entry)
+    def clicked(self, block: Block, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.set_selected(block.item)
+            self.picked.emit(block.item)
 
 
 # ======================================================================
@@ -454,7 +329,7 @@ class EntryPanel(QFrame):
     def __init__(self, page: "MergePage") -> None:
         super().__init__(page, objectName="MergePanel")
         self.page = page
-        self.entry: Optional[dup.Entry] = None
+        self.entry: Optional[dup.MergeEntry] = None
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedWidth(560)
         v = QVBoxLayout(self)
@@ -561,7 +436,7 @@ class EntryPanel(QFrame):
             self.grid.addWidget(holder, i + 1, 3)
             self.rows.append((box, letter, text, opener, shower))
 
-    def show_entry(self, e: dup.Entry) -> None:
+    def show_entry(self, e: dup.MergeEntry) -> None:
         self.entry = e
         page = self.page
         plan = page.plan
@@ -816,7 +691,7 @@ class MergePage(QWidget):
             "Read the files to be sure they are identical: every file in more than one copy, and every file with a "
             "twin of the same size somewhere in the copies - so renamed and moved files are found too.\n"
             "A file whose size no other file has is never read; checksums already worked out this session aren't "
-            f"read again. ({dup.HASH_NAME})")
+            f"read again. ({FASTEST_NAME})")
         self.checksum_btn.clicked.connect(lambda: self._check_contents(full=True))
         crow.addWidget(self.compared, 1)
         crow.addWidget(self.checksum_btn)
@@ -854,7 +729,7 @@ class MergePage(QWidget):
         self.busy.hide()
         body.addWidget(self.busy)
         self._check_token: Optional[CancelToken] = None
-        self._pause: Optional[dup.Pause] = None
+        self._pause: Optional[Pause] = None
         self._after_check = None
 
         # -- two views of the merge: file by file, or the result itself -----------------------------------------------
@@ -1052,7 +927,7 @@ class MergePage(QWidget):
         ink = {"copy": pal["accent"], "new": pal["accent"], "diff": pal["warn"], "waiting": pal["warn"],
                "extra": pal["warn"], "ign": pal["fg_dim"]}
         tree: Dict[str, list] = {"": []}
-        target_name = os.path.basename(plan.roots[t].rstrip("/\\")) or plan.roots[t]
+        target_name = name_of(plan.roots[t])
         tree["__title__"] = f"{target_name} ({L[t]})"
 
         def folder(rel: str) -> list:
@@ -1065,7 +940,7 @@ class MergePage(QWidget):
                 folder(rel)
             return rel
 
-        def walk(e: dup.Entry, rel: str) -> None:
+        def walk(e: dup.MergeEntry, rel: str) -> None:
             for c in e.children:
                 if c.is_dir:
                     if self.result_size(c) <= 0 and not c.has(t) or self.picks.get(c.rel) == []:
@@ -1201,7 +1076,7 @@ class MergePage(QWidget):
         if full:                                       # what each file was before: to say what the checksum changed
             self._before = {e.rel: (self.decision(e).kind, self.decision(e).result) for e in plan.files()}
         token = self._check_token = CancelToken()
-        pause = self._pause = dup.Pause()
+        pause = self._pause = Pause()
         self.busy.show()
         self.busy_bar.setMaximum(1000)
         self.busy_bar.setValue(0)
@@ -1257,8 +1132,8 @@ class MergePage(QWidget):
             else:
                 other += 1
         self._changed = changed
-        checked = sum(1 for e in plan.files() if not e.ignored and len(e.present) > 1)
-        same = sum(1 for e in plan.files() if not e.ignored and len(e.present) > 1 and
+        checked = sum(1 for e in plan.files() if not e.left_out and len(e.present) > 1)
+        same = sum(1 for e in plan.files() if not e.left_out and len(e.present) > 1 and
                    e.comparison()[0].startswith(("identical", "probably identical")))
         L = dup.LETTERS[self.target]
         head = (f"Verified with checksums ({human_size(plan.read_bytes)} read). Of the {checked:,} files that are in "
@@ -1278,9 +1153,9 @@ class MergePage(QWidget):
                 parts.append(f"{moved:,} {'are' if moved != 1 else 'is'} renamed or moved copies of files already in "
                              f"{L}, so not copied again")
             if other:
-                parts.append(f"{other:,} other change{'s' if other != 1 else ''}")
+                parts.append(plural(other, "other change"))
             names = ", ".join(os.path.basename(r) for r in list(changed)[:4]) + ("…" if len(changed) > 4 else "")
-            text = (f"{head} ⚑ {len(changed):,} result{'s' if len(changed) != 1 else ''} changed: "
+            text = (f"{head} ⚑ {plural(len(changed), 'result')} changed: "
                     + "; ".join(parts) + f" ({names}).")
         self.check_result.setText(text)
         self.check_result.show()
@@ -1362,9 +1237,9 @@ class MergePage(QWidget):
             only, only_size, newest = plan.only_in(i)
             parts = []
             if only:
-                parts.append(f"{only:,} file{'s' if only != 1 else ''} ({human_size(only_size)})")
+                parts.append(f"{plural(only, 'file')} ({human_size(only_size)})")
             if newest:
-                parts.append(f"the newest version of {newest:,} file{'s' if newest != 1 else ''}")
+                parts.append(f"the newest version of {plural(newest, 'file')}")
             v.addWidget(QLabel("Only in this copy: " + (", and ".join(parts) if parts else "nothing"), card))
             fate = QLabel("", card)
             fate.setWordWrap(True)
@@ -1434,7 +1309,7 @@ class MergePage(QWidget):
                         counts[k] = counts.get(k, 0) + 1
                         if self._decisions[id(c)].waiting:
                             counts["waiting"] = counts.get("waiting", 0) + 1
-                        if not c.ignored and not c.comparison()[1]:
+                        if not c.left_out and not c.comparison()[1]:
                             counts["unsure"] = counts.get("unsure", 0) + 1
                         if c.rel in self._changed:
                             counts["changed"] = counts.get("changed", 0) + 1
@@ -1461,7 +1336,7 @@ class MergePage(QWidget):
             self.panel.show_entry(self.panel.entry)
         self._update_preview()
 
-    def _kept_size(self, e: dup.Entry, d: dup.Decision) -> int:
+    def _kept_size(self, e: dup.MergeEntry, d: dup.Decision) -> int:
         """Bytes this file takes in the merged folder: its kept version(s); 0 when it won't be in it."""
         if d.kind in ("out", "moved"):
             return 0
@@ -1471,21 +1346,21 @@ class MergePage(QWidget):
             return e.size
         return sum(e.versions[i].size for i in d.keep if e.has(i))
 
-    def result_size(self, e: dup.Entry) -> int:
+    def result_size(self, e: dup.MergeEntry) -> int:
         return self._result.get(id(e), 0)
 
-    def _new_from(self, e: dup.Entry) -> str:
+    def _new_from(self, e: dup.MergeEntry) -> str:
         """The copies a folder comes from, when the copy merged into doesn't have it ("" when it does)."""
         if e.has(self.target):
             return ""
         return " and ".join(dup.LETTERS[i] for i in e.present)
 
-    def folder_title(self, e: dup.Entry) -> str:
+    def folder_title(self, e: dup.MergeEntry) -> str:
         """A folder's name in the treemap - marked when the copy merged into doesn't have it yet."""
         source = self._new_from(e)
         return f"{e.name} (new, from {source})" if source else e.name
 
-    def where_from(self, e: dup.Entry) -> str:
+    def where_from(self, e: dup.MergeEntry) -> str:
         """Where a block's content comes from, for its tooltip."""
         L, t = dup.LETTERS, self.target
         if e.is_dir:
@@ -1500,7 +1375,7 @@ class MergePage(QWidget):
             return f"{L[t]}'s version, kept"
         return f"from {' and '.join(sources)}" + (f" ({d.result})" if d.kind == "diff" else "")
 
-    def decision(self, e: dup.Entry) -> dup.Decision:
+    def decision(self, e: dup.MergeEntry) -> dup.Decision:
         d = self._decisions.get(id(e))
         if d is not None:
             return d
@@ -1512,7 +1387,7 @@ class MergePage(QWidget):
             return dup.Decision(kind, [], "")
         return dup.Decision("same", [], "")
 
-    def visible(self, e: dup.Entry) -> bool:
+    def visible(self, e: dup.MergeEntry) -> bool:
         if self.view_filter == "all":
             return True
         if self.view_filter == "changed":                    # (Show them: what the last checksum changed)
@@ -1523,7 +1398,7 @@ class MergePage(QWidget):
                        if k not in ("waiting", "unsure", "changed"))
         return _in(self.view_filter, self.decision(e).kind)
 
-    def result_text(self, e: dup.Entry) -> str:
+    def result_text(self, e: dup.MergeEntry) -> str:
         if not e.is_dir:
             return self.decision(e).result
         if self.picks.get(e.rel) == []:
@@ -1542,21 +1417,21 @@ class MergePage(QWidget):
             parts.append(f"{c['waiting']:,} to choose")
         return ", ".join(parts) or "Nothing changes"
 
-    def result_colour(self, e: dup.Entry) -> str:
+    def result_colour(self, e: dup.MergeEntry) -> str:
         if e.is_dir:
             return self.colours["fg_dim"]
         kind = self.decision(e).kind
         return {"copy": self.colours["accent"], "diff": self.colours["warn"], "out": self.colours["warn"],
                 "moved": self.colours["moved_text"]}.get(kind, self.colours["fg_dim"])
 
-    def cell(self, e: dup.Entry, i: int) -> tuple:
+    def cell(self, e: dup.MergeEntry, i: int) -> tuple:
         v = e.versions[i]
         if v is None:
             return ("–", False, False, True)
         if e.is_dir:
             per = self._per_copy.get(id(e))
             n = per[i] if per else 0
-            return (f"● {n:,} file{'s' if n != 1 else ''}" if n else "●", False, False, False)
+            return (f"● {plural(n, 'file')}" if n else "●", False, False, False)
         d = self.decision(e)
         size = self.size_texts(e)[i]
         if d.differ or d.kind == "ign":
@@ -1566,7 +1441,7 @@ class MergePage(QWidget):
         return (text, i in d.keep and d.kind in ("diff", "copy", "same"), d.waiting, False)
 
     @staticmethod
-    def size_texts(e: dup.Entry) -> Dict[int, str]:
+    def size_texts(e: dup.MergeEntry) -> Dict[int, str]:
         """Each copy's size, rounded ("2.6 MB") - or to the byte, when rounding would make two different
         sizes look the same."""
         sizes = {i: e.versions[i].size for i in e.present}
@@ -1574,7 +1449,7 @@ class MergePage(QWidget):
         clash = any(rounded[a] == rounded[b] and sizes[a] != sizes[b] for a in sizes for b in sizes if a < b)
         return {i: (f"{s:,} B" if clash else rounded[i]) for i, s in sizes.items()}
 
-    def compared_text(self, e: dup.Entry) -> str:
+    def compared_text(self, e: dup.MergeEntry) -> str:
         if e.is_dir:
             c = self._folders.get(id(e), {})
             unsure, changed = c.get("unsure", 0), c.get("changed", 0)
@@ -1587,14 +1462,14 @@ class MergePage(QWidget):
             text = "⚑ " + text
         return text
 
-    def compared_colour(self, e: dup.Entry) -> str:
+    def compared_colour(self, e: dup.MergeEntry) -> str:
         if e.is_dir:
             return self.colours["warn"] if self._folders.get(id(e), {}).get("changed") else self.colours["fg_dim"]
         if e.rel in self._changed:
             return self.colours["warn"]
         return self.colours["fg"] if e.comparison()[1] else self.colours["fg_dim"]
 
-    def icon_for(self, e: dup.Entry):
+    def icon_for(self, e: dup.MergeEntry):
         key = "/" if e.is_dir else os.path.splitext(e.name)[1].lower()
         icon = self._icons.get(key)
         if icon is None:
@@ -1606,11 +1481,11 @@ class MergePage(QWidget):
         return icon
 
     # -- picking ----------------------------------------------------------------------------------------------
-    def pick(self, e: dup.Entry, keep: List[int]) -> None:
+    def pick(self, e: dup.MergeEntry, keep: List[int]) -> None:
         self.picks[e.rel] = list(keep)
         self.recompute()
 
-    def unpick(self, e: dup.Entry) -> None:
+    def unpick(self, e: dup.MergeEntry) -> None:
         self.picks.pop(e.rel, None)
         self.recompute()
 
@@ -1637,7 +1512,7 @@ class MergePage(QWidget):
         if e is not None and index.column() == 0:
             self.open_panel(e)
 
-    def open_panel(self, e: dup.Entry) -> None:
+    def open_panel(self, e: dup.MergeEntry) -> None:
         self.treemap.selected = e
         self.treemap.update()
         index = self.model.index_of(e)
@@ -1768,7 +1643,7 @@ class MergePage(QWidget):
             text = (f"{waiting:,} file{'s are' if waiting != 1 else ' is'} different in the copies: choose which "
                     f"version to keep (click it in the table).")
         else:
-            parts = [f"{copied:,} file{'s' if copied != 1 else ''} ({human_size(size)}) copied into {L[t]}"]
+            parts = [f"{plural(copied, 'file')} ({human_size(size)}) copied into {L[t]}"]
             if replaced:
                 parts.append(f"{replaced:,} of {L[t]}'s replaced (the old version{'s go' if replaced != 1 else ' goes'} "
                              "to the trash)")
@@ -1782,9 +1657,11 @@ class MergePage(QWidget):
         if not plan.checked:
             text += "  (Still comparing the files.)"
         if plan.errors:
-            text += f"  {len(plan.errors):,} items couldn't be read."
+            text += f"  {plural(len(plan.errors), 'item')} couldn't be read."
+        if plan.passed_over:
+            text += f"  {plural(len(plan.passed_over), 'link')} or special files aren't merged."
         self.summary.setText(text)
-        self.merge_btn.setText(f"Choose {waiting:,} more version{'s' if waiting != 1 else ''} first" if waiting
+        self.merge_btn.setText(f"Choose {plural(waiting, 'more version')} first" if waiting
                                else f"Merge {names} into {L[t]}")
         self.merge_btn.setEnabled(not waiting and plan.checked and not nested)
         self.into_btn.setToolTip(f"Instead of merging into {L[t]}: put the merged folder somewhere new, then move "
@@ -1794,8 +1671,8 @@ class MergePage(QWidget):
         if plan.level == "full":
             moved = plan.moved(t)
             self.compared.setText(
-                f"✓ Verified with checksums ({dup.HASH_NAME}): every file in more than one copy"
-                + (f"; {moved:,} renamed or moved file{'s' if moved != 1 else ''} found" if moved else
+                f"✓ Verified with checksums ({FASTEST_NAME}): every file in more than one copy"
+                + (f"; {plural(moved, 'renamed or moved file')} found" if moved else
                    "; no renamed or moved files") + f". {human_size(plan.read_bytes)} read.")
             self.checksum_btn.setText("Verified")
             self.checksum_btn.setEnabled(False)
@@ -1806,7 +1683,7 @@ class MergePage(QWidget):
                 "assumed identical. Verify to be sure, and to find renamed or moved files.")
             self.checksum_btn.setText("Verify with checksums")
             self.checksum_btn.setEnabled(self._check_token is None)
-        target_name = os.path.basename(plan.roots[t].rstrip("/\\")) or plan.roots[t]
+        target_name = name_of(plan.roots[t])
         self.map_title.setText(f"{L[t]} ({target_name}) after merging: {human_size(self.result_size(plan.top))}")
         self.map_title.setToolTip(f"What {plan.roots[t]} will hold after merging - only that: files not kept "
                                   "aren't shown. Blocks are as big as the version kept; 'new, from B' marks a "
@@ -1823,13 +1700,18 @@ class MergePage(QWidget):
             self._after_check = self._merge                # merging is only ever done on checksums
             self._check_contents(full=True)
             return
-        ops = plan.operations(self.target, self.rule_key, self.naming_key, self.picks)
+        steps = plan.operations(self.target, self.rule_key, self.naming_key, self.picks)
         first = ""
         if plan.level != "full":
             first = (f"First, the {plan.assumed_same():,} files assumed identical are verified with checksums, and "
                      "renamed or moved files are looked for. Then:\n")
-        what = f"{self.summary.text()}\n\n{first}The steps:\n{dup.describe_ops(ops)}"
-        guarded(self, "Merge", what, lambda: self.tab.run_change("merge", ops))
+        what = f"{self.summary.text()}\n\n{first}The steps:\n{dup.describe(steps)}"
+        guarded(self, "Merge", what, lambda: self._carry_out(steps, plan.roots[self.target]))
+
+    def _carry_out(self, steps: List[dup.Step], dest: str) -> None:
+        plan = self.plan
+        self.tab.run_plan("merge", f"{plan.count} copies of “{plan.top.name}” into {dest}", [dest] + plan.roots,
+                          lambda old: plan.work(steps, dest, old))
 
     def _into_new(self) -> None:
         plan = self.plan
@@ -1839,10 +1721,10 @@ class MergePage(QWidget):
         if not folder:
             return
         dest = os.path.join(folder, plan.top.name)
-        ops = plan.operations(self.target, self.rule_key, self.naming_key, self.picks, into=dest)
+        steps = plan.operations(self.target, self.rule_key, self.naming_key, self.picks, into=dest)
         what = (f"Make a new folder, {dest}, holding everything the merge keeps, then move all {plan.count} "
-                f"copies to the trash.\n\nThe steps:\n{dup.describe_ops(ops)}")
-        guarded(self, "Merge into a new folder", what, lambda: self.tab.run_change("merge", ops))
+                f"copies to the trash.\n\nThe steps:\n{dup.describe(steps)}")
+        guarded(self, "Merge into a new folder", what, lambda: self._carry_out(steps, dest))
 
     # -- theme -------------------------------------------------------------------------------------------------------
     def restyle(self) -> None:

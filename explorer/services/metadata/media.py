@@ -183,7 +183,7 @@ def _chapters_section(info: Info, chapters: List[Dict[str, Any]]) -> None:
         s.add("…", f"{len(chapters) - 60} more")
 
 
-def from_ffprobe(data: Dict[str, Any], is_audio_file: bool) -> Info:
+def from_ffprobe(data: Dict[str, Any]) -> Info:
     fmt = data.get("format") or {}
     streams = data.get("streams") or []
     tags = _tags(fmt)
@@ -338,7 +338,7 @@ class MediaProvider(InfoProvider):
         if ffprobe:
             out = tools.run([ffprobe, "-v", "error", "-hide_banner", *LOCAL_ONLY, "-print_format", "json", "-show_format",
                              "-show_streams", "-show_chapters", src.path], timeout=15, token=src.token)
-            info = from_ffprobe(json.loads(out.decode("utf-8", "replace") or "{}"), src.entry.ext in AUDIO_EXTS)
+            info = from_ffprobe(json.loads(out.decode("utf-8", "replace") or "{}"))
         else:
             out = tools.run([tools.which("mediainfo"), "--Output=JSON", src.path], timeout=15, token=src.token)
             info = from_mediainfo(json.loads(out.decode("utf-8", "replace") or "{}"))

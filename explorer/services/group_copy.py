@@ -55,8 +55,10 @@ from typing import Callable, Deque, List, Optional, Sequence
 from ..core.platform_info import IS_WINDOWS
 from ..core.tasks import Cancelled
 from ..core.transfer_model import COPIED, COPYING, FAILED, FINAL, PENDING, VERIFIED, VERIFY_FAILED, VERIFYING
-from .disk_io import CAN_TELL, Flusher, bytes_written, open_from_disk, read_whole, set_date, will_need
+from .disk_io import (CAN_TELL, Flusher, bytes_written, is_disk_full, open_from_disk, read_whole, set_date,
+                      will_need)
 from .disk_kind import NETWORK, SERVER, SPINNING, STICK, Disk, at_once
+from .hashing import new_hasher
 from .safe_replace import SafeTarget, look_at, remove_original
 
 log = logging.getLogger(__name__)
@@ -112,17 +114,17 @@ class _Group:
 
 
 class GroupCopier:
-    def __init__(self, t, dst_fs, move: bool, verify_from_disk: bool, sources: Sequence[Disk], dest: Disk,
-                 checkpoint: Callable[[], None], count: Callable[..., None], new_hasher: Callable[[str], object],
-                 is_disk_full: Callable[[BaseException], bool], flusher: Optional[Flusher] = None,
+    def __init__(self, t, dst_fs, target_for: Callable[..., SafeTarget], move: bool, verify_from_disk: bool,
+                 sources: Sequence[Disk], dest: Disk,
+                 checkpoint: Callable[[], None], count: Callable[..., None], flusher: Optional[Flusher] = None,
                  note=None, threads: int = 0) -> None:
-        """``checkpoint()`` waits while the transfer is paused and raises Cancelled; ``count(done,
-        total=0)`` adds to the bytes done (and to do). ``note``: where temporary files are, in case
+        """``target_for(item, src_fs, mark)``: how a copy gets to its place (a SafeTarget). ``checkpoint()``
+        waits while the transfer is paused and raises Cancelled; ``count(done, total=0)`` adds to the
+        bytes done (and to do). ``note``: where temporary files are, in case
         everything stops (services/unfinished.py). ``threads``: files at once, instead of what the
         disks like."""
-        self._t, self._dst_fs, self._dest, self._move = t, dst_fs, dest, move
+        self._t, self._dst_fs, self._target_for, self._dest, self._move = t, dst_fs, target_for, dest, move
         self._checkpoint, self._count = checkpoint, count
-        self._new_hasher, self._is_disk_full = new_hasher, is_disk_full
         self._flusher, self._note = flusher or Flusher(), note
         self._marks = (f"{t.id}-{n:x}" for n in itertools.count(1))      # in the temporary names: this transfer's
         # A move flushes even unverified: an original must not go while its copy is only in memory.
@@ -287,7 +289,7 @@ class GroupCopier:
         self._count(-job.bytes)                            # (counted as not copied)
         job.bytes, job.copied = 0, False
         item.error = str(exc) or exc.__class__.__name__
-        if self._is_disk_full(exc):
+        if is_disk_full(exc):
             item.error = FULL_TEXT
             self._full = self._full or f"Stopped: the destination drive is full (while copying {item.rel}). " \
                                        "The files not copied yet are marked."
@@ -323,10 +325,10 @@ class GroupCopier:
         with job.coming.result() if job.coming else job.reader or job.src_fs.open_read(item.src) as reader:
             self._checkpoint()
             item.state, t.current, t.at = COPYING, item.rel, job.at
-            target = job.target = SafeTarget(self._dst_fs, item.dst, item.src if local else "", item.replace, job.mark)
+            target = job.target = self._target_for(item, job.src_fs, job.mark)
             if self._note is not None:
                 self._note.add(os.path.dirname(target.write_to), job.group)
-            hasher = self._new_hasher(t.algorithm) if t.verify else None
+            hasher = new_hasher(t.algorithm) if t.verify else None
             st = job.seen = look_at(reader, item.src if local else "")
             ask = min(max(item.size, 0) + 1, CHUNK)        # (one more than it has: its end shows in the first answer)
             with target.open() as writer:
@@ -464,7 +466,7 @@ class GroupCopier:
     def _check(self, job: _Job, reader) -> None:
         """Read the copy back: is it what was read from the original? Otherwise it is thrown away."""
         self._checkpoint()
-        check = self._new_hasher(self._t.algorithm)
+        check = new_hasher(self._t.algorithm)
         ask = min(job.bytes + 1, CHUNK)
         try:
             with reader:

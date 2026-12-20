@@ -39,14 +39,6 @@ class FileSystem:
         decides whether to show them). Raise OSError on failure."""
         raise NotImplementedError
 
-    def list_dir_light(self, path: str) -> Iterator[FileEntry]:
-        """Like list_dir, but may skip size/date to be faster (used by search).
-        Entries without details have ``mtime == -1``; call fill_details() on them."""
-        return self.list_dir(path)
-
-    def fill_details(self, entry: FileEntry) -> None:
-        """Fetch size/date for an entry from list_dir_light (no-op if it has them)."""
-
     def stat(self, path: str) -> FileEntry:
         raise NotImplementedError
 

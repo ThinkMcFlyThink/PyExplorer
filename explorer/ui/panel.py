@@ -31,8 +31,8 @@ from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBox
 from ..core import gestures
 from ..core.events import Topics
 from ..core.platform_info import home
-from .models.file_model import INTERNAL_MIME
 from . import symbols, utility
+from .models.file_model import INTERNAL_MIME
 from .tab import BrowserTab
 from .tab_container import TabContainer
 
@@ -550,7 +550,6 @@ class FilePanel(QFrame):
         self.tab_widget.currentChanged.connect(self._on_current_changed)
         self.tab_widget.widthChanged.connect(lambda w: ctx.settings.set("tabs.vertical_width", int(w)))
         layout.addWidget(self.tab_widget)
-        self._plus = plus
         self._outline = _ActiveOutline(self)
         self.setAcceptDrops(True)                     # a tab dragged from another panel, dropped anywhere here
         self.apply_tab_position()

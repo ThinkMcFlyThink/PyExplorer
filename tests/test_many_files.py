@@ -38,7 +38,6 @@ from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.tasks import JobManager, TaskRunner, UIDispatcher  # noqa: E402
 from explorer.services import disk_io, disk_kind, group_copy, safe_replace, transfer_engine, unfinished  # noqa: E402
 from explorer.services.disk_kind import MEMORY, NETWORK, SPINNING, SSD, STICK, UNKNOWN, Disk  # noqa: E402
-from explorer.services.fileops import FileOperations  # noqa: E402
 from explorer.vfs.local import LocalFileSystem as LocalFS  # noqa: E402
 
 LINUX = sys.platform.startswith("linux")
@@ -76,8 +75,6 @@ def ask(src, dst):
 engine = transfer_engine.TransferEngine(vfs, runner, jobs, tm.TransferLog(None), lambda: dict(options), ask,
                                         lambda folders: None, lambda kind, items: history.append((kind, items)),
                                         lambda event, t: None, notes=NOTES)
-simple_errors = []
-simple = FileOperations(vfs, runner, jobs, ask, lambda title, errors: simple_errors.extend(errors), lambda folders: None)
 
 
 def wait(t, timeout=60):
@@ -585,35 +582,27 @@ if LINUX:
 
 # ======================================================================
 print("names")
-for which in ("window", "simple"):
-    for how in ("copied", "moved to another drive", "moved within a drive"):
-        for way in (WAYS if which == "window" and how != "moved within a drive" else ["as this computer does it"]):
-            P = fresh()
-            for d in "abc":
-                write(P("src", d, "report.txt"), d.encode()), write(P("src", d, "album", "x.jpg"), d.encode() * 2)
-            os.makedirs(P("dst"))
-            sources = [P("src", d, n) for n in ("report.txt", "album") for d in "abc"]
-            WAYS[way]()
-            move = how != "copied"
-            if how == "moved to another drive":
-                LocalFS.same_volume = apart
-            history.clear()
-            if which == "window":
-                t = copy(sources, P("dst"), move)
-                assert t.ok and not asked, (way, [(f.rel, f.state, f.error) for f in t.files])
-                recorded = [i["dst"] for i in history[-1][1]]
-                assert all(os.path.exists(p) for p in recorded) and len(set(recorded[:3])) == 3, recorded
-            else:
-                done = []
-                simple.transfer(sources, P("dst"), move, on_done=done.append)
-                while not done:
-                    disp.pump_once(), time.sleep(0.001)
-                assert not simple_errors and all(os.path.exists(p) for p in done[0]), (simple_errors, done)
-            normal()
-            got = tree(P("dst"))
-            assert sorted(got.values()) == [b"a", b"aa", b"b", b"bb", b"c", b"cc"], (which, how, way, got)
-            assert {"report.txt", "report (2).txt", "report (3).txt"} <= set(got), got
-            assert (tree(P("src")) == {}) == move, (which, how)
+for how in ("copied", "moved to another drive", "moved within a drive"):
+    for way in (WAYS if how != "moved within a drive" else ["as this computer does it"]):
+        P = fresh()
+        for d in "abc":
+            write(P("src", d, "report.txt"), d.encode()), write(P("src", d, "album", "x.jpg"), d.encode() * 2)
+        os.makedirs(P("dst"))
+        sources = [P("src", d, n) for n in ("report.txt", "album") for d in "abc"]
+        WAYS[way]()
+        move = how != "copied"
+        if how == "moved to another drive":
+            LocalFS.same_volume = apart
+        history.clear()
+        t = copy(sources, P("dst"), move)
+        assert t.ok and not asked, (way, [(f.rel, f.state, f.error) for f in t.files])
+        recorded = [i["dst"] for i in history[-1][1]]
+        assert all(os.path.exists(p) for p in recorded) and len(set(recorded[:3])) == 3, recorded
+        normal()
+        got = tree(P("dst"))
+        assert sorted(got.values()) == [b"a", b"aa", b"b", b"bb", b"c", b"cc"], (how, way, got)
+        assert {"report.txt", "report (2).txt", "report (3).txt"} <= set(got), got
+        assert (tree(P("src")) == {}) == move, how
 check(True, "files and folders of one name, from three places: every one arrives, as “report (2).txt”. (Regression: "
             "only the last was left, and all were ticked off)")
 

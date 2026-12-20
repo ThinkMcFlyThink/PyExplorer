@@ -117,8 +117,8 @@ def show_errors(parent, title: str, errors: List[str]) -> None:
 
 
 def ask_conflict(parent, src, dst) -> Tuple[str, bool]:
-    """'X already exists' -> (choice, apply_to_all). choice from fileops.Conflict."""
-    from ..services.fileops import Conflict
+    """'X already exists' -> (choice, apply_to_all). choice from transfer_engine.Conflict."""
+    from ..services.transfer_engine import Conflict
     box = QMessageBox(_window(parent))
     plain_message(box)
     box.setWindowTitle("File already exists")

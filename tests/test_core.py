@@ -73,16 +73,18 @@ res3, st3 = run_search(SearchSpec(locations=[root], kind="files", max_results=50
 assert len(res3)==500 and st3.truncated, (len(res3), st3)
 # file ops
 jobs = JobManager(disp, bus); changed=[]
-ops = FileOperations(vfs, runner, jobs, lambda s,d: ("rename", True), lambda t, e: print("ERR", t, e), changed.append)
-dest = tempfile.mkdtemp(); out=[]
-ops.transfer([os.path.join(root,"d1"), os.path.join(root,"d2")], dest, move=False, on_done=out.append)
-pump_until(lambda: out); assert len(os.listdir(os.path.join(dest,"d1")))==100
-out=[]; ops.transfer([os.path.join(root,"d1")], dest, move=False, on_done=out.append)
-pump_until(lambda: out); print("merge copy ->", len(os.listdir(os.path.join(dest,"d1"))))
-out=[]; ops.transfer([os.path.join(dest,"d2")], os.path.join(dest,"d2"), move=True, on_done=out.append)
-pump_until(lambda: out)
-out=[]; ops.transfer([os.path.join(dest,"d2")], os.path.join(dest,"d1"), move=True, on_done=out.append)
-pump_until(lambda: out); assert os.path.isdir(os.path.join(dest,"d1","d2"))
+from explorer.core.transfer_model import TransferLog
+from explorer.services.transfer_engine import TransferEngine
+engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s,d: ("rename", True),
+                        changed.append, lambda kind, items: None, lambda event, t: None)
+ops = FileOperations(vfs, runner, jobs, lambda t, e: print("ERR", t, e), changed.append, copy_to=engine.copy_to)
+def transfer(sources, dest, move):
+    t = engine.start(sources, dest, move); pump_until(lambda: not t.active); return t
+dest = tempfile.mkdtemp()
+assert transfer([os.path.join(root,"d1"), os.path.join(root,"d2")], dest, False).ok and len(os.listdir(os.path.join(dest,"d1")))==100
+transfer([os.path.join(root,"d1")], dest, False); print("merge copy ->", len(os.listdir(os.path.join(dest,"d1"))))
+assert not transfer([os.path.join(dest,"d2")], os.path.join(dest,"d2"), True).ok
+transfer([os.path.join(dest,"d2")], os.path.join(dest,"d1"), True); assert os.path.isdir(os.path.join(dest,"d1","d2"))
 out=[]; ops.delete([os.path.join(dest,"d1","file3 (2).txt")], permanent=True, on_done=out.append)
 pump_until(lambda: out); assert not os.path.exists(os.path.join(dest,"d1","file3 (2).txt"))
 out=[]; ops.make_folder(dest, "New folder", on_done=out.append); pump_until(lambda: out); print(out)
@@ -113,7 +115,7 @@ for i in range(3):
 seen = []
 unsub = bus.subscribe(Topics.JOBS_CHANGED, lambda job=None: job is not None and seen.append(job.detail))
 errs = []
-rops = FileOperations(OneFS(srv), runner, jobs, lambda s, d: ("rename", True), lambda t, e: errs.extend(e), changed.append)
+rops = FileOperations(OneFS(srv), runner, jobs, lambda t, e: errs.extend(e), changed.append)
 out = []; rops.delete([big], permanent=True, on_done=out.append); pump_until(lambda: out)
 assert out == [1] and not os.path.exists(big) and not errs, (out, errs)
 assert any(d.endswith("of 124)") for d in seen), seen[-5:]          # 120 files + 3 folders + the top folder

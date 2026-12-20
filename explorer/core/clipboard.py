@@ -31,10 +31,6 @@ class FileClipboard:
     def clear(self) -> None:
         self.set([], False)
 
-    @property
-    def has_content(self) -> bool:
-        return bool(self._paths)
-
     def is_cut(self, path: str) -> bool:
         """Views draw cut items dimmed."""
         return path in self._cut_set

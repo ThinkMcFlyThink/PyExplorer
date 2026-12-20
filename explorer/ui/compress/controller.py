@@ -1,6 +1,6 @@
 """
-CompressUI - where the Compress panel lives (a window, or a Compress tab - its
-button moves it, like Transfers), and the archives being made.
+CompressUI - the Compress utility (a window or a tab, see ui/utility/hosted.py), and the
+archives being made.
 
     show(paths)                          open the panel with these items filled in
     start(sources, target, options)      make an archive in the background
@@ -15,13 +15,13 @@ import os
 import time
 from typing import List, Optional
 
-from PySide6.QtCore import QByteArray, Qt, QTimer
-from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ...core.events import Topics
-from ...core.formatting import human_size
+from ...core.formatting import human_size, plural
+from ...core.paths import name_of
 from ...core.tasks import Cancelled
 from ...services import archives
+from ..utility.hosted import PanelHost, PanelTab
 from .panel import CompressPanel, _speed
 
 
@@ -79,7 +79,7 @@ class CompressRecord:
 
     def from_text(self) -> str:
         if len(self.sources) == 1:
-            return os.path.basename(self.sources[0].rstrip("/\\"))
+            return name_of(self.sources[0])
         return f"{len(self.sources)} items"
 
     def size_text(self) -> str:
@@ -101,110 +101,23 @@ class CompressRecord:
         return self.message or label
 
 
-class CompressWindow(QWidget):
+class CompressUI(PanelHost):
+    KIND, TITLE = "compress", "Compress"
+    WHERE, GEOMETRY, SIZE = "archives.compress_in", "archives.window_geometry", (820, 620)
+
     def __init__(self, ctx) -> None:
-        super().__init__(ctx.main, Qt.WindowType.Window)
-        self.ctx = ctx
-        self.setObjectName("CompressWindow")
-        self.setWindowTitle("Compress")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self._layout = layout
-        geometry = ctx.settings.get("archives.window_geometry") or ""
-        if not geometry or not self.restoreGeometry(QByteArray.fromBase64(geometry.encode())):
-            self.resize(820, 620)
-
-    def set_panel(self, panel) -> None:
-        self._layout.addWidget(panel)
-        panel.show()
-
-    def closeEvent(self, event) -> None:
-        self.ctx.settings.set("archives.window_geometry", bytes(self.saveGeometry().toBase64()).decode())
-        super().closeEvent(event)
-
-
-class CompressUI:
-    def __init__(self, ctx) -> None:
-        self.ctx = ctx
-        self.panel: Optional[CompressPanel] = None
-        self.window: Optional[CompressWindow] = None
-        self.tab = None
+        super().__init__(ctx)
         self.records: List[CompressRecord] = []
-        self.in_tab = ctx.settings.get("archives.compress_in", "window") == "tab"
-        self.timer = QTimer(ctx.main)
-        self.timer.setInterval(250)
-        self.timer.timeout.connect(self._tick)
 
-    # -- where the panel lives (as Transfers: ui/transfers/controller.py) --------------------------
-    def _ensure_panel(self) -> CompressPanel:
-        if self.panel is None:
-            self.panel = CompressPanel(self.ctx)
-            self.panel.mode_requested.connect(self.toggle_mode)
-            self.panel.compress_requested.connect(lambda s, t, o: self.start(s, t, o, show=True))
-        self.panel.set_mode_label(self.in_tab)
-        return self.panel
+    def make_panel(self) -> CompressPanel:
+        panel = CompressPanel(self.ctx)
+        panel.compress_requested.connect(lambda s, t, o: self.start(s, t, o, show=True))
+        return panel
 
     def show(self, paths: Optional[List[str]] = None, activate: bool = True) -> None:
-        panel = self._ensure_panel()
         if paths:
-            panel.set_sources([p for p in paths if "://" not in p])
-        if self.in_tab:
-            self._show_tab(activate)
-        else:
-            self._show_window(activate)
-        panel.refresh()
-
-    def _show_window(self, activate: bool) -> None:
-        if self.window is None:
-            self.window = CompressWindow(self.ctx)
-        if self.panel.parent() is not self.window:
-            self.window.set_panel(self.panel)
-        if not self.window.isVisible():
-            self.window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
-            self.window.show()
-        self.window.raise_()
-        if activate:
-            self.window.activateWindow()
-
-    def _show_tab(self, activate: bool) -> None:
-        if self.tab is None:
-            self.ctx.main.panel_area.active_panel.open_utility("compress", activate=activate)   # -> adopt_tab
-        elif activate:
-            self.tab.panel.activate(self.tab.panel.tab_widget.indexOf(self.tab))
-
-    def adopt_tab(self, tab) -> None:
-        if self.tab is not None and self.tab is not tab:
-            old, self.tab = self.tab, None
-            old.panel.close_tab(old, remember=False)
-        self.tab = tab
-        self.in_tab = True
-        tab.set_panel(self._ensure_panel())
-        if self.window is not None:
-            self.window.hide()
-
-    def tab_closing(self, tab) -> None:
-        if tab is not self.tab:
-            return
-        self.tab = None
-        if self.panel is not None:
-            self.panel.setParent(None)
-        self.in_tab = self.ctx.settings.get("archives.compress_in", "window") == "tab"
-
-    def toggle_mode(self) -> None:
-        if self.in_tab:
-            tab = self.tab
-            self.in_tab = False
-            self._show_window(True)
-            if tab is not None:
-                self.tab = None
-                tab.panel.close_tab(tab, remember=False)
-        else:
-            self.in_tab = True
-            if self.window is not None:
-                self.window.hide()
-            self._show_tab(True)
-        if self.panel is not None:
-            self.panel.set_mode_label(self.in_tab)
+            self._ensure_panel().set_sources([p for p in paths if "://" not in p])
+        super().show(activate)
 
     # -- making archives ---------------------------------------------------------------------------
     def start(self, sources: List[str], target: str, options: archives.CreateOptions, show: bool = True) -> CompressRecord:
@@ -234,7 +147,7 @@ class CompressUI:
             ctx.history.record("create", [{"src": None, "dst": p, "dir": False} for p in result.created],
                                source=f"Compressed into {os.path.basename(target)}")
             packed = rec.packed_size()
-            text = f"Compressed {result.files:,} file{'s' if result.files != 1 else ''} into " \
+            text = f"Compressed {plural(result.files, 'file')} into " \
                    f"{os.path.basename(result.created[0]) if result.created else os.path.basename(target)}" \
                    f" ({human_size(packed)})"
             if result.errors:
@@ -265,18 +178,13 @@ class CompressUI:
     def clear_finished(self) -> None:
         self.records = [r for r in self.records if r.running]
 
-    def overall(self) -> Optional[float]:
+    def progress(self) -> Optional[float]:
         running = [r for r in self.records if r.running]
         if not running:
             return None
         total = sum(r.total_bytes for r in running)
         return sum(r.done_bytes for r in running) / total if total else 0.0
 
-    def _tick(self) -> None:
-        if self.panel is not None and self.panel.isVisible():
-            self.panel.refresh()
-        if self.tab is not None:
-            self.tab.panel.refresh_tab_label(self.tab)
-            self.tab.panel.tab_bar.update()
-        if self.overall() is None and self.timer.isActive():
-            self.timer.stop()
+
+class CompressTab(PanelTab):
+    KIND, TITLE, SHAPE, HOST = CompressUI.KIND, CompressUI.TITLE, "archive", "compress_ui"

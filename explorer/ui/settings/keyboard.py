@@ -186,9 +186,6 @@ class KeyboardPage(QWidget):
         seqs = action.qaction.shortcuts() if action else []
         return seqs[0].toString(PORTABLE) if seqs else ""
 
-    def _default(self, action_id: str) -> str:
-        return QKeySequence(self.ctx.actions.default_shortcut(action_id)).toString(PORTABLE)
-
     def _defaults(self, action_id: str) -> List[str]:
         """Every default shortcut (Up has two: Alt+Up and Backspace), normalised."""
         action = self.ctx.actions.get(action_id)

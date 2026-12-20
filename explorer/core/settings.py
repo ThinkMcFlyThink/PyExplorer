@@ -146,7 +146,6 @@ DEFAULTS: Dict[str, Any] = {
     },
     "transfers": {
         # PyExplorer's own copy/move (services/transfer_engine.py + the transfer window).
-        "engine": "pyexplorer",   # pyexplorer | simple (the older copier without verify / window)
         "verify": True,           # checksum every file while copying, then read the copy back and compare
         "algorithm": "blake2b",   # blake2b | xxh3 | md5 | sha1 | sha256
         "verify_from_disk": True, # flush, then read back past the system's memory (local drives)
@@ -197,11 +196,19 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _from_older(data: dict) -> dict:
+    """Settings saved by an older version, as this one has them."""
+    transfers = data.get("transfers")
+    if isinstance(transfers, dict) and transfers.pop("engine", "") == "simple":
+        transfers["popup"] = "problems"          # ("the simple copier" is gone: it showed itself in the status bar only)
+    return data
+
+
 class Settings:
     def __init__(self, store: JsonStore, bus: Optional[EventBus] = None) -> None:
         self._store = store
         self._bus = bus
-        self._data = _deep_merge(DEFAULTS, store.load(default={}) or {})
+        self._data = _deep_merge(DEFAULTS, _from_older(store.load(default={}) or {}))
         self.dirty = False   # True when there are unsaved changes
 
     # -- reading -----------------------------------------------------------
@@ -293,13 +300,10 @@ class Settings:
                 out[key] = node
         return out
 
-    def import_from(self, path: str, take_commands: bool = True) -> None:
-        self.import_data(self.read_file(path), take_commands)
-
     def import_data(self, data: dict, take_commands: bool = True) -> None:
         """Settings from an exported file replace these (the window layout stays). Without
         ``take_commands``, this computer's own COMMAND_KEYS stay too."""
-        data = copy.deepcopy(data)
+        data = _from_older(copy.deepcopy(data))
         if not take_commands:
             for key in COMMAND_KEYS:
                 section, name = key.split(".", 1)

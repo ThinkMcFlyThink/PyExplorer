@@ -1,11 +1,13 @@
 """
 TransferEngine - PyExplorer's own copy/move (the transfer window), in the
-spirit of a simplified TeraCopy. Every paste, drop and "copy/move to other
-panel" comes here (unless Settings -> Transfers -> engine is "simple",
-which uses the older FileOperations.transfer).
+spirit of a simplified TeraCopy. EVERY copy of a file is made here: paste, drop,
+"copy/move to other panel", Duplicate, Sync, Undo, and files fetched from a
+server to open them.
 
     t = engine.start(["/a/photos"], "/mnt/backup", move=False)    # -> core.transfer_model.Transfer
+    t = engine.start_plan("sync", "Work ⇄ NAS", folders, make)    # what goes where is worked out already
     engine.pause(t) / engine.resume(t) / engine.cancel(t)
+    engine.copy_to(src, dst, job)                                 # one item, to exactly there, as part of other work
 
 What it promises
 ----------------
@@ -26,6 +28,9 @@ What it promises
   file arrives, both are kept ("photo (2).jpg").
 * A folder moved onto one of the same name is MERGED with it, item by item, asking about files
   that exist in both. Nothing that was there is removed. A file never replaces a folder.
+* A plan (Plan, below) may also rename and remove. Removing comes last of all, and only if everything
+  before it went well. Only what was compared is replaced, renamed or removed: not a file that
+  changed since.
 
 How files are copied
 --------------------
@@ -37,8 +42,8 @@ so small ones share that wait. Which way they go depends on the destination (_ro
                           Settings -> Transfers -> Small files is "one at a time"
 
 Steps: plan (walk the sources, ask about name conflicts) -> space check ->
-copy/verify each item -> tidy up (moves: remove emptied source folders) ->
-record in the History tab.
+copy/verify each item -> tidy up (moves: remove emptied source folders) or
+remove (plans) -> record in the History tab.
 
 No Qt. It talks to the rest of the app only through the callbacks given to
 __init__ (called from the worker thread; app.py hops them to the UI thread).
@@ -46,7 +51,6 @@ __init__ (called from the worker thread; app.py hops them to the UI thread).
 from __future__ import annotations
 
 import errno
-import hashlib
 import itertools
 import logging
 import os
@@ -54,21 +58,24 @@ import threading
 import time
 from collections import defaultdict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
-from ..core.tasks import Cancelled
-from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPYING, DONE, ERROR, FAILED, GOOD, MOVED, NO_SPACE,
-                                   PAUSED, PENDING, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED, VERIFYING,
-                                   FileItem, Transfer, TransferLog)
-from ..core.formatting import human_size
+from ..core.fileinfo import FileEntry
+from ..core.formatting import human_size, plural
 from ..core.paths import is_inside, name_problem, safe_name
 from ..core.platform_info import IS_LINUX, IS_WINDOWS
-from .disk_io import Flusher, can_flush_together, open_from_disk, read_whole
+from ..core.tasks import Cancelled
+from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPYING, DONE, ERROR, FAILED, GOOD, INSIDE_FAILED, MOVED,
+                                   NO_SPACE, PAUSED, PENDING, REMOVED, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED,
+                                   VERIFYING, FileItem, Transfer, TransferLog)
+from .disk_io import Flusher, can_flush_together, is_disk_full, open_from_disk, read_whole
 from .disk_kind import NETWORK, SERVER, SPINNING, STICK, Disk, at_once, disk_of
-from .fileops import resolve_conflict, unique_name
 from .group_copy import FULL_TEXT, SMALL, DiskFull, GroupCopier
-from .safe_replace import (FILE, SafeTarget, copy_link, in_the_way, is_real_folder, look_at, move_into_place,
-                           remove_original, same_folder, what_is_there)
+from .hashing import new_hasher
+from .old_versions import OldVersions
+from .safe_replace import (FILE, SafeTarget, as_expected, copy_link, in_the_way, is_real_folder, look_at,
+                           move_into_place, remove_original, same_folder, unique_name, what_is_there)
 from .unfinished import Note
 
 log = logging.getLogger(__name__)
@@ -78,36 +85,71 @@ SAMPLE_EVERY = 0.5                       # seconds between speed-plot points
 SPEED_OVER = 4                           # ...each the average of this many (small files arrive in bursts)
 BLOCK = 4096                             # files use whole blocks on disk: count them that way
 RESERVE = 32 * 1024 * 1024               # never fill a drive to the last byte
-DISK_FULL_WINERRORS = {39, 112}          # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
 
 
-def new_hasher(name: str):
-    if name == "xxh3":
-        try:
-            import xxhash
-            return xxhash.xxh3_128()
-        except ImportError:
-            name = "blake2b"
+class Conflict:
+    OVERWRITE = "overwrite"
+    SKIP = "skip"
+    RENAME = "rename"        # keep both
+    CANCEL = "cancel"
+
+
+def resolve_conflict(dst_fs, dest_dir: str, entry: FileEntry, target: str, policy: dict,
+                     ask: Callable) -> Tuple[Optional[str], bool]:
+    """Where to put ``entry`` when ``target`` may already exist -> (path, replace).
+    path: ``target`` (free, a folder to merge into, or a file to replace), a free name next to it
+    (keep both), or None (skip). replace: the user said that the file there may go - without it,
+    nothing that turns up under that name later is replaced (services/safe_replace.py).
+    ``ask(entry, existing) -> (choice, apply_all)`` is asked unless ``policy["choice"]``
+    already holds an answer for all. May raise Cancelled."""
     try:
-        return hashlib.new(name)
-    except (ValueError, TypeError):
-        return hashlib.blake2b()
+        existing = dst_fs.stat(target)
+    except OSError:
+        return target, False                          # no conflict
+    if existing.is_dir and entry.is_dir and not entry.is_link:
+        return target, False                          # folders merge; files inside may conflict
+    choice = policy["choice"]
+    if choice is None:
+        choice, apply_all = ask(entry, existing)
+        if apply_all:
+            policy["choice"] = choice
+    if choice == Conflict.CANCEL:
+        raise Cancelled()
+    if choice == Conflict.SKIP:
+        return None, False
+    if choice == Conflict.RENAME:
+        return dst_fs.join(dest_dir, unique_name(dst_fs, dest_dir, entry.name, entry.is_dir)), False
+    return target, True                               # overwrite
 
 
-def is_disk_full(exc: BaseException) -> bool:
-    if getattr(exc, "errno", None) in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
-        return True
-    if getattr(exc, "winerror", None) in DISK_FULL_WINERRORS:
-        return True
-    text = str(exc).lower()
-    return "no space left" in text or "disk full" in text or "quota exceeded" in text
+@dataclass
+class Leg:
+    """Files of one transfer that go to one place: ``files`` one after the other, each folder before
+    what it holds."""
+    dest: str
+    sources: List[str]                               # where they come from (which disks: how many at once)
+    files: List[FileItem]
+    first: int = 0                                   # the place of the first one in the transfer's whole list
+
+
+@dataclass
+class Plan:
+    """What a transfer does that isn't simply "these items into that folder": a sync, merging copies.
+    Its FileItems are ``exact`` and say what they ``expect`` to replace, rename or remove."""
+    legs: List[Leg]
+    removals: List[Tuple[str, FileItem]] = field(default_factory=list)     # (the folder being synchronised, what goes)
+    old: Optional[OldVersions] = None                # where replaced and removed files go (None: nowhere)
+    whole: Optional[Callable[[FileItem], None]] = None     # before a folder goes with all that is in it: OSError if
+                                                           # there is something in it that wasn't compared
+    changed: List[str] = field(default_factory=list)                       # folders to show anew
+    finished: Optional[Callable[[Transfer], None]] = None                  # (worker thread) once it has ended, however
 
 
 def space_needed(files: List[FileItem]) -> int:
-    """Bytes the copies will take on disk (whole blocks; renames take nothing)."""
+    """Bytes the copies will take on disk (whole blocks; renames and removals take nothing)."""
     total = 0
     for f in files:
-        if f.state != PENDING or f.action == "rename":
+        if f.state != PENDING or f.action in ("rename", "remove"):
             continue
         total += BLOCK if f.is_dir else -(-max(f.size, 1) // BLOCK) * BLOCK
     return total
@@ -196,15 +238,24 @@ class TransferEngine:
         opts = self._options()
         t = Transfer("move" if move else "copy", sources, dest, bool(opts.get("verify", True)),
                      opts.get("algorithm") or "blake2b")
-        n = len(sources)
-        t.job = self._jobs.start(f"{'Moving' if move else 'Copying'} {n} item{'s' if n != 1 else ''}")
+        return self._begin(t, opts, f"{t.verb} {plural(len(sources), 'item')}", None)
+
+    def start_plan(self, kind: str, title: str, folders: List[str], make: Callable[[Transfer], Plan]) -> Transfer:
+        """A sync of ``folders``, or a merge (``kind``: one of transfer_model.KINDS). ``make(transfer)``, called in
+        the worker thread, says what is to be done."""
+        opts = self._options()
+        t = Transfer(kind, folders, folders[0], bool(opts.get("verify", True)), opts.get("algorithm") or "blake2b", title)
+        return self._begin(t, opts, f"{t.verb} {title}", make)
+
+    def _begin(self, t: Transfer, opts: dict, title: str, make: Optional[Callable[[Transfer], Plan]]) -> Transfer:
+        t.job = self._jobs.start(title)
         t.job.kind = "transfer"                  # the Activity tab offers to show it in the transfer window
         run = threading.Event()
         run.set()
         self._running[t.id] = run
         self.log.add(t)
         self._on_event("started", t)             # (before the work: a quick one said "finished" first)
-        self._runner.submit(self._run, t, dict(opts), pool="transfer", on_error=lambda exc: None)
+        self._runner.submit(self._run, t, dict(opts), make, pool="transfer", on_error=lambda exc: None)
         return t
 
     def pause(self, t: Transfer) -> None:
@@ -227,34 +278,74 @@ class TransferEngine:
             run.set()                                   # a paused transfer must wake up to stop
 
     # ==================================================================
+    # One item, for other parts of the program (in their worker thread)
+    # ==================================================================
+    def copy_to(self, src: str, dst: str, job=None, move: bool = False, replace: bool = False,
+                verify: Optional[bool] = None) -> str:
+        """Copy (or move) a file or a whole folder to exactly ``dst``, now, as a step of other work:
+        ``job`` shows its progress and cancels it. Nothing about it is listed, recorded or asked.
+        ``replace``: a file that is there goes. Returns ``dst``. Raises OSError (the first thing that
+        went wrong; what could be copied is there then) or Cancelled."""
+        opts = dict(self._options())
+        src_fs, dst_fs = self._vfs.resolve(src), self._vfs.resolve(dst)
+        folder = dst_fs.parent(dst) or dst
+        t = Transfer("move" if move else "copy", [src], folder,
+                     bool(opts.get("verify", True)) if verify is None else verify, opts.get("algorithm") or "blake2b")
+        t.job = job
+        self._expand(t, src_fs, dst_fs, src_fs.stat(src), dst, dst_fs.basename(dst), 0, {"choice": Conflict.CANCEL}, replace)
+        for f in t.files:
+            f.exact = True
+        t.state = RUNNING
+        self._start_clock(t)
+        try:
+            self._execute(t, Leg(folder, [src], t.files), move, opts)
+            if move:
+                self._remove_moved_folders(t)
+        except DiskFull as full:
+            raise OSError(errno.ENOSPC, str(full)) from None
+        finally:
+            self._clock.pop(t.id, None)
+            t.finish(DONE)
+        bad = [f for f in t.files if f.state in BAD or f.state == SKIPPED]
+        if bad:
+            raise OSError(f"{bad[0].rel}: {bad[0].error}" + (f" (and {plural(len(bad) - 1, 'other')})" if bad[1:] else ""))
+        return dst
+
+    # ==================================================================
     # The work (worker thread)
     # ==================================================================
-    def _run(self, t: Transfer, opts: dict) -> None:
+    def _run(self, t: Transfer, opts: dict, make: Optional[Callable[[Transfer], Plan]]) -> None:
         move = t.kind == "move"
         changed = {t.dest}
         tops: List[dict] = []
+        plan: Optional[Plan] = None
         try:
-            dst_fs = self._vfs.resolve(t.dest)
-            self._plan(t, dst_fs, move, tops, changed)
+            if make is None:
+                self._plan(t, self._vfs.resolve(t.dest), move, tops, changed)
+                plan = Plan([Leg(t.dest, t.sources, t.files)])
+            else:
+                t.current = "Working out what to do…"
+                plan = make(t)
+                self._take_in(t, plan)
+                changed.update(plan.changed)
             self._on_event("planned", t)
-            need = space_needed(t.files)
-            usage = self._disk_usage(dst_fs, t.dest) if need else None
-            if usage is not None and need > usage[2] - RESERVE:
-                t.finish(NO_SPACE, f"Not enough space: this needs {human_size(need)}, "
-                                   f"but only {human_size(max(0, usage[2]))} is free on the destination drive. "
-                                   "Nothing was copied.")
+            problem = self._no_room(plan.legs)
+            if problem:
+                t.finish(NO_SPACE, problem)
                 self._on_event("no_space", t)
                 return
             t.state = RUNNING
-            self._clock[t.id] = deque([(time.monotonic(), 0)], SPEED_OVER + 1)
+            self._start_clock(t)
             try:
-                self._execute(t, dst_fs, move, opts)
+                for leg in plan.legs:
+                    self._execute(t, leg, move, opts, plan.old)
             except DiskFull as full:
                 t.finish(NO_SPACE, str(full))
                 self._on_event("no_space", t)
                 return
             if move:
                 self._remove_moved_folders(t)
+            self._remove(t, plan)
             self._mark_folders(t)
             t.finish(DONE)
         except Cancelled:
@@ -265,13 +356,45 @@ class TransferEngine:
         finally:
             self._running.pop(t.id, None)
             self._clock.pop(t.id, None)
+            if plan is not None and plan.finished is not None:
+                try:
+                    plan.finished(t)
+                except Exception:  # noqa: BLE001
+                    log.exception("What was done couldn't be noted down")
             if t.job is not None:
                 bad = t.failed
                 self._jobs.finish(t.job, t.message if t.state not in (DONE,) else
-                                  (f"{bad} file{'s' if bad != 1 else ''} failed" if bad else None))
+                                  (f"{plural(bad, 'file')} failed" if bad else None))
             self._publish_changed(sorted(changed))
-            self._record_history(t, tops)
+            if make is None:
+                self._record_history(t, tops)
             self._on_event("finished", t)
+
+    @staticmethod
+    def _take_in(t: Transfer, plan: Plan) -> None:
+        """The plan's files, in the order they are done, are what the window lists."""
+        for leg in plan.legs:
+            leg.first = len(t.files)
+            t.files.extend(leg.files)
+        t.files.extend(item for _root, item in plan.removals)
+        t.total_bytes = sum(f.size for f in t.files if f.action == "file")
+
+    def _start_clock(self, t: Transfer) -> None:
+        self._clock[t.id] = deque([(time.monotonic(), 0)], SPEED_OVER + 1)
+
+    def _no_room(self, legs: List[Leg]) -> str:
+        """Why the copies don't fit, or "". (Legs that go to one disk need their room together.)"""
+        disks: Dict[tuple, List[int]] = {}
+        for leg in legs:
+            need = space_needed(leg.files)
+            usage = self._disk_usage(self._vfs.resolve(leg.dest), leg.dest) if need else None
+            if usage is not None:
+                disks.setdefault((usage[0], usage[2] // (64 * 1024 * 1024)), [0, usage[2]])[0] += need
+        for need, free in disks.values():
+            if need > free - RESERVE:
+                return (f"Not enough space: this needs {human_size(need)}, but only {human_size(max(0, free))} is free "
+                        "on the destination drive. Nothing was copied.")
+        return ""
 
     # -- 1. plan --------------------------------------------------------------------
     def _plan(self, t: Transfer, dst_fs, move: bool, tops: List[dict], changed: set) -> None:
@@ -427,13 +550,15 @@ class TransferEngine:
             return None
 
     # -- 2. copy / verify -------------------------------------------------------------
-    def _execute(self, t: Transfer, dst_fs, move: bool, opts: dict) -> None:
+    def _execute(self, t: Transfer, leg: Leg, move: bool, opts: dict, old: Optional[OldVersions] = None) -> None:
+        dst_fs = self._vfs.resolve(leg.dest)
+        target = self._targets(t, leg, dst_fs, old)
         route = None                                             # how the small files go, once there is one
         failed_dirs, made = set(), _Made(dst_fs)
         note = Note(self._notes, t.id) if self._notes and dst_fs.is_local else None
         try:
             try:
-                for n, f in enumerate(t.files):
+                for n, f in enumerate(leg.files, leg.first):
                     if f.state != PENDING:
                         if f.is_dir and f.state in BAD:
                             failed_dirs.add(f.dst)
@@ -448,13 +573,13 @@ class TransferEngine:
                     if f.action == "file":
                         if f.size <= SMALL:
                             if route is None:
-                                route = self._route(t, dst_fs, move, opts, note) or False
+                                route = self._route(t, leg, dst_fs, move, opts, note, target) or False
                             if route:
                                 route.add(f, src_fs, n)
                                 continue
                         elif route:
                             route.drain()                        # (a big file has the disk to itself)
-                    self._one_item(t, f, src_fs, dst_fs, move, opts, n, made, note=note)
+                    self._one_item(t, f, src_fs, dst_fs, move, opts, n, target, made, note=note)
                     if f.is_dir and f.state in BAD:
                         failed_dirs.add(f.dst)
             except DiskFull:
@@ -471,29 +596,36 @@ class TransferEngine:
             if note is not None:
                 note.close()
 
-    def _route(self, t: Transfer, dst_fs, move: bool, opts: dict, note: Optional[Note]):
+    @staticmethod
+    def _targets(t: Transfer, leg: Leg, dst_fs, old: Optional[OldVersions]) -> Callable[..., SafeTarget]:
+        """How the new version of a file gets to its place in this leg: target(item, src_fs, mark, free)."""
+        keep = (lambda path: old.put(dst_fs, path, leg.dest, replaced=True)) if old is not None else None
+        return lambda f, src_fs, mark="", free=False: SafeTarget(
+            dst_fs, f.dst, f.src if src_fs.is_local else "", f.replace, mark, free, f.exact, f.expect, keep)
+
+    def _route(self, t: Transfer, leg: Leg, dst_fs, move: bool, opts: dict, note: Optional[Note], target: Callable):
         """The way small files go to this destination, or None: one after the other, as the big ones."""
         if opts.get("small_files", "auto") == "one" or not dst_fs.is_local:
             return None
         flusher = Flusher()
-        dest = flusher.disk(t.dest)
+        dest = flusher.disk(leg.dest)
         folders = {}                                             # (each disk is asked about once, not for each source)
-        for src in t.sources:
+        for src in leg.sources:
             fs = self._vfs.resolve(src)
             folders.setdefault((fs.parent(src) or src) if fs.is_local else fs, fs)
         sources = [flusher.disk(where) if fs.is_local else Disk(SERVER, str(id(fs))) for where, fs in folders.items()]
         if can_flush_together(dest):
-            return GroupCopier(t, dst_fs, move, bool(opts.get("verify_from_disk", True)), sources, dest,
+            return GroupCopier(t, dst_fs, target, move, bool(opts.get("verify_from_disk", True)), sources, dest,
                                lambda: self._checkpoint(t), lambda done, total=0: self._count(t, done, total),
-                               new_hasher, is_disk_full, flusher, note)
+                               flusher, note)
         one_reader = any(d.kind in (SPINNING, STICK) for d in sources)
         threads = at_once([dest] + [d for d in sources if d.kind not in (SPINNING, STICK)])
         if threads < 2:
             return None
-        return SideBySide(lambda f, src_fs, at, reader: self._one_item(t, f, src_fs, dst_fs, move, opts, at, None, reader,
-                                                                       note), threads, one_reader)
+        return SideBySide(lambda f, src_fs, at, reader: self._one_item(t, f, src_fs, dst_fs, move, opts, at, target, None,
+                                                                       reader, note), threads, one_reader)
 
-    def _one_item(self, t: Transfer, f: FileItem, src_fs, dst_fs, move: bool, opts: dict, at: int,
+    def _one_item(self, t: Transfer, f: FileItem, src_fs, dst_fs, move: bool, opts: dict, at: int, target: Callable,
                   made: "Optional[_Made]" = None, reader=None, note: Optional[Note] = None) -> None:
         """One file, folder, link or rename, all the way. A failure is noted in ``f``, and only a full
         drive is raised (or Cancelled)."""
@@ -510,14 +642,17 @@ class TransferEngine:
                         made.add(f.dst)
                 f.state = VERIFIED if t.verify else COPIED
             elif f.action == "rename":
-                self._named(f, dst_fs, move_into_place(dst_fs, f.src, f.dst, f.replace))
+                as_expected(src_fs, f.src, f.expect)
+                self._named(f, dst_fs, move_into_place(dst_fs, f.src, f.dst, f.replace, f.exact))
                 f.state = MOVED
             elif f.action == "link":
                 self._named(f, dst_fs, copy_link(dst_fs, f.src, f.dst, f.replace))
                 f.state = COPIED
             else:
-                seen = self._copy_file(t, f, src_fs, dst_fs, opts, reader,
-                                       made is not None and made.is_free(f.dst), note)
+                free = made is not None and made.is_free(f.dst)     # (nothing can have its name there)
+                # (a new file grows under its own name, where you can see it; one that replaces another, beside it)
+                mark = f"{t.id}-r{next(self._numbers):x}" if f.replace else ""
+                seen = self._copy_file(t, f, src_fs, dst_fs, opts, target(f, src_fs, mark, free), reader, note)
             if move and f.state in GOOD and f.action in ("file", "link"):
                 try:
                     remove_original(src_fs, f.src, seen, f.size, f.mtime)
@@ -539,17 +674,13 @@ class TransferEngine:
         if path != f.dst:
             f.arrived_as(path, dst_fs.basename(path))
 
-    def _copy_file(self, t: Transfer, f: FileItem, src_fs, dst_fs, opts: dict, reader=None, free: bool = False,
+    def _copy_file(self, t: Transfer, f: FileItem, src_fs, dst_fs, opts: dict, target: SafeTarget, reader=None,
                    note: Optional[Note] = None):
-        """Returns what the original was like (look_at). ``reader``: the original, read already.
-        ``free``: nothing can have its name there."""
+        """Returns what the original was like (look_at). ``reader``: the original, read already."""
         f.state = COPYING
         hasher = new_hasher(t.algorithm) if t.verify else None
         from_disk = t.verify and dst_fs.is_local and opts.get("verify_from_disk", True)
         written = 0
-        # (a new file grows under its own name, where you can see it; one that replaces another, beside it)
-        target = SafeTarget(dst_fs, f.dst, f.src if src_fs.is_local else "", f.replace, free=free,
-                            mark=f"{t.id}-r{next(self._numbers):x}" if f.replace else "")
         if note is not None and target.write_to != target.path:
             note.add(os.path.dirname(target.write_to))
         try:
@@ -660,6 +791,42 @@ class TransferEngine:
             self._jobs.update(t.job, t.progress, t.current)
 
     # -- 3. tidy up ---------------------------------------------------------------------
+    def _remove(self, t: Transfer, plan: Plan) -> None:
+        """What a sync deletes: last of all, and only if everything else went well. (A file that was
+        moved to another folder is "new here, gone there": if the new one couldn't be made, the other
+        one stays as well.)"""
+        if not plan.removals:
+            return
+        failed = sum(1 for f in t.files if f.state in BAD)
+        old = plan.old or OldVersions(self._vfs, "none")
+        kept: set = set()                                    # folders that something was left in
+        for n, (root, f) in enumerate(plan.removals, len(t.files) - len(plan.removals)):
+            self._checkpoint(t)
+            if failed:
+                f.state, f.error = SKIPPED, f"Not removed this time, because {plural(failed, 'item')} couldn't be copied"
+                continue
+            t.current, t.at = f.rel, n
+            fs = self._vfs.resolve(f.src)
+            try:
+                if f.is_dir and f.action == "mkdir":         # (a folder that is empty by now)
+                    if f.src in kept:
+                        raise OSError("Something in it was left alone")
+                    fs.remove_dir(f.src)
+                else:
+                    if not f.is_dir:
+                        as_expected(fs, f.src, f.expect)
+                    elif plan.whole is not None:
+                        plan.whole(f)
+                    f.dst = old.put(fs, f.src, root)
+                f.state = REMOVED
+            except OSError as exc:
+                f.state, f.error = FAILED, exc.strerror or str(exc) or exc.__class__.__name__
+                up = fs.parent(f.src)
+                while up and up not in kept:
+                    kept.add(up)
+                    up = fs.parent(up)
+            self._tick(t)
+
     def _remove_moved_folders(self, t: Transfer) -> None:
         """A move copied folder by folder: remove the originals that are now empty."""
         for f in reversed(t.files):
@@ -677,10 +844,10 @@ class TransferEngine:
             if f.is_dir:
                 n = bad_under.get(f.dst, 0)
                 if n and f.state in GOOD:
-                    f.state = FAILED
-                    f.error = f"{n:,} item{'s' if n != 1 else ''} inside could not be copied"
-            elif f.state in BAD:
-                n = 1
+                    f.state = INSIDE_FAILED
+                    f.error = f"{plural(n, 'item')} inside could not be copied"
+            if f.state in (FAILED, VERIFY_FAILED):           # (a folder too: one that can't be read or made)
+                n += 1
             if n and f.dst:
                 parent = os.path.dirname(f.dst.rstrip("/\\")) if "://" not in f.dst else f.dst.rsplit("/", 1)[0]
                 bad_under[parent] += n

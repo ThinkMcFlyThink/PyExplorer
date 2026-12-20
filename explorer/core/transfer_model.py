@@ -1,8 +1,9 @@
 """
 Transfer model - what the copy/move window shows, as plain data (no Qt, no I/O).
 
-    Transfer      one copy or move the user started: what, where, when, how fast,
-                  and one FileItem per file/folder with its state
+    Transfer      one copy or move the user started - or a sync or a merge, which copy to
+                  several folders, rename and remove: what, where, when, how fast, and
+                  one FileItem per file/folder with its state
     TransferLog   every transfer of this session (and earlier ones, from
                   transfers.json): the window doubles as a transfer history that
                   the user clears on demand
@@ -18,7 +19,9 @@ File states
                        -> copied        (verification off)
                        -> failed        (red cross, with the reason)
     moved       a whole item moved by renaming (same drive: nothing to verify)
-    skipped     the user chose "skip" for a name conflict
+    removed     (a sync) deleted, or put in the trash
+    inside_failed  (a folder) something in it failed: red too, but it is that something which counts
+    skipped     the user chose "skip" for a name conflict, or it was better left alone
     not_copied  never reached: the transfer was cancelled or a drive was full
 """
 from __future__ import annotations
@@ -30,17 +33,24 @@ from operator import attrgetter
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 PENDING, COPYING, VERIFYING = "pending", "copying", "verifying"
-VERIFIED, COPIED, MOVED = "verified", "copied", "moved"
+VERIFIED, COPIED, MOVED, REMOVED = "verified", "copied", "moved", "removed"
 FAILED, VERIFY_FAILED, SKIPPED, NOT_COPIED = "failed", "verify_failed", "skipped", "not_copied"
+INSIDE_FAILED = "inside_failed"
 
-GOOD = {VERIFIED, COPIED, MOVED}
-BAD = {FAILED, VERIFY_FAILED}
+GOOD = {VERIFIED, COPIED, MOVED, REMOVED}
+BAD = {FAILED, VERIFY_FAILED, INSIDE_FAILED}
 FINAL = GOOD | BAD | {SKIPPED, NOT_COPIED}
 
 STATE_LABELS: Dict[str, str] = {
     PENDING: "Waiting", COPYING: "Copying", VERIFYING: "Verifying", VERIFIED: "Verified", COPIED: "Copied",
-    MOVED: "Moved", FAILED: "Failed", VERIFY_FAILED: "Verification failed", SKIPPED: "Skipped",
-    NOT_COPIED: "Not copied",
+    MOVED: "Moved", REMOVED: "Removed", FAILED: "Failed", INSIDE_FAILED: "Failed", VERIFY_FAILED: "Verification failed",
+    SKIPPED: "Skipped", NOT_COPIED: "Not copied",
+}
+
+# A transfer's kind -> what it does, and did
+KINDS: Dict[str, Tuple[str, str]] = {
+    "copy": ("Copying", "Copied"), "move": ("Moving", "Moved"), "sync": ("Synchronising", "Synchronised"),
+    "merge": ("Merging", "Merged"), "trash": ("Removing", "Removed"),
 }
 
 # Transfer states
@@ -57,22 +67,32 @@ MAX_BAD_ROWS = 10_000             # failed / not-copied rows always saved (per t
 
 
 class FileItem:
-    __slots__ = ("src", "dst", "rel", "size", "is_dir", "state", "error", "action", "top", "replace", "mtime")
+    __slots__ = ("src", "dst", "rel", "size", "is_dir", "state", "error", "action", "top", "replace", "mtime",
+                 "exact", "expect")
 
     def __init__(self, src: str, dst: str, rel: str, size: int = 0, is_dir: bool = False,
                  action: str = "file", top: int = 0, state: str = PENDING, error: str = "",
-                 replace: bool = False, mtime: float = 0.0) -> None:
+                 replace: bool = False, mtime: float = 0.0, exact: bool = False, expect=None) -> None:
         self.src = src
         self.dst = dst
         self.rel = rel              # shown in the list: path below the copied item ("Photos/2024/a.jpg")
         self.size = size
         self.is_dir = is_dir
-        self.action = action        # file | mkdir | rename | link
+        self.action = action        # file | mkdir | rename | link | remove
         self.top = top              # which of the transfer's sources it belongs to
         self.state = state
         self.error = error
         self.replace = replace      # a file is there, and the user said it may be replaced
         self.mtime = mtime          # from the listing (a server isn't asked again; has it changed since?)
+        self.exact = exact          # it gets this very name or none: never "photo (2).jpg"
+        self.expect = expect        # (size, date) of what is replaced, renamed or removed: else it is left alone
+
+    @property
+    def label(self) -> str:
+        """Its state in words."""
+        if self.state == NOT_COPIED and self.action in ("remove", "rename"):
+            return "Not removed" if self.action == "remove" else "Not renamed"
+        return STATE_LABELS.get(self.state, self.state)
 
     def arrived_as(self, dst: str, name: str) -> None:
         """Its name was taken by the time it arrived, so it got another one ("photo (2).jpg")."""
@@ -99,9 +119,11 @@ _state_of = attrgetter("state")
 
 
 class Transfer:
-    def __init__(self, kind: str, sources: List[str], dest: str, verify: bool = True, algorithm: str = "") -> None:
+    def __init__(self, kind: str, sources: List[str], dest: str, verify: bool = True, algorithm: str = "",
+                 title: str = "") -> None:
         self.id = uuid.uuid4().hex[:12]
-        self.kind = kind                          # "copy" | "move"
+        self.kind = kind                          # one of KINDS
+        self.title = title                        # a sync's or a merge's name ("Work ⇄ NAS")
         self.sources = list(sources)
         self.dest = dest
         self.verify = verify
@@ -143,6 +165,10 @@ class Transfer:
     @property
     def active(self) -> bool:
         return self.state in ACTIVE
+
+    @property
+    def verb(self) -> str:
+        return KINDS.get(self.kind, KINDS["copy"])[0 if self.active else 1]
 
     def counts(self) -> Dict[str, int]:
         """state -> how many files (folders aren't counted) are in it."""
@@ -188,8 +214,9 @@ class Transfer:
 
     @property
     def failed(self) -> int:
-        c = self.counts()
-        return sum(c.get(s, 0) for s in BAD)
+        """Files that failed, and folders that did so by themselves (one that can't be read or made)."""
+        tally = self.tally()
+        return sum(tally.files.get(s, 0) for s in BAD) + tally.folders.get(FAILED, 0)
 
     @property
     def ok(self) -> bool:
@@ -220,7 +247,8 @@ class Transfer:
             bad = [f for f in rows if f.state in BAD or f.state == NOT_COPIED]
             rows = bad[:MAX_BAD_ROWS]                    # keep what the user needs to act on
             trimmed += len([f for f in self.files if not f.is_dir]) - len([f for f in rows if not f.is_dir])
-        return {"id": self.id, "kind": self.kind, "sources": self.sources, "dest": self.dest, "verify": self.verify,
+        return {"id": self.id, "kind": self.kind, "title": self.title, "sources": self.sources, "dest": self.dest,
+                "verify": self.verify,
                 "algorithm": self.algorithm, "state": self.state if not self.active else CANCELLED,
                 "message": self.message, "started": self.started, "finished": self.finished or time.time(),
                 "total_bytes": self.total_bytes, "done_bytes": self.done_bytes, "active_seconds": self.active_seconds,
@@ -229,7 +257,8 @@ class Transfer:
     @classmethod
     def from_dict(cls, d: dict) -> Optional["Transfer"]:
         try:
-            t = cls(d["kind"], d["sources"], d["dest"], bool(d.get("verify", True)), d.get("algorithm", ""))
+            t = cls(d["kind"], d["sources"], d["dest"], bool(d.get("verify", True)), d.get("algorithm", ""),
+                    d.get("title", ""))
             t.id = d["id"]
             t.state = d.get("state", DONE)
             t.message = d.get("message", "")

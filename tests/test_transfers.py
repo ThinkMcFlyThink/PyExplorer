@@ -13,7 +13,8 @@ from explorer.core import transfer_model as tm
 from explorer.core.transfer_model import Transfer, TransferLog, FileItem
 from explorer.vfs.registry import VfsRegistry
 from explorer.vfs.sftp import CredentialsProvider
-from explorer.services.transfer_engine import TransferEngine, space_needed, is_disk_full
+from explorer.services.disk_io import is_disk_full
+from explorer.services.transfer_engine import TransferEngine, space_needed
 
 cfg = os.environ["PYEXPLORER_CONFIG_DIR"]
 disp = UIDispatcher(lambda ms, fn: None)
@@ -89,7 +90,7 @@ s = states(t)
 assert t.state == tm.DONE and s["src2/ok1.txt"] == tm.VERIFIED and s["src2/ok2.txt"] == tm.VERIFIED, s
 if not can_read_locked:
     assert s["src2/locked.txt"] == tm.FAILED and t.failed == 1 and not t.ok
-    assert s["src2"] == tm.FAILED and "1 item inside" in next(f.error for f in t.files if f.rel == "src2"), \
+    assert s["src2"] == tm.INSIDE_FAILED and "1 item inside" in next(f.error for f in t.files if f.rel == "src2"), \
         "a folder with a failure inside is not a green tick"
     assert not os.path.exists(P("dst2", "src2", "locked.txt")), "no half-written file"
     assert not history or history[-1][1][0]["src"] != P("src2"), "incomplete: not offered for undo"
@@ -226,6 +227,14 @@ t = wait(engine.start([P("c", "doc.txt")], P("c"), move=False))
 assert states(t) == {"doc (2).txt": tm.VERIFIED}
 t = wait(engine.start([P("x2", "tree")], P("x2", "tree", "deep"), move=False))
 assert list(states(t).values()) == [tm.FAILED] and "inside itself" in t.files[0].error
+assert t.failed == 1 and not t.ok, "a folder that fails by itself counts (it ended as \"all verified\")"
+if os.name == "posix" and os.getuid():
+    os.makedirs(P("x3", "top", "locked")), open(P("x3", "top", "a.txt"), "w").close()
+    os.makedirs(P("x3 copy")), os.chmod(P("x3", "top", "locked"), 0)
+    t = wait(engine.start([P("x3", "top")], P("x3 copy"), move=False))
+    os.chmod(P("x3", "top", "locked"), 0o755)
+    got = {f.rel: f.state for f in t.files}
+    assert got == {"top": tm.INSIDE_FAILED, "top/a.txt": tm.VERIFIED, "top/locked": tm.FAILED} and t.failed == 1 and not t.ok, got
 
 # -- 13. the log: kept between sessions within a budget; failed rows always kept; clear on demand
 store = JsonStore(os.path.join(cfg, "transfers.json"))

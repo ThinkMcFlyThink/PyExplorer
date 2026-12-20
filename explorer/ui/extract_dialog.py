@@ -33,11 +33,12 @@ from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
-from .columns import manage_columns
 from ..core.fileinfo import FileEntry
-from ..core.formatting import human_size
+from ..core.formatting import human_size, plural
+from ..core.paths import name_of
 from ..core.sorting import natural_key
 from ..services import archives
+from .columns import manage_columns
 
 MAX_CHILDREN = 40          # rows shown per folder in the preview
 MAX_DEPTH = 3              # folder levels shown
@@ -112,7 +113,6 @@ class ExtractDialog(QDialog):
         self.index: Optional[archives.Index] = None
         self.plan: Optional[archives.Plan] = None
         self._generation = 0
-        self._existing: List[FileEntry] = []
         self.setWindowTitle(f"Extract {os.path.basename(path)}")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.resize(720, 640)
@@ -220,7 +220,7 @@ class ExtractDialog(QDialog):
             self.into_check.setChecked(len(tops) != 1)          # several items: keep them together
         else:
             where = f" from {self.base}" if self.base else ""
-            self.about.setText(f"{len(self.roots):,} selected item{'s' if len(self.roots) != 1 else ''}{where}")
+            self.about.setText(f"{plural(len(self.roots), 'selected item')}{where}")
             self.into_check.setChecked(False)
         self.into_name.setEnabled(self.into_check.isChecked())
         if index.encrypted:
@@ -276,7 +276,7 @@ class ExtractDialog(QDialog):
         pal = self.ctx.theme.palette
         tree = self.tree
         tree.clear()
-        name = os.path.basename(dest_root.rstrip("/\\")) or dest_root
+        name = name_of(dest_root)
         self.preview_title.setText(f"“{name}” after extracting" if os.path.isdir(dest_root)
                                    else f"“{name}” (a new folder) after extracting")
         root = build_tree(plan)
@@ -320,7 +320,7 @@ class ExtractDialog(QDialog):
         path = os.path.join(self.plan.dest, *node.item.rel.split("/")) if node.item is not None else node.name
         if node.is_dir:
             item.setIcon(0, self.ctx.icons.folder())
-            files = f"{node.files:,} file{'s' if node.files != 1 else ''}"
+            files = plural(node.files, "file")
             clashes = sum(node.statuses.get(s, 0) for s in (archives.REPLACE, archives.SKIP, archives.RENAME,
                                                              archives.ASK))
             if status == archives.NEW:
@@ -368,7 +368,7 @@ class ExtractDialog(QDialog):
         pal = self.ctx.theme.palette
         folders = plan.count(archives.NEW, dirs=True)
         files = sum(1 for i in plan.items if not i.member.is_dir and i.status != archives.SKIP)
-        text = f"Adds {folders:,} folder{'s' if folders != 1 else ''} and {files:,} file{'s' if files != 1 else ''}"
+        text = f"Adds {plural(folders, 'folder')} and {plural(files, 'file')}"
         text += f" ({human_size(plan.bytes_to_write)})"
         if plan.conflicts:
             one = plan.conflicts == 1

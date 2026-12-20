@@ -16,7 +16,7 @@ All icons are cached, so asking for the icon of 100,000 files is cheap.
 from __future__ import annotations
 
 import os
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 from PySide6.QtCore import QFileInfo, QMimeDatabase, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QIcon, QIconEngine, QImage, QLinearGradient, QPainter,
@@ -44,65 +44,96 @@ def _mode_key(mode) -> int:
     return int(mode.value) if hasattr(mode, "value") else int(mode)
 
 
-def _blit_cached(engine, painter: QPainter, rect: QRect, mode, state) -> None:
-    """QIcon.paint() -> the engine's cached pixmap, at the screen's pixel density.
+class _CachedEngine(QIconEngine):
+    """Base for our icons: each picture is made once per size and mode, then reused. A subclass
+    draws it (``draw``) or makes it in another way (``picture``). What the engine is made with goes
+    to ``super().__init__`` as well, so that Qt can have a copy."""
+    KEEP = 0                                    # pictures kept at most (0: all of them)
 
-    Item views draw every icon with QIcon.paint(), not QIcon.pixmap(), so this
-    is called for every visible icon on every repaint. Drawing the vectors here
-    each time (paths, gradients, text) was the most expensive part of painting
-    the Icons view; a cached pixmap is one cheap blit."""
-    device = painter.device()
-    dpr = device.devicePixelRatioF() if device is not None else 1.0
-    w, h = rect.width(), rect.height()
-    if w <= 0 or h <= 0:
-        return
-    pm = engine.pixmap(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))), mode, state)
-    painter.drawPixmap(rect, pm)
-
-
-class _PaintedEngine(QIconEngine):
-    """Base for icons drawn with QPainter at whatever size is asked for
-    (rendered once per size into a pixmap, then reused)."""
-
-    def __init__(self) -> None:
+    def __init__(self, *made_with) -> None:
         super().__init__()
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+        self._made_with = made_with
+        self._cache: Dict[tuple, QPixmap] = {}
 
-    def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
+    def clone(self):
+        return type(self)(*self._made_with)
+
+    def look(self, mode, state) -> tuple:
+        """What makes one picture differ from another of the same size."""
+        return (_mode_key(mode),)
+
+    def picture(self, size: QSize, mode, state) -> QPixmap:
+        pm = QPixmap(size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.draw(p, QRect(0, 0, size.width(), size.height()), mode, state)
+        p.end()
+        return pm
+
+    def draw(self, p: QPainter, rect: QRect, mode, state) -> None:
         raise NotImplementedError
 
-    def _render(self, painter: QPainter, rect: QRect, mode) -> None:
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.paint_icon(painter, QRectF(rect), mode == QIcon.Mode.Disabled)
-        painter.restore()
-
     def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, painter, rect, mode, state)
+        """QIcon.paint() -> the cached pixmap, at the screen's pixel density.
+
+        Item views draw every icon with QIcon.paint(), not QIcon.pixmap(), so this
+        is called for every visible icon on every repaint. Drawing the vectors here
+        each time (paths, gradients, text) was the most expensive part of painting
+        the Icons view; a cached pixmap is one cheap blit."""
+        device = painter.device()
+        dpr = device.devicePixelRatioF() if device is not None else 1.0
+        w, h = rect.width(), rect.height()
+        if w > 0 and h > 0:
+            painter.drawPixmap(rect, self.pixmap(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))), mode, state))
 
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
+        key = (size.width(), size.height(), *self.look(mode, state))
         pm = self._cache.get(key)
         if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            self._render(p, QRect(0, 0, size.width(), size.height()), mode)
-            p.end()
-            self._cache[key] = pm
+            if self.KEEP and len(self._cache) > self.KEEP:
+                self._cache.clear()
+            pm = self._cache[key] = self.picture(size, mode, state)
         return pm
 
     def actualSize(self, size: QSize, mode, state) -> QSize:
         return size
 
 
+class _PaintedEngine(_CachedEngine):
+    """An icon that is a drawing of ours."""
+
+    def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
+        raise NotImplementedError
+
+    def draw(self, p: QPainter, rect: QRect, mode, state) -> None:
+        self.paint_icon(p, QRectF(rect), mode == QIcon.Mode.Disabled)
+
+
+class _BadgeEngine(_CachedEngine):
+    """Another icon (``base``) with something small in one of its corners."""
+
+    def __init__(self, base: QIcon, *made_with) -> None:
+        super().__init__(base, *made_with)
+        self.base = base
+
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        """``side``: how big the icon is."""
+        raise NotImplementedError
+
+    def draw(self, p: QPainter, rect: QRect, mode, state) -> None:
+        self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+        self.badge(p, rect, min(rect.width(), rect.height()), mode)
+
+    @staticmethod
+    def tint(colour: str, mode) -> QColor:
+        return QColor(shade(colour, 0.7) if mode == QIcon.Mode.Disabled else colour)
+
+
 class FolderIconEngine(_PaintedEngine):
     def __init__(self, color: str) -> None:
-        super().__init__()
+        super().__init__(color)
         self.color = color
-
-    def clone(self):
-        return FolderIconEngine(self.color)
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
         s = min(r.width(), r.height())
@@ -141,11 +172,8 @@ class FolderIconEngine(_PaintedEngine):
 
 class FileIconEngine(_PaintedEngine):
     def __init__(self, band: str, label: str, page: str) -> None:
-        super().__init__()
+        super().__init__(band, label, page)
         self.band, self.label, self.page = band, label, page
-
-    def clone(self):
-        return FileIconEngine(self.band, self.label, self.page)
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
         s = min(r.width(), r.height())
@@ -188,7 +216,7 @@ class FileIconEngine(_PaintedEngine):
             p.drawText(QRectF(pt(0.2, 0.58), pt(0.82, 0.80)), Qt.AlignmentFlag.AlignCenter, self.label[:4].upper())
 
 
-class SymbolIconEngine(QIconEngine):
+class SymbolIconEngine(_CachedEngine):
     """A line icon from ui/symbols.py, drawn in the current theme's colours -
     the desktop's icon set follows the DESKTOP theme, which may be light while
     PyExplorer is dark, and differs from one OS to the next. Colours are read
@@ -203,17 +231,15 @@ class SymbolIconEngine(QIconEngine):
     desktop's icon (``native``) is used instead wherever the theme has one.
     """
 
+    KEEP = 64
+
     def __init__(self, ctx, shape: str, native: QIcon, tint: str = "fg", force: bool = False) -> None:
-        super().__init__()
+        super().__init__(ctx, shape, native, tint, force)
         self.ctx = ctx
         self.shape = shape
         self.native = native
         self.tint = tint
         self.force = force                      # always ours (utility tab badges, the tab strip's "+")
-        self._cache: Dict[tuple, QPixmap] = {}
-
-    def clone(self):
-        return SymbolIconEngine(self.ctx, self.shape, self.native, self.tint, self.force)
 
     def _use_native(self) -> bool:
         return (not self.force and not self.native.isNull()
@@ -231,31 +257,22 @@ class SymbolIconEngine(QIconEngine):
             return QColor(pal.get("accent", "#3d8ee8"))
         return QColor(pal.get(self.tint, "#888888"))
 
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
+    def look(self, mode, state) -> tuple:
+        return (self._color(mode, state).rgba(),)
+
+    def draw(self, p: QPainter, rect: QRect, mode, state) -> None:
+        symbols.draw(p, QRectF(rect), self.shape, self._color(mode, state))
 
     def pixmap(self, size: QSize, mode, state) -> QPixmap:
         if self._use_native():
             return self.native.pixmap(size, mode, state)
-        color = self._color(mode, state)
-        key = (size.width(), size.height(), color.rgba())
-        pm = self._cache.get(key)
-        if pm is None:
-            if len(self._cache) > 64:
-                self._cache.clear()
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            symbols.draw(p, QRectF(0, 0, size.width(), size.height()), self.shape, color)
-            p.end()
-            self._cache[key] = pm
-        return pm
+        return super().pixmap(size, mode, state)
 
     def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
         if self._use_native():
             self.native.paint(painter, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
-            return
-        _blit_cached(self, painter, rect, mode, state)
+        else:
+            super().paint(painter, rect, mode, state)
 
 
 def single_colour(image: QImage) -> Optional[str]:
@@ -293,22 +310,15 @@ def single_colour(image: QImage) -> Optional[str]:
     return "#{:02x}{:02x}{:02x}".format(*(round(v) for v in means))
 
 
-class KeptIconEngine(QIconEngine):
-    """An icon from the operating system, each picture asked for once and then kept.
+class _DesktopIconEngine(_CachedEngine):
+    """Base for icons of the desktop (``base``) that we keep or change."""
 
-    Qt doesn't keep the icons of files that have one of their own (programs, shortcuts,
-    .ico files - on Windows it reads them out of the file every time it is asked), and
-    PyExplorer asks on every repaint: a folder of programs, or every file in OneDrive (the
-    Badges column shows OneDrive's own icon), was read again on every frame - a drag box
-    over them lagged."""
+    def __init__(self, *made_with) -> None:
+        super().__init__(*made_with)
+        self.base: QIcon = made_with[-1]
 
-    def __init__(self, base: QIcon) -> None:
-        super().__init__()
-        self.base = base
-        self._cache: Dict[tuple, QPixmap] = {}
-
-    def clone(self):
-        return KeptIconEngine(self.base)
+    def look(self, mode, state) -> tuple:
+        return (_mode_key(mode), _mode_key(state))
 
     def actualSize(self, size: QSize, mode, state) -> QSize:
         return self.base.actualSize(size, mode, state)
@@ -316,20 +326,22 @@ class KeptIconEngine(QIconEngine):
     def availableSizes(self, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
         return self.base.availableSizes(mode, state)
 
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode), _mode_key(state))
-        pm = self._cache.get(key)
-        if pm is None:
-            if len(self._cache) > 16:
-                self._cache.clear()
-            pm = self._cache[key] = self.base.pixmap(size, mode, state)
-        return pm
 
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
+class KeptIconEngine(_DesktopIconEngine):
+    """An icon from the operating system, each picture asked for once and then kept.
+
+    Qt doesn't keep the icons of files that have one of their own (programs, shortcuts,
+    .ico files - on Windows it reads them out of the file every time it is asked), and
+    PyExplorer asks on every repaint: a folder of programs, or every file in OneDrive (the
+    Badges column shows OneDrive's own icon), was read again on every frame - a drag box
+    over them lagged."""
+    KEEP = 16
+
+    def picture(self, size: QSize, mode, state) -> QPixmap:
+        return self.base.pixmap(size, mode, state)
 
 
-class ReadableIconEngine(QIconEngine):
+class ReadableIconEngine(_DesktopIconEngine):
     """A desktop icon (icon theme, Windows, macOS), kept visible on the theme's colours.
 
     The desktop's icons follow the DESKTOP's light or dark mode, not PyExplorer's
@@ -345,22 +357,13 @@ class ReadableIconEngine(QIconEngine):
     """
 
     MIN_CONTRAST = 2.5          # WCAG asks 3:1 for icons; a little below so only real problems change
+    KEEP = 32
 
     def __init__(self, ctx, base: QIcon) -> None:
-        super().__init__()
+        super().__init__(ctx, base)
         self.ctx = ctx
-        self.base = base
-        self._cache: Dict[tuple, QPixmap] = {}
+        self._ink: Optional[QColor] = None                # what the picture asked for now is drawn in
         self._verdict: Dict[tuple, Optional[str]] = {}    # (w, h) -> the icon's single colour, or None
-
-    def clone(self):
-        return ReadableIconEngine(self.ctx, self.base)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return self.base.actualSize(size, mode, state)
-
-    def availableSizes(self, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
-        return self.base.availableSizes(mode, state)
 
     def _recolour_to(self, size: QSize, mode) -> Optional[QColor]:
         """The colour to draw the icon in, or None to leave it as it is."""
@@ -385,32 +388,24 @@ class ReadableIconEngine(QIconEngine):
             return dim
         return QColor(ink)
 
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        ink = self._recolour_to(size, mode)
-        if ink is None:
-            return self.base.pixmap(size, mode, state)
-        key = (size.width(), size.height(), _mode_key(mode), _mode_key(state), ink.rgba())
-        pm = self._cache.get(key)
-        if pm is None:
-            if len(self._cache) > 32:
-                self._cache.clear()
-            pm = QPixmap(self.base.pixmap(size, QIcon.Mode.Normal, state))
-            p = QPainter(pm)
-            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)   # keep the shape
-            p.fillRect(pm.rect(), ink)
-            p.end()
-            self._cache[key] = pm
+    def look(self, mode, state) -> tuple:
+        return (*super().look(mode, state), self._ink.rgba())
+
+    def picture(self, size: QSize, mode, state) -> QPixmap:
+        pm = QPixmap(self.base.pixmap(size, QIcon.Mode.Normal, state))
+        p = QPainter(pm)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)   # keep the shape
+        p.fillRect(pm.rect(), self._ink)
+        p.end()
         return pm
 
-    def paint(self, painter: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, painter, rect, mode, state)
+    def pixmap(self, size: QSize, mode, state) -> QPixmap:
+        self._ink = self._recolour_to(size, mode)
+        return self.base.pixmap(size, mode, state) if self._ink is None else super().pixmap(size, mode, state)
 
 
 class CloudBadgeEngine(_PaintedEngine):
     """A plain cloud shape: the badge used when the sync app's own icon is not available."""
-
-    def clone(self):
-        return CloudBadgeEngine()
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
         s = min(r.width(), r.height())
@@ -426,7 +421,7 @@ class CloudBadgeEngine(_PaintedEngine):
         p.drawPath(path.simplified())
 
 
-class BadgedIconEngine(QIconEngine):
+class CloudStateEngine(_CachedEngine):
     """A file/folder icon with a cloud-state badge in its bottom-left corner.
 
         ONLINE (cloud only): file icon faded, badge greyed out
@@ -435,34 +430,10 @@ class BadgedIconEngine(QIconEngine):
     """
 
     def __init__(self, base: QIcon, badge: QIcon, state: int, ring: str, dot: str) -> None:
-        super().__init__()
+        super().__init__(base, badge, state, ring, dot)
         self.base, self.badge, self.state, self.ring, self.dot = base, badge, state, ring, dot
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
 
-    def clone(self):
-        return BadgedIconEngine(self.base, self.badge, self.state, self.ring, self.dot)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
-        pm = self._cache.get(key)
-        if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
-            p.end()
-            self._cache[key] = pm
-        return pm
-
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
-
-    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    def draw(self, p: QPainter, rect: QRect, mode, state) -> None:
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         online = self.state == cloud.ONLINE
         if online:
@@ -483,67 +454,44 @@ class BadgedIconEngine(QIconEngine):
         self.badge.paint(p, inner, Qt.AlignmentFlag.AlignCenter, badge_mode)
         p.setOpacity(1.0)
         if self.state == cloud.PINNED:
-            d = max(4.0, b * 0.36)
-            dot = QRectF(badge_rect.right() - d * 0.6, badge_rect.top() - d * 0.2, d, d)
-            p.setBrush(QColor(self.ring))
-            p.drawEllipse(dot.adjusted(-1, -1, 1, 1))
-            p.setBrush(QColor(self.dot))
-            p.drawEllipse(dot)
-        p.restore()
+            paint_dot(p, badge_rect, b, self.ring, self.dot)
 
 
-class NetworkBadgeEngine(QIconEngine):
+def paint_dot(p: QPainter, badge: QRect, side: float, ring: str, dot: str) -> None:
+    """The small dot on a cloud badge (``side`` wide): "always kept on this device"."""
+    d = max(4.0, side * 0.36)
+    box = QRectF(badge.right() - d * 0.6, badge.top() - d * 0.2, d, d)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(ring))
+    p.drawEllipse(box.adjusted(-1, -1, 1, 1))
+    p.setBrush(QColor(dot))
+    p.drawEllipse(box)
+
+
+class NetworkBadgeEngine(_BadgeEngine):
     """An icon with a small globe in its bottom-right corner: "this is on another
     computer". Tabs on network shares use it (see BrowserTab.icon)."""
 
     def __init__(self, base: QIcon, fill: str, ring: str, mark: str) -> None:
-        super().__init__()
-        self.base, self.fill, self.ring, self.mark = base, fill, ring, mark
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+        super().__init__(base, fill, ring, mark)
+        self.fill, self.ring, self.mark = fill, ring, mark
 
-    def clone(self):
-        return NetworkBadgeEngine(self.base, self.fill, self.ring, self.mark)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
-        pm = self._cache.get(key)
-        if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
-            p.end()
-            self._cache[key] = pm
-        return pm
-
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
-
-    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
-        s = min(rect.width(), rect.height())
-        b = max(9.0, min(40.0, s * 0.6))                  # readable at 16 px, never dominant
-        badge = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        b = max(9.0, min(40.0, side * 0.6))               # readable at 16 px, never dominant
+        box = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(self.ring))                     # a ring in the background colour keeps it apart
-        p.drawEllipse(badge.adjusted(-1, -1, 1, 1))
-        p.setBrush(QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill))
-        p.drawEllipse(badge)
+        p.drawEllipse(box.adjusted(-1, -1, 1, 1))
+        p.setBrush(self.tint(self.fill, mode))
+        p.drawEllipse(box)
         # the globe: an outline, a meridian and the equator
-        pen = QPen(QColor(self.mark), max(1.0, b / 10))
-        p.setPen(pen)
+        p.setPen(QPen(QColor(self.mark), max(1.0, b / 10)))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        c = badge.center()
+        c = box.center()
         r = b * 0.31
         p.drawEllipse(c, r, r)
         p.drawEllipse(c, r * 0.42, r)
         p.drawLine(QPointF(c.x() - r, c.y()), QPointF(c.x() + r, c.y()))
-        p.restore()
 
 
 # The pin, on the 16 x 16 grid (as ui/symbols.py "pin"): a head, a collar, the point.
@@ -551,43 +499,17 @@ PIN_HEAD = [(5.5, 1.75), (10.5, 1.75), (9.6, 3.2), (9.6, 6.6), (12, 9.3), (4, 9.
 PIN_POINT = ((8, 9.3), (8, 14.5))
 
 
-class PinBadgeEngine(QIconEngine):
+class PinBadgeEngine(_BadgeEngine):
     """An icon with a pin in its top-right corner: "pinned to the top of its folder" (core/pins.py).
     The pin is filled in the accent colour, with a thin ring of the background around it so it
     stands out on any icon."""
 
     def __init__(self, base: QIcon, fill: str, ring: str) -> None:
-        super().__init__()
-        self.base, self.fill, self.ring = base, fill, ring
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+        super().__init__(base, fill, ring)
+        self.fill, self.ring = fill, ring
 
-    def clone(self):
-        return PinBadgeEngine(self.base, self.fill, self.ring)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
-        pm = self._cache.get(key)
-        if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            self._render(p, QRect(0, 0, size.width(), size.height()), mode, state)
-            p.end()
-            self._cache[key] = pm
-        return pm
-
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
-
-    def _render(self, p: QPainter, rect: QRect, mode, state) -> None:
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
-        s = min(rect.width(), rect.height())
-        b = max(10.0, min(28.0, s * 0.45))               # readable at 16 px, modest on big icons
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        b = max(10.0, min(28.0, side * 0.45))            # readable at 16 px, modest on big icons
         x0, y0, k = rect.right() + 1 - b, rect.top(), b / 16.0
 
         def pt(x, y):
@@ -596,7 +518,7 @@ class PinBadgeEngine(QIconEngine):
         for xy in PIN_HEAD[1:]:
             head.lineTo(pt(*xy))
         head.closeSubpath()
-        fill = QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill)
+        fill = self.tint(self.fill, mode)
         halo = QPen(QColor(self.ring), max(2.0, b * 0.2))
         halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         halo.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -611,98 +533,45 @@ class PinBadgeEngine(QIconEngine):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(fill)
         p.drawPath(head)
-        p.restore()
 
 
-class PodBadgeEngine(QIconEngine):
+class PodBadgeEngine(_BadgeEngine):
     """A folder with a pod in its corner - a capsule in the accent colour with three peas:
     a Pod, a folder of links (core/pods.py)."""
 
     def __init__(self, base: QIcon, fill: str, ring: str) -> None:
-        super().__init__()
-        self.base, self.fill, self.ring = base, fill, ring
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+        super().__init__(base, fill, ring)
+        self.fill, self.ring = fill, ring
 
-    def clone(self):
-        return PodBadgeEngine(self.base, self.fill, self.ring)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
-        pm = self._cache.get(key)
-        if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            rect = QRect(0, 0, size.width(), size.height())
-            self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
-            s = min(rect.width(), rect.height())
-            w = max(10.0, min(34.0, s * 0.62))
-            h = w * 0.52
-            pod = QRectF(rect.right() + 1 - w, rect.bottom() + 1 - h - s * 0.04, w, h)
-            p.setPen(QPen(QColor(self.ring), max(1.5, h * 0.18)))
-            p.setBrush(QColor(shade(self.fill, 0.7) if mode == QIcon.Mode.Disabled else self.fill))
-            p.drawRoundedRect(pod, h / 2, h / 2)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(self.ring))
-            r = h * 0.17
-            for f in (0.27, 0.5, 0.73):
-                p.drawEllipse(QPointF(pod.left() + pod.width() * f, pod.center().y()), r, r)
-            p.end()
-            self._cache[key] = pm
-        return pm
-
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        w = max(10.0, min(34.0, side * 0.62))
+        h = w * 0.52
+        pod = QRectF(rect.right() + 1 - w, rect.bottom() + 1 - h - side * 0.04, w, h)
+        p.setPen(QPen(QColor(self.ring), max(1.5, h * 0.18)))
+        p.setBrush(self.tint(self.fill, mode))
+        p.drawRoundedRect(pod, h / 2, h / 2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self.ring))
+        r = h * 0.17
+        for f in (0.27, 0.5, 0.73):
+            p.drawEllipse(QPointF(pod.left() + pod.width() * f, pod.center().y()), r, r)
 
 
-class SymbolBadgeEngine(QIconEngine):
+class SymbolBadgeEngine(_BadgeEngine):
     """An icon with a small line symbol on a tile in its bottom-right corner: the arrow of a link
     (like a shortcut's arrow on Windows) - e.g. every item in a Pod."""
 
     def __init__(self, base: QIcon, shape: str, ink: str, tile: str) -> None:
-        super().__init__()
-        self.base, self.shape, self.ink, self.tile = base, shape, ink, tile
-        self._cache: Dict[Tuple[int, int, int], QPixmap] = {}
+        super().__init__(base, shape, ink, tile)
+        self.shape, self.ink, self.tile = shape, ink, tile
 
-    def clone(self):
-        return SymbolBadgeEngine(self.base, self.shape, self.ink, self.tile)
-
-    def actualSize(self, size: QSize, mode, state) -> QSize:
-        return size
-
-    def pixmap(self, size: QSize, mode, state) -> QPixmap:
-        key = (size.width(), size.height(), _mode_key(mode))
-        pm = self._cache.get(key)
-        if pm is None:
-            pm = QPixmap(size)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            rect = QRect(0, 0, size.width(), size.height())
-            self.base.paint(p, rect, Qt.AlignmentFlag.AlignCenter, mode, state)
-            s = min(rect.width(), rect.height())
-            b = max(8.0, min(24.0, s * 0.42))
-            tile = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(self.tile))
-            p.drawRoundedRect(tile, b * 0.2, b * 0.2)
-            symbols.draw(p, tile.adjusted(b * 0.08, b * 0.08, -b * 0.08, -b * 0.08), self.shape, QColor(self.ink))
-            p.end()
-            self._cache[key] = pm
-        return pm
-
-    def paint(self, p: QPainter, rect: QRect, mode, state) -> None:
-        _blit_cached(self, p, rect, mode, state)
-
-
-def _badged_cost(base: QIcon) -> int:
-    """Memory a badged copy of ``base`` holds: the picture it keeps alive, and its own
-    rendering at the same size."""
-    return 2 * pixels_cost(base)
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        b = max(8.0, min(24.0, side * 0.42))
+        tile = QRectF(rect.right() + 1 - b, rect.bottom() + 1 - b, b, b)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self.tile))
+        p.drawRoundedRect(tile, b * 0.2, b * 0.2)
+        symbols.draw(p, tile.adjusted(b * 0.08, b * 0.08, -b * 0.08, -b * 0.08), self.shape, QColor(self.ink))
 
 
 class IconProvider:
@@ -735,35 +604,30 @@ class IconProvider:
         """A desktop icon, kept visible on the theme's colours (see ReadableIconEngine)."""
         return icon if icon.isNull() else QIcon(ReadableIconEngine(self.ctx, icon))
 
+    def _with_badge(self, engine: type, base: QIcon, *look) -> QIcon:
+        """``base`` with a badge, kept for the next time (until it is the oldest of too many)."""
+        key = (engine, base.cacheKey(), *look)
+        icon = self._badged.get(key)
+        if icon is None:
+            # (it keeps the picture of ``base`` alive, and its own one of the same size)
+            icon = self._badged.put(key, QIcon(engine(base, *look)), 2 * pixels_cost(base))
+        return icon
+
     def with_network_badge(self, base: QIcon) -> QIcon:
         """``base`` with a small globe in its corner: a place on another computer (tabs)."""
         pal = self.ctx.theme.palette
-        fill, ring, mark = pal.get("accent", "#3d8fe0"), pal.get("surface", "#ffffff"), pal.get("accent_fg", "#ffffff")
-        key = ("network", base.cacheKey(), fill, ring, mark)
-        icon = self._badged.get(key)
-        if icon is None:
-            icon = self._badged.put(key, QIcon(NetworkBadgeEngine(base, fill, ring, mark)), _badged_cost(base))
-        return icon
+        return self._with_badge(NetworkBadgeEngine, base, pal.get("accent", "#3d8fe0"), pal.get("surface", "#ffffff"),
+                                pal.get("accent_fg", "#ffffff"))
 
     def with_pin_badge(self, base: QIcon) -> QIcon:
         """``base`` with a pin in its corner: an item pinned to the top (core/pins.py)."""
         pal = self.ctx.theme.palette
-        fill, ring = pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff")
-        key = ("pin", base.cacheKey(), fill, ring)
-        icon = self._badged.get(key)
-        if icon is None:
-            icon = self._badged.put(key, QIcon(PinBadgeEngine(base, fill, ring)), _badged_cost(base))
-        return icon
+        return self._with_badge(PinBadgeEngine, base, pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff"))
 
     def with_link_badge(self, base: QIcon) -> QIcon:
         """``base`` with a link arrow in its corner: a link to an item kept elsewhere."""
         pal = self.ctx.theme.palette
-        ink, tile = pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff")
-        key = ("link", base.cacheKey(), ink, tile)
-        icon = self._badged.get(key)
-        if icon is None:
-            icon = self._badged.put(key, QIcon(SymbolBadgeEngine(base, "link-arrow", ink, tile)), _badged_cost(base))
-        return icon
+        return self._with_badge(SymbolBadgeEngine, base, "link-arrow", pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff"))
 
     def app_icon(self) -> QIcon:
         """PyExplorer's own icon for windows and the taskbar: the folder, as plain pictures.
@@ -797,12 +661,7 @@ class IconProvider:
         """A Pod's icon: the folder (in its colour) with a pod in its corner."""
         color = color or self.ctx.theme.palette.get("folder", "#e3b04b")
         pal = self.ctx.theme.palette
-        key = ("pod", color, pal.get("accent", ""), pal.get("bg", ""))
-        icon = self._badged.get(key)
-        if icon is None:
-            icon = self._badged.put(key, QIcon(PodBadgeEngine(self.folder(color), pal.get("accent", "#3d8fe0"),
-                                                              pal.get("bg", "#ffffff"))))
-        return icon
+        return self._with_badge(PodBadgeEngine, self.folder(color), pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff"))
 
     # -- special locations -----------------------------------------------------
     def special(self, kind: str) -> QIcon:
@@ -861,9 +720,9 @@ class IconProvider:
         icon = self._badged.get(key)
         if icon is None:
             pal = self.ctx.theme.palette
-            icon = QIcon(BadgedIconEngine(base, self.cloud_app(root), state, pal.get("bg", "#ffffff"),
+            icon = QIcon(CloudStateEngine(base, self.cloud_app(root), state, pal.get("bg", "#ffffff"),
                                           pal.get("accent", "#3d8fe0")))
-            self._badged.put(key, icon, _badged_cost(base))
+            self._badged.put(key, icon, 2 * pixels_cost(base))
         return icon
 
     def icon_key(self, entry: FileEntry):

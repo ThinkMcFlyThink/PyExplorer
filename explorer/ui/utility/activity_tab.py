@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QMenu, QPushButton, QStyle, QS
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from ...core.events import Topics
-from ...core.formatting import human_time
+from ...core.formatting import human_time, time_taken
 from ...core.tasks import Job
 from ..columns import SORT_ROLE, manage_columns
 from .base import UtilityTab
@@ -40,20 +40,11 @@ COLUMNS = ["", "Operation", "Progress", "Now", "Started", "Status"]
 COL_MARK, COL_TITLE, COL_PROGRESS, COL_NOW, COL_STARTED, COL_STATUS = range(len(COLUMNS))
 
 
-def duration(seconds: float) -> str:
-    seconds = max(0, int(seconds))
-    if seconds < 60:
-        return f"{seconds} s"
-    if seconds < 3600:
-        return f"{seconds // 60} min {seconds % 60:02d} s"
-    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
-
-
 def describe(job: Job, now: float) -> tuple:
     """(mark, status text, palette colour) for a job's row."""
     if not job.finished:
-        return "↻", duration(now - job.started), "accent"
-    took = duration((job.ended or now) - job.started)
+        return "↻", time_taken(now - job.started), "accent"
+    took = time_taken((job.ended or now) - job.started)
     if job.cancelled:
         return "–", "Cancelled", "ansi_yellow"
     if job.error:

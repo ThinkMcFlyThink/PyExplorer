@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QHBoxLayout, QLabel, QProgressBar, QPushButton, QSpinBox, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ...core.fileinfo import EXT_CATEGORY, FileEntry
-from ...core.formatting import human_size
+from ...core.fileinfo import EXT_CATEGORY, FileEntry, ext_of
+from ...core.formatting import human_size, plural
 from ...services import duplicates as dup
+from ...services.hashing import FASTEST_NAME
 from ..columns import SORT_ROLE, manage_columns
 from .common import colours, guarded, long_date
 
@@ -229,7 +230,7 @@ class FilesPage(QWidget):
         self.start.emit()
 
     def set_skip_count(self, n: int) -> None:
-        self.skip_folders.setText(f"Skip files in the {n:,} matching folder{'s' if n != 1 else ''}")
+        self.skip_folders.setText(f"Skip files in the {plural(n, 'matching folder')}")
 
     # -- progress ----------------------------------------------------------------------------------------
     def set_running(self, running: bool) -> None:
@@ -395,7 +396,7 @@ class FilesPage(QWidget):
         r = self.result
         if r is not None:
             shown = "" if len(r.groups) <= SHOWN_GROUPS else f" (the {SHOWN_GROUPS:,} biggest shown)"
-            groups = f"{len(r.groups):,} group{'s' if len(r.groups) != 1 else ''}"
+            groups = plural(len(r.groups), "group")
             self.summary.setText(f"{groups}{shown} · {r.extra_copies:,} extra cop{'ies' if r.extra_copies != 1 else 'y'} · "
                                  f"{human_size(r.wasted)} could be freed · ticked {len(ticked):,} ({human_size(size)})")
 
@@ -432,8 +433,7 @@ class FilesPage(QWidget):
                 label.setText("")
             return
         self.preview_name.setText(c.name)
-        dot = c.name.rfind(".")
-        if EXT_CATEGORY.get(c.name[dot + 1:].lower() if dot > 0 else "", "") == "image":
+        if EXT_CATEGORY.get(ext_of(c.name)) == "image":
             reader = QImageReader(c.path)
             reader.setAutoTransform(True)
             size = reader.size()
@@ -447,7 +447,7 @@ class FilesPage(QWidget):
         kept = [k for k in real if k not in self.ticked()]
         self.preview_rows["Size"].setText(human_size(c.size))
         self.preview_rows["Modified"].setText(long_date(c.mtime))
-        self.preview_rows["Identical"].setText(f"✓ all {len(real)} copies ({dup.HASH_NAME} checksum)")
+        self.preview_rows["Identical"].setText(f"✓ all {len(real)} copies ({FASTEST_NAME} checksum)")
         self.preview_rows["Copies"].setText(f"{len(real)} (+{len(g.copies) - len(real)} hard links)"
                                             if len(g.copies) > len(real) else str(len(real)))
         self.preview_rows["Kept"].setText("\n".join(k.folder for k in kept) or "-")
@@ -480,11 +480,12 @@ class FilesPage(QWidget):
     # -- actions (switched off in the test build) -----------------------------------------------------------------
     def _trash(self) -> None:
         ticked = self.ticked()
-        what = (f"Move {len(ticked):,} duplicate file{'s' if len(ticked) != 1 else ''} "
+        what = (f"Move {plural(len(ticked), 'duplicate file')} "
                 f"({human_size(sum(c.size for c in ticked))}) to the trash, keeping one copy of each:\n\n" +
                 "\n".join(c.path for c in ticked[:12]) + ("\n…" if len(ticked) > 12 else ""))
         guarded(self, "Move to trash", what,
-                lambda: self.tab.run_change("trash", [c.path for c in ticked]))
+                lambda: self.tab.run_plan("trash", plural(len(ticked), "duplicate file"), [ticked[0].folder],
+                                          lambda old: dup.trash_work(old, ticked)))
 
     def _move(self) -> None:
         ticked = self.ticked()
@@ -492,7 +493,7 @@ class FilesPage(QWidget):
         if not folder:
             return
         guarded(self, "Move", f"Move {len(ticked):,} duplicate files into {folder}.",
-                lambda: self.tab.run_change("move", ([c.path for c in ticked], folder)))
+                lambda: self.tab.move_files([c.path for c in ticked], folder))
 
     def _link(self) -> None:
         pairs = []
@@ -505,7 +506,7 @@ class FilesPage(QWidget):
                     pairs.append((kept.path, k.data(0, COPY_ROLE).path))
         guarded(self, "Replace with hard links",
                 f"Replace {len(pairs):,} duplicate files with hard links to the copy kept (same drive only), "
-                "freeing their space.", lambda: self.tab.run_change("link", pairs))
+                "freeing their space.", lambda: self.tab.link_files(pairs))
 
     def _export(self) -> None:
         if self.result is None:

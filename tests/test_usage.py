@@ -275,7 +275,7 @@ from PySide6.QtCore import QRectF  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 app = QApplication([])
-from explorer.ui.utility.usage_tab import squarify  # noqa: E402
+from explorer.ui.treemap import squarify  # noqa: E402
 rect = QRectF(0, 0, 400, 300)
 areas = [v * 120.0 for v in (500, 300, 120, 50, 20, 10)]          # (they add up to 400 x 300)
 blocks = squarify(areas, rect)
@@ -336,7 +336,7 @@ check(picture.devicePixelRatio() == tab.treemap.devicePixelRatioF() and
       picture.width() == round(tab.treemap.width() * tab.treemap.devicePixelRatioF()),
       f"the treemap is drawn at the screen's pixel density ({tab.treemap.devicePixelRatioF()}x)")
 block = next(b for b in tab.treemap._blocks if b.name == "video.mkv")
-tab.treemap.picked.emit(block.node, block.index)
+tab.treemap.picked.emit(*block.item)
 spin(timeout=0.2)
 row = model.row_of(tab.tree.currentIndex())
 check(row is not None and row.name == "video.mkv", "a click on a block selects it in the tree")

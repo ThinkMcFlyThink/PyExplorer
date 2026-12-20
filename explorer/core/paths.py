@@ -13,18 +13,22 @@ your real ones.
 Also here:
     is_inside(path, folder)      the one test of "is this path in that folder"
     outermost(paths)             a selection without what is inside its own folders
+    name_of(path), folder_of     its last part, and the folder it is in (addresses too; asks no disk)
+    folder_key(path)             one way to write a folder's path, to look it up by
+    numbered(name)               "photo (2).jpg", "photo (3).jpg"... for when a name is taken
     private_dir(name)            a folder for temporary copies that only this user can open
     name_problem(name)           why a name can't be ONE item in a folder ("../x", "a/b", "CON"...)
 """
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import stat
 import sys
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, Iterator, List, Optional
 
 _WINDOWS = sys.platform.startswith("win")
 
@@ -164,20 +168,59 @@ def safe_name(name: str, windows: bool = _WINDOWS, fallback: str = "file") -> st
     return fallback if name_problem(cleaned, windows) else cleaned
 
 
+def hide(path: str) -> None:
+    """Windows: mark a file or folder of ours as hidden, as the dot in its name does elsewhere."""
+    if _WINDOWS:
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(path, 0x2)
+        except (AttributeError, OSError):
+            pass
+
+
+def separators(path: str) -> str:
+    """What separates folders in ``path``. "\\" does in Windows paths only: in a Linux file name it is
+    just a character."""
+    return "/\\" if path[1:2] == ":" or path.startswith("\\\\") else "/"
+
+
+def name_of(path: str) -> str:
+    """The last part of a local path or an address (no file system is asked). "/" is called "/"."""
+    trimmed = path.rstrip(separators(path))
+    return trimmed[max(trimmed.rfind(sep) for sep in separators(path)) + 1:] or path
+
+
+def folder_of(path: str) -> str:
+    """...and the folder it is in ("" if there is none)."""
+    trimmed = path.rstrip(separators(path))
+    cut = max(trimmed.rfind(sep) for sep in separators(path))
+    return trimmed[:cut] or trimmed[:cut + 1] if cut >= 0 else ""
+
+
+def folder_key(path: str) -> str:
+    """One way to write a folder's path, to look it up by (pins, colours, Pods, syncs)."""
+    if "://" in path:
+        return path.rstrip("/") or path
+    return os.path.normcase(os.path.normpath(path))
+
+
+def numbered(name: str, is_dir: bool = False, first: int = 2) -> Iterator[str]:
+    """'report.pdf' -> 'report (2).pdf', 'report (3).pdf'... for when a name is taken."""
+    stem, ext = (name, "") if is_dir else os.path.splitext(name)           # (".bashrc" has no extension)
+    for n in itertools.count(first):
+        yield f"{stem} ({n}){ext}"
+
+
 def outermost(paths: Iterable[str]) -> List[str]:
     """``paths`` without those inside another one of them, in the same order, each once. A folder
     stands for everything in it: with a folder AND files in it selected (a Tree view, search
-    results), copying every path would put those files next to the folder's copy as well.
-    ("\\" separates folders in Windows paths only: in a Linux file name it is just a character.)"""
-    def split(path: str) -> Tuple[str, str]:
-        seps = "/\\" if path[1:2] == ":" or path.startswith("\\\\") else "/"
-        return path.rstrip(seps) or path[:1], seps
-
+    results), copying every path would put those files next to the folder's copy as well."""
     wanted = list(dict.fromkeys(paths))
-    chosen = {split(p)[0] for p in wanted}
+    chosen = {p.rstrip(separators(p)) or p[:1] for p in wanted}
 
     def covered(path: str) -> bool:
-        trimmed, seps = split(path)
+        seps = separators(path)
+        trimmed = path.rstrip(seps) or path[:1]
         return any(c in seps and i and (trimmed[:i] in chosen) for i, c in enumerate(trimmed)) or \
             ("/" in chosen and trimmed != "/" and trimmed.startswith("/"))
     return [p for p in wanted if not covered(p)]
@@ -187,7 +230,8 @@ def is_inside(path: str, folder: str) -> bool:
     """True if path == folder or path is below folder (works for / and \\ paths)."""
     if path == folder:
         return True
-    base = folder.rstrip("/\\")
+    seps = separators(folder)
+    base = folder.rstrip(seps)
     if not base:                                   # folder is "/" (or "\\")
         return path.startswith(folder)
-    return path.startswith(base + "/") or path.startswith(base + "\\") or path == base
+    return path == base or (path.startswith(base) and path[len(base)] in seps)

@@ -193,11 +193,6 @@ def _chevron_down(c: Canvas) -> None:
     c.line((4, 6), (8, 10), (12, 6))
 
 
-@shape("chevron-up")
-def _chevron_up(c: Canvas) -> None:
-    c.line((4, 10), (8, 6), (12, 10))
-
-
 @shape("chevron-right")
 def _chevron_right(c: Canvas) -> None:
     c.line((6, 4), (10, 8), (6, 12))
@@ -211,7 +206,7 @@ def _chevron_left(c: Canvas) -> None:
 # ===========================================================================
 # Tabs, windows, layout
 # ===========================================================================
-@shape("plus", "add")
+@shape("plus")
 def _plus(c: Canvas) -> None:
     c.line((8, 3), (8, 13))
     c.line((3, 8), (13, 8))
@@ -293,7 +288,7 @@ def _external(c: Canvas) -> None:
     c.line((13.5, 2.5), (7.5, 8.5))
 
 
-@shape("power", "quit")
+@shape("power")
 def _power(c: Canvas) -> None:
     c.arc(8, 8.75, 5.25, 125, 290)                          # open at the top
     c.line((8, 2.25), (8, 7.75))
@@ -397,13 +392,6 @@ def _info(c: Canvas) -> None:
     c.line((8, 7.5), (8, 11.25))
 
 
-@shape("help")
-def _help(c: Canvas) -> None:
-    c.circle(8, 8, 6)
-    c.curve((6.2, 6.4), ((6.2, 4.2), (9.8, 4.2), (9.8, 6.4)), ((9.8, 7.8), (8, 8), (8, 9.6)))
-    c.dot(8, 11.8, 0.95)
-
-
 @shape("select-all")
 def _select_all(c: Canvas) -> None:
     c.rect(2.25, 2.25, 11.5, 11.5, 2)
@@ -423,7 +411,7 @@ def _invert_selection(c: Canvas) -> None:
     c.fill_path(path)
 
 
-@shape("link", "copy-path")
+@shape("link")
 def _link(c: Canvas) -> None:
     """Two chain links at 45 degrees."""
     c.p.save()
@@ -489,12 +477,6 @@ def _eye(c: Canvas) -> None:
     c.circle(8, 8, 2.25)
 
 
-@shape("eye-off")
-def _eye_off(c: Canvas) -> None:
-    _eye(c)
-    c.line((2.75, 13.25), (13.25, 2.75))
-
-
 def _magnifier(c: Canvas) -> None:
     c.circle(6.75, 6.75, 4.5)
     c.line((10.1, 10.1), (13.75, 13.75))
@@ -543,12 +525,12 @@ def _history(c: Canvas) -> None:
     c.line((8, 5), (8, 8), (10.3, 9.6))
 
 
-@shape("activity", "jobs")
+@shape("activity")
 def _activity(c: Canvas) -> None:
     c.line((1.75, 8.5), (4.75, 8.5), (6.5, 3.5), (9.5, 12.75), (11.25, 8.5), (14.25, 8.5))
 
 
-@shape("undo", "reset")
+@shape("undo")
 def _undo(c: Canvas) -> None:
     c.line((5.5, 2.75), (2.5, 5.75), (5.5, 8.75))
     path = QPainterPath(c.pt(2.5, 5.75))
@@ -559,7 +541,7 @@ def _undo(c: Canvas) -> None:
     c.p.drawPath(path)
 
 
-@shape("server", "network", "connect")
+@shape("server", "network")
 def _server(c: Canvas) -> None:
     c.rect(2.25, 2.25, 11.5, 4.75)
     c.rect(2.25, 9, 11.5, 4.75)
@@ -608,7 +590,7 @@ def _gear_path(c: Canvas, teeth: int = 8, outer: float = 6.25, inner: float = 4.
     return path
 
 
-@shape("settings", "gear")
+@shape("settings")
 def _gear(c: Canvas) -> None:
     c.p.drawPath(_gear_path(c))
     c.circle(8, 8, 2)
@@ -622,7 +604,7 @@ def _sliders(c: Canvas) -> None:
         c.line((knob + 1.75, y), (13.75, y))
 
 
-@shape("appearance", "contrast")
+@shape("appearance")
 def _appearance(c: Canvas) -> None:
     c.circle(8, 8, 6)
     path = QPainterPath(c.pt(8, 2))
@@ -734,7 +716,7 @@ def _archive(c: Canvas) -> None:
     c.line((6.5, 8.75), (9.5, 8.75))            # its handle
 
 
-@shape("extract", "unarchive")
+@shape("extract")
 def _extract(c: Canvas) -> None:
     c.line((2.75, 8.5), (2.75, 12.5), (3.75, 13.5), (12.25, 13.5), (13.25, 12.5), (13.25, 8.5))   # an open box
     c.line((8, 11), (8, 2.25))                  # and what comes out of it
@@ -752,28 +734,11 @@ def _gesture(c: Canvas) -> None:
     c.line((4.25, 7.75), (3, 9))
 
 
-@shape("warning")
-def _warning(c: Canvas) -> None:
-    c.poly((8, 2.25), (14.5, 13.5), (1.5, 13.5))
-    c.line((8, 6.25), (8, 9.5))
-    c.dot(8, 11.6, 0.9)
-
-
 @shape("drive")
 def _drive(c: Canvas) -> None:
     c.rect(1.75, 4.25, 12.5, 7.5, 2)
     c.line((4.5, 8), (8.5, 8))
     c.dot(11.25, 8, 1)
-
-
-@shape("star", "bookmark")
-def _star(c: Canvas) -> None:
-    points = []
-    for i in range(10):
-        angle = -math.pi / 2 + i * math.pi / 5
-        radius = 6.25 if i % 2 == 0 else 2.75
-        points.append((8 + radius * math.cos(angle), 8.5 + radius * math.sin(angle)))
-    c.poly(*points)
 
 
 @shape("columns")

@@ -22,7 +22,8 @@ from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.query import compile_query  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
 from explorer.core.tasks import CancelToken, JobManager, TaskRunner, UIDispatcher  # noqa: E402
-from explorer.services.fileops import FileOperations  # noqa: E402
+from explorer.core.transfer_model import TransferLog  # noqa: E402
+from explorer.services.transfer_engine import TransferEngine  # noqa: E402
 from explorer.services.walker import auto_workers, parallel_walk  # noqa: E402
 from explorer.vfs.registry import VfsRegistry  # noqa: E402
 from explorer.vfs.sftp import CredentialsProvider  # noqa: E402
@@ -103,26 +104,29 @@ def pump_until(cond, timeout=30):
 
 
 errors = []
-ops = FileOperations(vfs, runner, JobManager(disp, bus), lambda s, d: ("rename", True),
-                     lambda title, errs: errors.append(errs), lambda folders: None)
+engine = TransferEngine(vfs, runner, JobManager(disp, bus), TransferLog(None), lambda: {"verify": True},
+                        lambda s, d: ("rename", True), lambda folders: None, lambda kind, items: None, lambda event, t: None)
+
+
+def transfer(sources, dest):
+    t = engine.start(sources, dest, move=False)
+    pump_until(lambda: not t.active)
+    errors.extend(f.error for f in t.files if f.error)
+    return t.ok
+
+
 local = tempfile.mkdtemp()
 os.mkdir(os.path.join(local, "album"))
 for i in range(20):
     with open(os.path.join(local, "album", f"t{i}.flac"), "wb") as fh:
         fh.write(os.urandom(50_000))
-done = []
-ops.transfer([os.path.join(local, "album")], test_dir, move=False, on_done=done.append)
-check(pump_until(lambda: done), "copy a local folder to the share")
+check(transfer([os.path.join(local, "album")], test_dir), "copy a local folder to the share")
 check(len(list(fs.list_dir(fs.join(test_dir, "album")))) == 20 and not errors, "all 20 files arrived")
 back = tempfile.mkdtemp()
-done.clear()
-ops.transfer([fs.join(test_dir, "album")], back, move=False, on_done=done.append)
-check(pump_until(lambda: done) and len(os.listdir(os.path.join(back, "album"))) == 20, "copy it back from the share")
+check(transfer([fs.join(test_dir, "album")], back) and len(os.listdir(os.path.join(back, "album"))) == 20, "copy it back from the share")
 with open(os.path.join(back, "album", "t3.flac"), "rb") as a, open(os.path.join(local, "album", "t3.flac"), "rb") as b:
     check(a.read() == b.read(), "contents survive the round trip")
-done.clear()
-ops.transfer([fs.join(test_dir, "album")], test_dir, move=False, on_done=done.append)
-check(pump_until(lambda: done) and fs.exists(fs.join(test_dir, "album (2)")), "duplicate inside the share")
+check(transfer([fs.join(test_dir, "album")], test_dir) and fs.exists(fs.join(test_dir, "album (2)")), "duplicate inside the share")
 
 print("search (parallel walk over the network)")
 seen = []

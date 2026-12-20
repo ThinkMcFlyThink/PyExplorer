@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QHBox
                                QPushButton, QRadioButton, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ...core.formatting import human_size
+from ...core.formatting import human_size, plural
 from ...services import duplicates as dup
 from ..columns import KEEP_ORDER_ROLE, SORT_ROLE, manage_columns
 from ..utility.usage_tab import PERCENT_ROLE, _PercentDelegate
@@ -77,7 +77,7 @@ def note_for(m: dup.FolderMatch) -> str:
     """Why a row is where it is, in words."""
     parts = []
     if m.folded:
-        parts.append(f"Includes {m.folded:,} smaller matching folder{'s' if m.folded != 1 else ''} inside it")
+        parts.append(f"Includes {plural(m.folded, 'smaller matching folder')} inside it")
     note = m.note or ""
     if note.startswith("parents:"):
         pct = float(note.split(":")[1]) * 100
@@ -272,7 +272,7 @@ class FoldersPage(QWidget):
                 item.setExpanded(bool(m.children))
         n = len(result.matches)
         more = f" (including {result.folded:,} smaller matches inside them)" if result.folded else ""
-        self.summary.setText(f"{n:,} matching folder{'s' if n != 1 else ''}{more} · merging could free "
+        self.summary.setText(f"{plural(n, 'matching folder')}{more} · merging could free "
                              f"{human_size(result.can_free)}" if n else "No folders are alike enough to match")
         names = [m for m in result.walk() if m.kind != "shared" and m.checked == "name"]
         self.verify_btn.setEnabled(bool(names))
@@ -347,10 +347,6 @@ class FoldersPage(QWidget):
                 lambda _c=False, p=path: self.tab.navigate(p))
         menu.addAction("Copy paths").triggered.connect(lambda: cmds.copy_path(m.paths))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
-
-    def current_match(self) -> Optional[dup.FolderMatch]:
-        item = self.tree.currentItem()
-        return item.data(0, MATCH_ROLE) if item is not None else None
 
     def select_match(self, m: dup.FolderMatch) -> None:
         def find(item):

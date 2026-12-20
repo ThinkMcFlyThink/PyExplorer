@@ -7,6 +7,7 @@ What a careful copy needs from a disk that Python has no (quick) call for. Local
     read_whole(fs, path)          a small file, read into memory
     rename_new(old, new)          rename, but never over something that is there (FileExistsError)
     set_date(fileno, ns)          the date of a file that is still open for writing
+    is_disk_full(error)           did this fail because nothing more fits?
 
 Flushing together
 -----------------
@@ -51,6 +52,16 @@ WHOLE_LINUX = {"ext2", "btrfs", "bcachefs", "f2fs", "jfs", "reiserfs", "nilfs2",
 WHOLE_WINDOWS = {"NTFS", "ReFS"}
 OTHERS_MOST = 64 * 1024 * 1024     # other programs' data that waits to be written: so much may be flushed with ours
 FLUSH_THREADS = 8                  # flushes that a spinning disk is asked for at once: it answers them together
+DISK_FULL_WINERRORS = {39, 112}    # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+
+
+def is_disk_full(exc: BaseException) -> bool:
+    if getattr(exc, "errno", None) in (errno.ENOSPC, getattr(errno, "EDQUOT", -1)):
+        return True
+    if getattr(exc, "winerror", None) in DISK_FULL_WINERRORS:
+        return True
+    text = str(exc).lower()
+    return "no space left" in text or "disk full" in text or "quota exceeded" in text
 
 
 def can_flush_together(disk: Disk) -> bool:

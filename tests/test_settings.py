@@ -351,7 +351,7 @@ ctx.settings.export_to(out)
 check(json.load(open(out))["view"]["sort_key"] == "size" and "window" not in json.load(open(out)),
       "export writes the settings (without the window layout)")
 ctx.settings.set("view.sort_key", "name")
-ctx.settings.import_from(out)
+ctx.settings.import_data(ctx.settings.read_file(out))
 ctx.commands.apply_all()
 spin(0.2)
 check(ctx.settings.get("view.sort_key") == "size" and st.rows["view.sort_key"].editor.get() == "size",
@@ -359,7 +359,7 @@ check(ctx.settings.get("view.sort_key") == "size" and st.rows["view.sort_key"].e
 bad = os.path.join(tempfile.mkdtemp(), "bad.json")
 open(bad, "w").write("[1, 2, 3]")
 try:
-    ctx.settings.import_from(bad)
+    ctx.settings.import_data(ctx.settings.read_file(bad))
     raised = False
 except ValueError:
     raised = True

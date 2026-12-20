@@ -24,7 +24,6 @@ from .core.clipboard import FileClipboard
 from .core.connections import Connections
 from .core.events import EventBus, Topics
 from .core.file_history import FileHistory
-from .core.transfer_model import TransferLog
 from .core.folder_colors import FolderColors
 from .core.paths import cache_dir, config_dir, config_file
 from .core.platform_info import IS_LINUX, IS_WINDOWS, default_categories, home
@@ -32,20 +31,21 @@ from .core.session import Session
 from .core.settings import Settings
 from .core.storage import JsonStore
 from .core.tasks import JobManager, TaskRunner
+from .core.transfer_model import TransferLog
+from .services.app_catalog import AppCatalog, backend_for_this_system
 from .services.cloud_providers import CloudProviders
+from .services.credential_store import CredentialStore, login_key
+from .services.desktop_apps import DesktopApps
 from .services.device_monitor import DeviceMonitor, describe_changes
 from .services.devices import cloud_roots
 from .services.drive_usage import DriveUsage
-from .services.credential_store import CredentialStore, login_key
-from .services.app_catalog import AppCatalog, backend_for_this_system
-from .services.desktop_apps import DesktopApps
 from .services.fileops import FileOperations
-from .services.transfer_engine import TransferEngine
-from .services.unfinished import tidy_up, unfinished_dir
 from .services.remote_open import RemoteOpener
-from .services.stream_server import StreamServer
 from .services.scanner import DirectoryScanner
 from .services.search import SearchService
+from .services.stream_server import StreamServer
+from .services.transfer_engine import TransferEngine
+from .services.unfinished import tidy_up, unfinished_dir
 from .services.watcher import FolderWatcher
 from .vfs.registry import VfsRegistry
 from .vfs.sftp import CredentialsProvider
@@ -178,8 +178,6 @@ def build_context(app) -> AppContext:
     def record_history(kind, items):           # worker thread -> the History tab's list
         ctx.dispatcher.post(ctx.history.record, kind, items)
 
-    ctx.fileops = FileOperations(ctx.vfs, ctx.runner, ctx.jobs, ask_conflict, report_errors, publish_changed,
-                                 record_history)
     ctx.transfer_log = TransferLog(JsonStore(config_file("transfers.json")),
                                    keep=lambda: bool(ctx.settings.get("transfers.keep_log", True)))
     ctx.transfers = TransferEngine(
@@ -192,6 +190,8 @@ def build_context(app) -> AppContext:
         on_event=lambda event, t: ctx.dispatcher.post(ctx.bus.publish, Topics.TRANSFERS_CHANGED,
                                                       event=event, transfer=t),
         notes=unfinished_dir())
+    ctx.fileops = FileOperations(ctx.vfs, ctx.runner, ctx.jobs, report_errors, publish_changed, record_history,
+                                 ctx.transfers.copy_to)
     ctx.drive_usage = DriveUsage(ctx.runner, lambda: ctx.devices.devices if ctx.devices else [],
                                  lambda path: ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path=path))
     ctx.drive_usage.enabled = bool(ctx.settings.get("appearance.drive_usage", True))

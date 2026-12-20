@@ -30,15 +30,17 @@ from typing import Dict, List
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
-                               QSpinBox, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QSpinBox,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from ..columns import manage_columns
 from ...core.fileinfo import FileEntry
-from ...core.formatting import human_size
+from ...core.formatting import human_size, plural
+from ...core.paths import name_of
 from ...services import archives
+from ..columns import manage_columns
 from ..models.file_model import paths_from_mime
+from ..utility.hosted import HostedPanel
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -74,37 +76,14 @@ class _ItemList(QListWidget):
             event.acceptProposedAction()
 
 
-class CompressPanel(QWidget):
-    mode_requested = Signal()                      # "Open as tab / in a window"
+class CompressPanel(HostedPanel):
     compress_requested = Signal(list, str, object)  # (sources, target, archives.CreateOptions)
 
     def __init__(self, ctx, parent=None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
+        super().__init__(ctx, "Make a zip, 7z or tar archive", parent=parent)
         self.sources: List[str] = []
         self._rows: Dict[int, QTreeWidgetItem] = {}
         self._estimate_gen = 0
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        bar = QFrame(self, objectName="UtilityPanel")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 6, 8, 6)
-        self.summary_label = QLabel("Make a zip, 7z or tar archive", self, objectName="Dim")
-        row.addWidget(self.summary_label, 1)
-        self.mode_btn = QPushButton("Open as tab", self)
-        self.mode_btn.clicked.connect(self.mode_requested.emit)
-        self.clear_btn = QPushButton("Clear finished", self)
-        self.clear_btn.clicked.connect(self._clear_finished)
-        row.addWidget(self.mode_btn)
-        row.addWidget(self.clear_btn)
-        outer.addWidget(bar)
-
-        split = QSplitter(Qt.Orientation.Vertical, self)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(1)
-        outer.addWidget(split, 1)
 
         # -- the form ---------------------------------------------------------------------
         form_box = QWidget(self)
@@ -198,7 +177,7 @@ class CompressPanel(QWidget):
         form.addWidget(self.go_btn, r, 4)
         form.setColumnStretch(1, 1)
         form.setColumnStretch(3, 1)
-        split.addWidget(form_box)
+        self.split.addWidget(form_box)
 
         # -- the archives made ---------------------------------------------------------------
         jobs_box = QWidget(self)
@@ -226,8 +205,8 @@ class CompressPanel(QWidget):
         detail.addWidget(self.cancel_btn)
         detail.addWidget(self.show_btn)
         jl.addLayout(detail)
-        split.addWidget(jobs_box)
-        split.setSizes([360, 220])
+        self.split.addWidget(jobs_box)
+        self.split.setSizes([360, 220])
 
         for signal in (self.format.currentIndexChanged, self.level.currentIndexChanged,
                        self.split_mb.valueChanged, self.solid.toggled, self.hide_names.toggled,
@@ -257,7 +236,7 @@ class CompressPanel(QWidget):
             if path in self.sources or "://" in path:
                 continue
             self.sources.append(path)
-            name = os.path.basename(path.rstrip("/\\")) or path
+            name = name_of(path)
             is_dir = os.path.isdir(path)
             icon = self.ctx.icons.folder_for(path) if is_dir else self.ctx.icons.file(FileEntry(name, path, "", False))
             item = QListWidgetItem(icon, name)
@@ -356,8 +335,7 @@ class CompressPanel(QWidget):
                 return
             files, folders, size = result
             left_out = " (without what is left out)" if options.exclude or not options.include_hidden else ""
-            self.estimate.setText(f"{files:,} file{'s' if files != 1 else ''}, {folders:,} folder"
-                                  f"{'s' if folders != 1 else ''}, {human_size(size)}{left_out}")
+            self.estimate.setText(f"{plural(files, 'file')}, {plural(folders, 'folder')}, {human_size(size)}{left_out}")
 
         self.estimate.setText("Counting…")
         self.ctx.runner.submit(work, pool="misc", on_done=done, on_error=lambda exc: self.estimate.setText(str(exc)))
@@ -368,7 +346,7 @@ class CompressPanel(QWidget):
         options = self.options()
         target = self.target()
         if os.path.exists(target):
-            from ...services.fileops import unique_name
+            from ...services.safe_replace import unique_name
             folder = os.path.dirname(target)
             target = os.path.join(folder, unique_name(self.ctx.vfs.local, folder, os.path.basename(target)))
         self.ctx.settings.set("archives.format", options.fmt)
@@ -378,9 +356,6 @@ class CompressPanel(QWidget):
     # ==================================================================
     # The archives made (refresh() is called on a timer while one runs)
     # ==================================================================
-    def set_mode_label(self, in_tab: bool) -> None:
-        self.mode_btn.setText("Open in a window" if in_tab else "Open as tab")
-
     def refresh(self) -> None:
         records = self.ctx.compress_ui.records if getattr(self.ctx, "compress_ui", None) else []
         pal = self.ctx.theme.palette
@@ -405,7 +380,7 @@ class CompressPanel(QWidget):
             self.list.takeTopLevelItem(self.list.indexOfTopLevelItem(row))
         rec = self.current_record()
         running = [r for r in records if r.running]
-        self.summary_label.setText(f"{len(running)} archive{'s' if len(running) != 1 else ''} being made"
+        self.summary_label.setText(f"{plural(len(running), 'archive')} being made"
                                    if running else "Make a zip, 7z or tar archive")
         if rec is None:
             self.bar.setValue(0)
@@ -438,7 +413,7 @@ class CompressPanel(QWidget):
             if tab is not None:
                 tab._select_after_load = list(rec.created)
 
-    def _clear_finished(self) -> None:
+    def _clear(self) -> None:
         self.ctx.compress_ui.clear_finished()
         self.refresh()
 

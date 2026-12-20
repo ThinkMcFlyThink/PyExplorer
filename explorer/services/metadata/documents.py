@@ -81,20 +81,25 @@ def _count(value) -> str:
     return f"{n:,}" if n else ""
 
 
+def _document(info: Info, fields: dict, *names: str):
+    """The "Document" section, from ``fields``; ``names``: what this format calls each of its facts."""
+    d = info.section("Document")
+    for label, name in zip(("Title", "Subject", "Author", "Last edited by", "Created", "Saved", "Revision", "Keywords"), names):
+        value = fields.get(name)
+        d.add(label, _date(value or "") if label in ("Created", "Saved") else value)
+    return d
+
+
+def _sheets(names: list) -> str:
+    return f"{len(names)}: " + tools.clip(", ".join(x.decode("utf-8", "replace") for x in names), 300) if names else ""
+
+
 def read_ooxml(zf: zipfile.ZipFile, ext: str) -> Info:
     names = set(zf.namelist())
     info = Info(kind=OOXML.get(ext, "Office document"))
     core = _xml_fields(zf, "docProps/core.xml") if "docProps/core.xml" in names else {}
     app = _xml_fields(zf, "docProps/app.xml") if "docProps/app.xml" in names else {}
-    d = info.section("Document")
-    d.add("Title", core.get("title"))
-    d.add("Subject", core.get("subject"))
-    d.add("Author", core.get("creator"))
-    d.add("Last edited by", core.get("lastModifiedBy"))
-    d.add("Created", _date(core.get("created", "")))
-    d.add("Saved", _date(core.get("modified", "")))
-    d.add("Revision", core.get("revision"))
-    d.add("Keywords", core.get("keywords"))
+    d = _document(info, core, "title", "subject", "creator", "lastModifiedBy", "created", "modified", "revision", "keywords")
     d.add("Company", app.get("Company"))
     application = app.get("Application", "")
     if application and app.get("AppVersion"):
@@ -113,9 +118,7 @@ def read_ooxml(zf: zipfile.ZipFile, ext: str) -> Info:
         s.add("Editing time", f"{int(minutes):,} min" if minutes.isdigit() and int(minutes) else "")
     elif ext.startswith("xl"):
         if "xl/workbook.xml" in names:
-            sheets = re.findall(rb'<(?:\w+:)?sheet\b[^>]*\bname="([^"]*)"', _head(zf, "xl/workbook.xml"))
-            s.add("Sheets", f"{len(sheets)}: " + tools.clip(", ".join(x.decode("utf-8", "replace") for x in sheets), 300)
-                  if sheets else "")
+            s.add("Sheets", _sheets(re.findall(rb'<(?:\w+:)?sheet\b[^>]*\bname="([^"]*)"', _head(zf, "xl/workbook.xml"))))
     elif ext.startswith(("ppt", "pps", "pot")):
         s.add("Slides", _count(app.get("Slides")) or _count(sum(1 for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n))))
         s.add("Notes", _count(app.get("Notes")))
@@ -134,15 +137,8 @@ def read_odf(zf: zipfile.ZipFile, ext: str) -> Info:
     names = set(zf.namelist())
     info = Info(kind=ODF.get(ext, "OpenDocument file"))
     meta = _xml_fields(zf, "meta.xml") if "meta.xml" in names else {}
-    d = info.section("Document")
-    d.add("Title", meta.get("title"))
-    d.add("Subject", meta.get("subject"))
-    d.add("Author", meta.get("initial-creator"))
-    d.add("Last edited by", meta.get("creator"))
-    d.add("Created", _date(meta.get("creation-date", "")))
-    d.add("Saved", _date(meta.get("date", "")))
-    d.add("Revision", meta.get("editing-cycles"))
-    d.add("Keywords", meta.get("keyword"))
+    d = _document(info, meta, "title", "subject", "initial-creator", "creator", "creation-date", "date", "editing-cycles",
+                  "keyword")
     d.add("Made with", (meta.get("generator") or "").split("$")[0].replace("/", " ").strip())
     s = info.section("Statistics")
     s.add("Pages", _count(meta.get("page-count")))
@@ -153,9 +149,7 @@ def read_odf(zf: zipfile.ZipFile, ext: str) -> Info:
     s.add("Images", _count(meta.get("image-count")))
     s.add("Cells", _count(meta.get("cell-count")))
     if ext in ("ods", "ots") and "content.xml" in names:
-        sheets = re.findall(rb'<table:table\b[^>]*\btable:name="([^"]*)"', _head(zf, "content.xml"))
-        s.add("Sheets", f"{len(sheets)}: " + tools.clip(", ".join(x.decode("utf-8", "replace") for x in sheets), 300)
-              if sheets else "")
+        s.add("Sheets", _sheets(re.findall(rb'<table:table\b[^>]*\btable:name="([^"]*)"', _head(zf, "content.xml"))))
     if ext in ("odp", "otp") and "content.xml" in names:
         content = _member_or_none(zf, "content.xml", 64 * 1024 * 1024)
         if content is not None:

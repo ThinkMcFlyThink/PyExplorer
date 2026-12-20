@@ -23,15 +23,10 @@ import os
 from typing import Iterable, Set
 
 from .events import EventBus, Topics
+from .paths import folder_key, hide
 from .storage import JsonStore
 
 MARKER = ".pyexplorer-pod"
-
-
-def _key(path: str) -> str:
-    if "://" in path:
-        return path.rstrip("/") or path
-    return os.path.normcase(os.path.normpath(path))
 
 
 def write_marker(folder: str) -> None:
@@ -40,39 +35,30 @@ def write_marker(folder: str) -> None:
         json.dump({"pod": 1, "note": "This folder is a PyExplorer Pod: its items are links to files and "
                                      "folders kept elsewhere. Deleting the Pod in PyExplorer removes the links "
                                      "only."}, fh)
-    if os.name == "nt":                               # hidden, like the dot hides it elsewhere
-        try:
-            import ctypes
-            ctypes.windll.kernel32.SetFileAttributesW(marker, 0x2)
-        except (AttributeError, OSError):
-            pass
-
-
-def has_marker(folder: str) -> bool:
-    return os.path.isfile(os.path.join(folder, MARKER))
+    hide(marker)
 
 
 class Pods:
     def __init__(self, store: JsonStore, bus: EventBus) -> None:
         self._store = store
         self._bus = bus
-        self._pods: Set[str] = {_key(p) for p in (store.load(default=[]) or [])}
+        self._pods: Set[str] = {folder_key(p) for p in (store.load(default=[]) or [])}
 
     def is_pod(self, path: str) -> bool:
-        return bool(self._pods) and _key(path) in self._pods
+        return bool(self._pods) and folder_key(path) in self._pods
 
     def all(self) -> list:
         return sorted(self._pods)
 
     def add(self, path: str) -> None:
-        key = _key(path)
+        key = folder_key(path)
         if key not in self._pods:
             self._pods.add(key)
             self._save()
             self._bus.publish(Topics.PODS_CHANGED, path=path)
 
     def forget(self, path: str) -> None:
-        key = _key(path)
+        key = folder_key(path)
         if key in self._pods:
             self._pods.discard(key)
             self._save()
@@ -80,7 +66,7 @@ class Pods:
 
     def rename(self, old: str, new: str) -> None:
         """A Pod was renamed or moved in PyExplorer (or a folder holding Pods was)."""
-        old_key, new_key = _key(old), _key(new)
+        old_key, new_key = folder_key(old), folder_key(new)
         moved = {p for p in self._pods if p == old_key or p.startswith(old_key + os.sep)}
         if not moved:
             return

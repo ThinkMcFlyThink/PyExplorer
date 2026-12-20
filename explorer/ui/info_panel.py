@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPus
 from ..core import cloud
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
-from ..core.formatting import human_size, human_time
+from ..core.formatting import human_size, human_time, plural
 from ..core.tasks import CancelToken
 
 DETAILS_DELAY_MS = 120          # pause before reading details (arrow-key scrolling stays light)
@@ -41,10 +41,6 @@ PREVIEW_MAX_HEIGHT = 420
 CATEGORY_NAMES = {"folder": "Folders", "image": "Images", "video": "Videos", "audio": "Audio", "archive": "Archives",
                   "code": "Code", "document": "Documents", "text": "Text", "executable": "Programs", "other": "Other"}
 _LONG_TOKEN = re.compile(r"\S{26,}")
-
-
-def _count(n: int, word: str) -> str:
-    return f"{n:,} {word}" + ("" if n == 1 else "s")
 
 
 def _breakable(text: str) -> str:
@@ -166,7 +162,7 @@ class InfoPanel(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget(objectName="InfoBody")
-        self.body_layout = v = QVBoxLayout(body)
+        v = QVBoxLayout(body)
         v.setContentsMargins(12, 10, 12, 12)
         v.setSpacing(4)
         self.preview = _Preview(body)
@@ -484,7 +480,7 @@ class InfoPanel(QWidget):
         folders = sum(1 for e in entries if e.is_dir)
         files = len(entries) - folders
         self.name.setText(f"{len(entries):,} items selected")
-        parts = [_count(folders, "folder") if folders else "", _count(files, "file") if files else ""]
+        parts = [plural(folders, "folder") if folders else "", plural(files, "file") if files else ""]
         self.kind.setText(", ".join(p for p in parts if p))
         s = Section("Selection")
         s.add("Files' size", f"{human_size(total)} ({total:,} bytes)" if files else "")
@@ -663,7 +659,7 @@ class InfoPanel(QWidget):
                 return
             suffix = "" if final else " …"
             self.action_result.setText(f"Total: {human_size(total)} ({total:,} bytes)\n"
-                                       f"{_count(files, 'file')}, {_count(folders, 'folder')}{suffix}")
+                                       f"{plural(files, 'file')}, {plural(folders, 'folder')}{suffix}")
             self.action_result.show()
 
         def progress(total, files, folders) -> None:          # worker thread

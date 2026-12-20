@@ -20,15 +20,11 @@ from typing import Callable, List, Optional
 
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
-from ..core.formatting import human_size
-from ..core.paths import outermost
+from ..core.formatting import human_size, plural
+from ..core.paths import name_of, outermost
 from ..services import archives
-from ..services.fileops import unique_name
+from ..services.safe_replace import unique_name
 from ..vfs.archive import archive_uri, is_archive_path, split_uri
-
-
-def _plural(n: int, word: str) -> str:
-    return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
 class ArchiveOps:
@@ -141,7 +137,7 @@ class ArchiveOps:
             if new_tops:
                 ctx.history.record("create", [{"src": None, "dst": p, "dir": os.path.isdir(p)} for p in new_tops],
                                    source=f"Extracted {name}")
-            text = f"Extracted {_plural(result.files, 'file')} from {name} to {os.path.basename(plan.dest) or plan.dest}"
+            text = f"Extracted {plural(result.files, 'file')} from {name} to {os.path.basename(plan.dest) or plan.dest}"
             if result.skipped:
                 text += f" · {result.skipped:,} skipped"
             if result.errors:
@@ -173,7 +169,7 @@ class ArchiveOps:
     # -- compressing --------------------------------------------------------------------
     def default_archive_name(self, paths: List[str]) -> str:
         if len(paths) == 1:
-            base = os.path.basename(paths[0].rstrip("/\\"))
+            base = name_of(paths[0])
             return base if os.path.isdir(paths[0]) else (os.path.splitext(base)[0] or base)
         parent = os.path.basename(os.path.dirname(paths[0].rstrip("/\\")))
         return parent or "Archive"
@@ -200,7 +196,7 @@ class ArchiveOps:
     @staticmethod
     def describe(index: archives.Index) -> str:
         folders = sum(1 for m in index.members.values() if m.is_dir)
-        text = f"{_plural(index.files, 'file')}, {_plural(folders, 'folder')}, {human_size(index.total_size)}"
+        text = f"{plural(index.files, 'file')}, {plural(folders, 'folder')}, {human_size(index.total_size)}"
         return text + (f" · {index.format}" if index.format else "")
 
 

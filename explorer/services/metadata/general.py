@@ -121,7 +121,7 @@ def folder_contents(src: Source) -> Optional[Section]:
                     if d.name.startswith("."):
                         hidden += 1
         else:
-            for n, child in enumerate(src.fs.list_dir_light(e.path)):
+            for n, child in enumerate(src.fs.list_dir(e.path)):
                 if n % 256 == 0:
                     src.check()
                     if time.monotonic() - start > FOLDER_COUNT_BUDGET * 3:

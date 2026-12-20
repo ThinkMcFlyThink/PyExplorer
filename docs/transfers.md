@@ -52,8 +52,8 @@ PyExplorer can't replace copies made by *other* programs.
   GNOME docks / Plank through the Unity launcher API (needs PyExplorer installed with a
   `pyexplorer.desktop` file), and Cinnamon / MATE / Xfce through the XApp window hint.
 - Quitting while something is copying asks first.
-- *Settings → Transfers → Copy and move with: The simple copier* switches back to the older copier,
-  which shows only status-bar progress and doesn't verify.
+- There is one way to copy, and everything uses it: pasting, dropping, *Duplicate*, undoing a move, and
+  fetching a file from a server to open it.
 
 ## Many small files
 

@@ -5,10 +5,10 @@ Stored as {"/path/to/folder": "#e57373", ...} in folder_colors.json.
 """
 from __future__ import annotations
 
-import os
 from typing import Dict, Optional
 
 from .events import EventBus, Topics
+from .paths import folder_key
 from .storage import JsonStore
 
 # The quick-pick palette shown in the context menu: (label, colour)
@@ -17,12 +17,6 @@ PALETTE = [
     ("Teal", "#39c5bb"), ("Blue", "#539bf5"), ("Purple", "#986ee2"), ("Pink", "#e275ad"),
     ("Brown", "#a1785c"), ("Grey", "#8b949e"),
 ]
-
-
-def _key(path: str) -> str:
-    if "://" in path:
-        return path.rstrip("/") or path
-    return os.path.normcase(os.path.normpath(path))
 
 
 class FolderColors:
@@ -34,10 +28,10 @@ class FolderColors:
     def get(self, path: str) -> Optional[str]:
         if not self._colors:        # fast path: most people colour few folders
             return None
-        return self._colors.get(_key(path))
+        return self._colors.get(folder_key(path))
 
     def set(self, path: str, color: Optional[str]) -> None:
-        key = _key(path)
+        key = folder_key(path)
         if color:
             self._colors[key] = color
         else:
@@ -47,7 +41,7 @@ class FolderColors:
 
     def rename(self, old: str, new: str) -> None:
         """Keep the colour when a folder is renamed/moved inside the app."""
-        color = self._colors.pop(_key(old), None)
+        color = self._colors.pop(folder_key(old), None)
         if color:
-            self._colors[_key(new)] = color
+            self._colors[folder_key(new)] = color
             self._store.save(self._colors)

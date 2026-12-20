@@ -12,25 +12,25 @@ The places are read like Disk usage reads a folder (shared with Search: an index
 once). Finding is services/duplicates.py; the pages are folders_page / files_page / merge_page.
 
 TEST BUILD: services/duplicates.CHANGES_ENABLED is off, so every button that would change files
-says what it would do instead (common.guarded); ``run_change`` is never reached.
+says what it would do instead (common.guarded); ``run_plan`` and the like are never reached.
 """
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QListWidget,
-                               QProgressBar, QPushButton, QStackedWidget, QTabBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QListWidget, QPushButton,
+                               QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
 from ...core.formatting import ago, human_size
-from ...core.tasks import Cancelled, CancelToken
+from ...core.paths import name_of
+from ...core.tasks import Cancelled, CancelToken, Pause
 from ...services import duplicates as dup
-from ...services.file_index import Cancelled as IndexCancelled
-from ..elided_label import ElidedLabel
-from ..utility.base import UtilityTab
-from ..utility.usage_tab import load_tree
+from ...services.old_versions import OldVersions
+from ...services.transfer_engine import Plan
+from .. import dialogs
+from ..utility.reading import ReadingTab
 from .common import guarded
 from .files_page import FilesPage
 from .folders_page import FoldersPage
@@ -71,59 +71,29 @@ class PlacesDialog(QDialog):
         return [self.list.item(i).text() for i in range(self.list.count())]
 
 
-class DuplicatesTab(UtilityTab):
+class DuplicatesTab(ReadingTab):
     KIND = "duplicates"
     TITLE = "Duplicates"
     SHAPE = "duplicates"
+    START = "Find duplicates"
+    CHOOSE = "Choose where to look…"
+    AGAIN_TIP = "Read the places from the disk again"
 
     def build(self, body: QVBoxLayout) -> None:
-        ctx = self.ctx
         self.places: List[str] = []
         self.roots: List = []                      # disk_usage Nodes, one per place
         self.as_of = 0.0
         self.content: Optional[Dict[str, bytes]] = None     # path -> checksum (content mode)
         self.folder_result: Optional[dup.FolderResult] = None
         self.files_result: Optional[dup.FilesResult] = None
-        self._token: Optional[CancelToken] = None
         self._files_token: Optional[CancelToken] = None
-        self._pause: Optional[dup.Pause] = None
-        self._scanning = False
+        self._pause: Optional[Pause] = None
+        self._changing = ""                        # the transfer that is making changes for this tab
+        super().build(body)
+        self._unsubs.append(self.ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._restyle()))
+        self._unsubs.append(self.ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._transfers_changed))
 
-        choose = QPushButton("Choose where to look…", self.header)
-        choose.clicked.connect(self._choose)
-        self.rescan_btn = QPushButton("Rescan", self.header)
-        self.rescan_btn.setToolTip("Read the places from the disk again")
-        self.rescan_btn.clicked.connect(lambda: self.start(fresh=True))
-        self.header.buttons.addWidget(choose)
-        self.header.buttons.addWidget(self.rescan_btn)
-
-        self.progress_row = QWidget(self)
-        prow = QHBoxLayout(self.progress_row)
-        prow.setContentsMargins(12, 6, 12, 6)
-        self.bar = QProgressBar(self, minimum=0, maximum=0, textVisible=False)
-        self.bar.setFixedWidth(160)
-        self.progress_label = ElidedLabel("", self, objectName="Dim")      # (a long path never moves the row)
-        cancel = QPushButton("Cancel", self)
-        cancel.clicked.connect(self.cancel)
-        prow.addWidget(self.bar)
-        prow.addWidget(self.progress_label, 1)
-        prow.addWidget(cancel)
-        self.progress_row.hide()
-        body.addWidget(self.progress_row)
-
-        self.idle = QWidget(self)
-        iv = QVBoxLayout(self.idle)
-        iv.addStretch(1)
-        self.idle_label = ElidedLabel("", self.idle, objectName="Dim")
-        self.idle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        scan = QPushButton("Find duplicates", self.idle)
-        scan.setDefault(True)
-        scan.clicked.connect(lambda: self.start())
-        iv.addWidget(self.idle_label)
-        iv.addWidget(scan, 0, Qt.AlignmentFlag.AlignCenter)
-        iv.addStretch(1)
-        body.addWidget(self.idle, 1)
-
+    def build_page(self) -> QWidget:
         self.stack = QStackedWidget(self)
         lists = QWidget(self.stack)
         lv = QVBoxLayout(lists)
@@ -148,8 +118,6 @@ class DuplicatesTab(UtilityTab):
         self.merge = MergePage(self)
         self.stack.addWidget(lists)
         self.stack.addWidget(self.merge)
-        self.stack.hide()
-        body.addWidget(self.stack, 1)
 
         self.folders.open_match.connect(self.open_match)
         self.folders.verify.connect(self.verify)
@@ -159,7 +127,7 @@ class DuplicatesTab(UtilityTab):
         self.files.pause.connect(self._pause_files)
         self.files.stop.connect(self._stop_files)
         self.merge.back.connect(self.show_lists)
-        self._unsubs.append(ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._restyle()))
+        return self.stack
 
     # -- session ---------------------------------------------------------------------------------------
     def get_state(self) -> dict:
@@ -168,17 +136,11 @@ class DuplicatesTab(UtilityTab):
 
     def restore(self, state: dict) -> None:
         places = [p for p in (state.get("places") or []) if p]
-        self.places = places or [self._default_place()]
+        self.places = places or [self.folder_here()]
         if state.get("page") == "files":
             self.tabs.setCurrentIndex(1)
         self._show_idle()
-        if state.get("scan"):
-            QTimer.singleShot(0, lambda: self.start())
-
-    def _default_place(self) -> str:
-        tab = self.ctx.commands.active_tab() if self.ctx.commands else None
-        folder = getattr(tab, "current_folder", None) if tab is not None and tab is not self else None
-        return folder or os.path.expanduser("~")
+        self.start_soon(state)
 
     @property
     def path(self) -> str:
@@ -186,11 +148,8 @@ class DuplicatesTab(UtilityTab):
 
     @property
     def title(self) -> str:
-        names = [os.path.basename(p.rstrip("/\\")) or p for p in self.places]
+        names = [name_of(p) for p in self.places]
         return f"{self.TITLE} – {', '.join(names[:3])}{'…' if len(names) > 3 else ''}" if names else self.TITLE
-
-    def summary(self) -> str:
-        return self.status_note
 
     def focus_view(self) -> None:
         widget = self.merge.table if self.stack.currentIndex() == 1 else \
@@ -205,13 +164,19 @@ class DuplicatesTab(UtilityTab):
 
     # -- places ------------------------------------------------------------------------------------------
     def _show_idle(self) -> None:
-        where = "\n".join(self.places)
-        self.idle_label.setText(f"Find folders that are copies of each other (and merge them into one), and "
-                                f"duplicate files, in:\n{where}")
         self._subtitle()
-        self.idle.setVisible(not self.roots)
-        self.stack.setVisible(bool(self.roots))
-        self.updated()
+        self.show_idle("Find folders that are copies of each other (and merge them into one), and duplicate files, in:\n"
+                       + "\n".join(self.places))
+
+    def has_result(self) -> bool:
+        return bool(self.roots)
+
+    def rescan(self) -> None:
+        self.start(fresh=True)
+
+    def cancelled(self) -> None:
+        if not self.roots:
+            self._show_idle()
 
     def _subtitle(self, extra: str = "") -> None:
         text = "Looking in: " + ", ".join(self.places)
@@ -235,28 +200,19 @@ class DuplicatesTab(UtilityTab):
     # -- reading and matching ---------------------------------------------------------------------------
     def start(self, fresh: bool = False) -> None:
         """Read the places (from the index when it has them), then find the matching folders."""
-        self.cancel()
-        token = self._token = CancelToken()
-        self._scanning = True
+        token = self.begin("Starting…")
         self.files_result = None
         self.content = None
-        self.progress_row.show()
-        self.idle.hide()
-        self.rescan_btn.setEnabled(False)
-        self.progress_label.setText("Starting…")
         self.updated()
         places = list(self.places)
-        post = self.ctx.dispatcher.post
+        report = self.reporter(token)
         content = self.ctx.settings.get("duplicates.match", "name") == "content"
         options = self.folders.options()
-
-        def report(text: str) -> None:
-            post(lambda: self._progress(token, text))
 
         def work():
             roots, as_of = [], 0.0
             for place in places:
-                scan, _stale = load_tree(self.ctx, place, token, report, fresh)
+                scan, _stale = self.read_tree(place, token, report, fresh)
                 roots.append(scan.root)
                 as_of = max(as_of, scan.as_of)
             digests = self._content_map(roots, token, report) if content else None
@@ -279,35 +235,21 @@ class DuplicatesTab(UtilityTab):
         result = dup.find_duplicate_files(roots, opts, token, progress)
         return {c.path: g.digest for g in result.groups for c in g.copies}
 
-    def _progress(self, token, text: str) -> None:
-        if token is self._token and self._scanning:
-            self.progress_label.setText(text)
-
     def _read(self, token, result) -> None:
-        if token is not self._token:
+        if not self.ended(token):
             return
-        self._scanning = False
         self.roots, self.as_of, self.content, self.folder_result = result
-        self.progress_row.hide()
-        self.rescan_btn.setEnabled(True)
-        self.stack.show()
-        self.idle.hide()
+        self.show_page()
         self._show_folders()
         if self.tabs.currentIndex() == 1:
             self.start_files()
 
     def _failed(self, token, exc) -> None:
-        if token is not self._token:
+        if not self.ended(token):
             return
-        self._scanning = False
-        self.progress_row.hide()
-        self.rescan_btn.setEnabled(True)
-        if isinstance(exc, (Cancelled, IndexCancelled)):
-            self._subtitle("cancelled")
-        else:
-            self._subtitle(f"couldn't be read: {exc}")
         if not self.roots:
             self._show_idle()
+        self._subtitle("cancelled" if isinstance(exc, Cancelled) else f"couldn't be read: {exc}")
 
     def _show_folders(self) -> None:
         r = self.folder_result
@@ -326,8 +268,7 @@ class DuplicatesTab(UtilityTab):
         if (self.ctx.settings.get("duplicates.match", "name") == "content") and self.content is None:
             self.start()
             return
-        self.cancel()
-        token = self._token = CancelToken()
+        token = self.begin()
         roots, options = list(self.roots), self.folders.options()
         if self.ctx.settings.get("duplicates.match", "name") == "content":
             options.content = self.content
@@ -336,7 +277,7 @@ class DuplicatesTab(UtilityTab):
                                on_error=lambda exc: self._failed(token, exc))
 
     def _rematched(self, token, result) -> None:
-        if token is self._token:
+        if self.ended(token):
             self.folder_result = result
             self._show_folders()
 
@@ -348,17 +289,14 @@ class DuplicatesTab(UtilityTab):
                                                   if m.kind != "shared" and m.checked == "name"]
         if not todo:
             return
-        token = self._token = CancelToken()
-        self._scanning = True
-        self.progress_row.show()
-        post = self.ctx.dispatcher.post
+        token = self.begin("Comparing with checksums…")
+        report = self.reporter(token)
         ignore = dup.Ignore(self.folders.options().ignore, self.folders.options().ignore_under)
 
         def work():
             for n, m in enumerate(todo, 1):
                 def progress(done, total, n=n, m=m):
-                    post(lambda: self._progress(token, f"Checking {n} of {len(todo)}: {m.name} · "
-                                                       f"{done / max(1, total) * 100:.0f} %"))
+                    report(f"Checking {n} of {len(todo)}: {m.name} · {done / max(1, total) * 100:.0f} %")
                 dup.verify_match(m, token, progress, ignore)
             return None
 
@@ -366,21 +304,8 @@ class DuplicatesTab(UtilityTab):
                                on_error=lambda exc: self._failed(token, exc))
 
     def _verified(self, token) -> None:
-        if token is not self._token:
-            return
-        self._scanning = False
-        self.progress_row.hide()
-        self._show_folders()
-
-    def cancel(self) -> None:
-        if self._token is not None:
-            self._token.cancel()
-        if self._scanning:
-            self._scanning = False
-            self.progress_row.hide()
-            self.rescan_btn.setEnabled(True)
-            if not self.roots:
-                self._show_idle()
+        if self.ended(token):
+            self._show_folders()
 
     # -- files -----------------------------------------------------------------------------------------
     def _page_changed(self, index: int) -> None:
@@ -393,7 +318,7 @@ class DuplicatesTab(UtilityTab):
             return
         self._stop_files()
         token = self._files_token = CancelToken()
-        pause = self._pause = dup.Pause()
+        pause = self._pause = Pause()
         roots = list(self.roots)
         options = self.files.options(self.folders.duplicate_folders())
         post = self.ctx.dispatcher.post
@@ -467,36 +392,42 @@ class DuplicatesTab(UtilityTab):
         guarded(self, "Remove the nested copy",
                 f"Move {inner.path} to the trash ({human_size(inner.size)}). It is a copy of the rest of "
                 f"{outer.path} ({m.similarity * 100:.0f} % alike), which stays.",
-                lambda: self.run_change("trash", [inner.path]))
+                lambda: self.run_plan("trash", inner.name, [outer.path],
+                                      lambda old: dup.trash_work(old, folders=[inner.path])))
 
     # -- changes (only with CHANGES_ENABLED; never in the test build) ---------------------------------------
-    def run_change(self, kind: str, payload) -> None:
-        """Carry out a change the pages worked out, in the background, then read the places again."""
+    # The copy engine makes them: they are listed in Transfers, with what went wrong if anything did. When
+    # it has finished, the places are read again (_transfers_changed).
+    def run_plan(self, kind: str, title: str, folders: List[str], make: Callable[[OldVersions], Plan]) -> None:
+        """A merge, or files to the trash. ``make(where the old versions go)`` -> the engine's Plan."""
+        if dup.CHANGES_ENABLED:
+            old = OldVersions(self.ctx.vfs, "trash", copy=self.ctx.transfers.copy_to)
+            self._changing = self.ctx.transfers.start_plan(kind, title, folders, lambda _t: make(old)).id
+
+    def move_files(self, paths: List[str], folder: str) -> None:
+        if dup.CHANGES_ENABLED:
+            self._changing = self.ctx.transfers.start(paths, folder, move=True).id
+
+    def link_files(self, pairs: List[Tuple[str, str]]) -> None:
         if not dup.CHANGES_ENABLED:
             return
-        from ...services.platform_ops import move_to_trash
-        token = CancelToken()
-
-        def work():
-            if kind == "merge":
-                return dup.execute_merge(payload, move_to_trash, token)
-            if kind == "trash":
-                return dup.execute_trash(payload, move_to_trash)
-            if kind == "move":
-                return dup.execute_move(*payload)
-            if kind == "link":
-                return dup.execute_hard_links(payload)
-            return []
 
         def done(problems: List[str]) -> None:
             if problems:
-                from .. import dialogs
                 dialogs.show_errors(self, "Some changes couldn't be made", problems)
-            self.show_lists()
-            self.start(fresh=True)
+            self._changed()
 
-        self.ctx.runner.submit(work, pool="misc", on_done=done,
+        self.ctx.runner.submit(lambda: dup.execute_hard_links(pairs), pool="misc", on_done=done,
                                on_error=lambda exc: self.status(f"Couldn't finish: {exc}"))
+
+    def _transfers_changed(self, event: str, transfer) -> None:
+        if event == "finished" and transfer.id == self._changing:
+            self._changing = ""
+            self._changed()
+
+    def _changed(self) -> None:
+        self.show_lists()
+        self.start(fresh=True)
 
     # -- theme ------------------------------------------------------------------------------------------
     def _restyle(self) -> None:
@@ -505,7 +436,6 @@ class DuplicatesTab(UtilityTab):
             self.folders.show_result(self.folder_result)
 
     def shutdown(self) -> None:
-        self.cancel()
         self._stop_files()
         self.merge.shutdown()
         super().shutdown()

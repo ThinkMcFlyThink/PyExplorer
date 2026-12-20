@@ -15,8 +15,8 @@ from ..columns import sort_spec, sorted_by
 
 # state -> (mark, palette colour)
 MARKS = {
-    tm.VERIFIED: ("✓", "ok"), tm.COPIED: ("✓", "ok"), tm.MOVED: ("✓", "ok"),
-    tm.FAILED: ("✗", "error"), tm.VERIFY_FAILED: ("✗", "error"),
+    tm.VERIFIED: ("✓", "ok"), tm.COPIED: ("✓", "ok"), tm.MOVED: ("✓", "ok"), tm.REMOVED: ("✓", "ok"),
+    tm.FAILED: ("✗", "error"), tm.INSIDE_FAILED: ("✗", "error"), tm.VERIFY_FAILED: ("✗", "error"),
     tm.COPYING: ("↻", "accent"), tm.VERIFYING: ("⋯", "accent"),
     tm.PENDING: ("•", "fg_dim"), tm.SKIPPED: ("↷", "ansi_yellow"), tm.NOT_COPIED: ("–", "ansi_yellow"),
 }
@@ -58,8 +58,7 @@ class TransferFilesModel(QAbstractTableModel):
             return f.rel
         if column == 2:
             return None if f.is_dir else f.size
-        label = tm.STATE_LABELS.get(f.state, f.state)
-        return label if column == 3 else MARKS.get(f.state, ("?", ""))[0]
+        return f.label if column == 3 else MARKS.get(f.state, ("?", ""))[0]
 
     def set_transfer(self, transfer: Optional[tm.Transfer]) -> None:
         self.beginResetModel()
@@ -143,8 +142,7 @@ class TransferFilesModel(QAbstractTableModel):
                 return f.rel + ("/" if f.is_dir else "")
             if col == 2:
                 return "" if f.is_dir else human_size(f.size)
-            label = tm.STATE_LABELS.get(f.state, f.state)
-            return f"{label}: {f.error}" if f.error else label
+            return f"{f.label}: {f.error}" if f.error else f.label
         if role == Qt.ItemDataRole.ForegroundRole and col in (0, 3):
             colour = MARKS.get(f.state, ("", "fg_dim"))[1]
             if col == 3 and f.state in tm.GOOD:
@@ -156,10 +154,9 @@ class TransferFilesModel(QAbstractTableModel):
             if col == 2:
                 return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if role == Qt.ItemDataRole.ToolTipRole:
-            lines = [f"From: {f.src}", f"To: {f.dst}", tm.STATE_LABELS.get(f.state, f.state)]
-            if f.error:
-                lines.append(f.error)
-            return "\n".join(lines)
+            where = [f.src] if f.action == "remove" else [f.dst] if f.action == "mkdir" else \
+                [f"From: {f.src}", f"To: {f.dst}"]
+            return "\n".join(line for line in (*where, f.label, f.error) if line)
         if role == Qt.ItemDataRole.FontRole and col == 0:
             font = self.ctx.app.font() if self.ctx.app else None
             if font is not None:

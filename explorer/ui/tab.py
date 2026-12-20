@@ -27,14 +27,13 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QStyle, Q
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
 from ..core.folder_model import FolderModel, filter_entries
-from ..core.formatting import human_size, items_label
+from ..core.formatting import human_size, plural
 from ..core.history import History
 from ..core.platform_info import home
 from ..core.query import safe_compile
 from .breadcrumb import BreadcrumbBar
 from .models.file_model import FileModel
 from .views.host import ViewHost
-from .views.registry import view_class
 
 ASYNC_FILTER_THRESHOLD = 25_000
 def _tool_button(icon: QIcon, tip: str, callback, parent) -> QToolButton:
@@ -186,38 +185,6 @@ class BrowserTab(ViewHost, QWidget):
     # ======================================================================
     # View switching
     # ======================================================================
-    def ensure_view(self) -> None:
-        """Create the view for the global view mode (or swap it if the mode changed)."""
-        mode = self.ctx.settings.get("view.mode", "details")
-        if self.view is not None and self.view_mode == mode:
-            return
-        selected, top, had_focus = [], None, False
-        old = self.view
-        if old is not None:
-            selected = [e.path for e in old.selected_entries()]
-            top = old.top_path()
-            had_focus = old.hasFocus()
-            self._view_state = old.get_state() or self._view_state
-            old.detach_model()
-            self.view_slot.removeWidget(old)
-            old.hide()
-            old.deleteLater()
-        zoom = self.ctx.settings.get(f"view.zoom.{mode}", 1)
-        self.view = view_class(mode)(self.ctx, self, zoom, self)
-        self.view_mode = mode
-        self.view_slot.addWidget(self.view)
-        self._update_columns()
-        self.view.attach_model(self.qmodel)
-        if self._view_state:
-            self.view.set_state(self._view_state)
-        if selected:
-            self.view.select_paths(selected, scroll=False)
-        if top:
-            self.view.scroll_to_path(top)
-        self._show_message_if_empty()
-        if had_focus:
-            self.view.setFocus()
-
     def _update_columns(self) -> None:
         """The columns, in the order chosen (Settings, a header dragged, the header's right-click)."""
         from .views.details import OPTIONAL_COLUMNS
@@ -267,7 +234,6 @@ class BrowserTab(ViewHost, QWidget):
         return self.path
 
     search_mode = False       # True only in the Search tab (it shows a Location column)
-    search_text = None
 
     def selected_entries(self) -> List[FileEntry]:
         return self.view.selected_entries() if self.view else []
@@ -279,7 +245,7 @@ class BrowserTab(ViewHost, QWidget):
         if loading and self.listing.total == 0:
             return "Loading…"
         count = self.listing.total if self.listing.needs_filter else len(self.listing.visible)
-        text = items_label(count)
+        text = plural(count, 'item')
         if self.filter_text:
             text += f" (filtered from {self.listing.total:,})"
         sel = self.selected_entries()
@@ -564,14 +530,6 @@ class BrowserTab(ViewHost, QWidget):
             return "No items match the filter"
         return "Only hidden items here\n(press Ctrl+Shift+H to show them)"
 
-    def _set_message(self, text: str) -> None:
-        self._message = text
-        self._show_message_if_empty()
-
-    def _show_message_if_empty(self) -> None:
-        if self.view is not None:
-            self.view.set_message(getattr(self, "_message", "") if self.qmodel.rowCount() == 0 else "")
-
     def _publish_selection(self) -> None:
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
 
@@ -586,7 +544,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_pins_changed(self, folders=(), **_) -> None:
         """Something was pinned or unpinned: re-sort if it is here (or in an open tree folder)."""
-        from ..core.pins import folder_key
+        from ..core.paths import folder_key
         keys = {folder_key(f) for f in folders}
         here = folder_key(self.path) in keys
         inside = [p for p in self.qmodel.loaded_folders() if folder_key(p) in keys]

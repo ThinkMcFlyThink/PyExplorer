@@ -31,14 +31,55 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-dup-")
 
+from explorer.core import transfer_model as tm  # noqa: E402
+from explorer.core.connections import Connections  # noqa: E402
+from explorer.core.events import EventBus  # noqa: E402
+from explorer.core.storage import JsonStore  # noqa: E402
+from explorer.core.tasks import JobManager, UIDispatcher  # noqa: E402
 from explorer.services import duplicates as dup  # noqa: E402
+from explorer.services import hashing, old_versions  # noqa: E402
 from explorer.services.disk_usage import Scan  # noqa: E402
+from explorer.services.transfer_engine import TransferEngine  # noqa: E402
+from explorer.vfs.registry import VfsRegistry  # noqa: E402
+from explorer.vfs.sftp import CredentialsProvider  # noqa: E402
 
 
 def check(cond, message):
     if not cond:
         raise AssertionError(message)
     print("  ok -", message)
+
+
+class Now:
+    """A task runner that does the work at once."""
+    @staticmethod
+    def submit(fn, *args, pool="", on_error=None, **kwargs):
+        fn(*args, **kwargs)
+
+
+_bus = EventBus()
+vfs = VfsRegistry(Connections(JsonStore(os.path.join(os.environ["PYEXPLORER_CONFIG_DIR"], "c.json")), _bus),
+                  CredentialsProvider())
+engine = TransferEngine(vfs, Now, JobManager(UIDispatcher(lambda ms, fn: None), _bus), tm.TransferLog(None),
+                        lambda: {"verify": True, "algorithm": "blake2b"}, None, lambda folders: None,
+                        lambda kind, items: None, lambda event, t: None)
+bin_dir = tempfile.mkdtemp(prefix="pyx-dup-bin-")
+trashed = []
+
+
+def to_bin(path):
+    """A trash of its own: the item really leaves (as the real trash makes it)."""
+    trashed.append(path)
+    shutil.move(path, os.path.join(bin_dir, f"{len(trashed)}-{os.path.basename(path)}"))
+
+
+old_versions.move_to_trash, old_versions.has_trash = to_bin, lambda path: True
+
+
+def carry_out(make):
+    """``make(OldVersions)`` -> a Plan: the copy engine does it, as the app does with changes switched on."""
+    trashed.clear()
+    return engine.start_plan("merge", "a test", [bin_dir], lambda t: make(old_versions.OldVersions(vfs)))
 
 
 def make_layout(root: str) -> None:
@@ -198,10 +239,12 @@ check(("identical", ("ow/-Backup/2019-10-27", "ow/-Backup/Downloads")) in kinds 
       f"the real copies are still found: {sorted(kinds)}")
 check(dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "OneDrive/CV/CVs")]).nested() == [(0, 1)],
       "a merge of nested copies is refused (B is inside A)")
-problems = dup.execute_merge([("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x")),
-                              ("trash", os.path.join(nest, "OneDrive"), "")], lambda p: None, force=True)
-check(problems and "nothing was done" in problems[0], "...and carrying out steps that copy into a folder then trash "
-      "it is refused too")
+cvs = dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "ow/-Backup/Downloads/Work")])
+into_its_own = [dup.Step("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x"), dup.Version("", 1)),
+                dup.Step("trash", os.path.join(nest, "OneDrive"))]
+t = carry_out(lambda old: cvs.work(into_its_own, cvs.roots[0], old, force=True))
+check(t.state == tm.ERROR and "nothing was done" in t.message and not trashed,
+      "...and carrying out steps that copy into a folder, then trash it, is refused too")
 
 print("folders: only the outermost rows at the top")
 lib = tempfile.mkdtemp(prefix="pyx-dup-lib-")
@@ -358,9 +401,10 @@ same = files["pages/about.html"]
 check(plan.decide(same, t).kind == "same", "the same everywhere: already there")
 ops = plan.operations(t, "newest")
 kinds = [o[0] for o in ops]
-check(kinds[-2:] == ["trash", "trash"] and ("replace", app.versions[0].path, app.versions[1].path) in ops and
-      ("copy", ideas.versions[0].path, os.path.join(copies[1], "drafts", "ideas.md")) in ops,
-      "the steps: copies first (a replacement trashes the old one first), the other copies to the trash last")
+check(kinds[-2:] == ["trash", "trash"] and ("replace", app.versions[0].path, app.versions[1].path) in [o[:3] for o in ops]
+      and ("copy", ideas.versions[0].path, os.path.join(copies[1], "drafts", "ideas.md")) in [o[:3] for o in ops],
+      "the steps: copies first, the other copies to the trash last")
+check("replace  " + app.versions[1].path in dup.describe(ops, 99), "...and they can be put into words")
 cov = plan.coverage()
 check(len(cov) == 3 and all(0 < c <= 1 for c in cov) and plan.suggested() in (1, 2),
       "each copy's share of everything; the most complete one is suggested")
@@ -374,40 +418,68 @@ for i, c in enumerate(copies):
     mine.append(target)
 p2 = dup.MergePlan.read(mine)
 p2.check_contents(full=True)
-trashed = []
-try:
-    dup.execute_merge(p2.operations(1), trashed.append)
-    check(False, "refused without force")
-except dup.ChangesDisabled:
-    check(not trashed, "the test build refuses to merge")
-bin_dir = tempfile.mkdtemp(prefix="pyx-dup-bin-")
+t = carry_out(lambda old: p2.work(p2.operations(1), mine[1], old))
+check(t.state == tm.ERROR and "switched off" in t.message and not trashed and os.path.exists(mine[0]),
+      "the test build refuses to merge")
 
 
-def to_bin(path):
-    """A trash of its own: the item really leaves (as the real trash makes it)."""
-    trashed.append(path)
-    shutil.move(path, os.path.join(bin_dir, f"{len(trashed)}-{os.path.basename(path)}"))
+def again():
+    """The copies as they were, compared anew."""
+    for i, c in enumerate(copies):
+        shutil.rmtree(mine[i], ignore_errors=True)
+        shutil.copytree(c, mine[i])
+    plan = dup.MergePlan.read(mine)
+    plan.check_contents(full=True)
+    return plan
 
 
-problems = dup.execute_merge(p2.operations(1, "newest"), to_bin, force=True)
-merged_app = dup.full_hash(os.path.join(mine[1], "js", "app.js"))
-check(not problems and os.path.exists(os.path.join(mine[1], "drafts", "ideas.md")) and
-      merged_app == dup.full_hash(os.path.join(copies[0], "js", "app.js")) and
-      trashed[-2:] == [mine[0], mine[2]] and not os.path.exists(mine[0]) and not os.path.exists(mine[2]),
-      f"merged: what B lacked is copied in, A's newer app.js replaces B's, A and C go to the trash {problems}")
-fresh = tempfile.mkdtemp(prefix="pyx-dup-fail-")
-trashed = []
-problems = dup.execute_merge([("copy", os.path.join(fresh, "missing"), os.path.join(fresh, "out", "x")),
-                              ("trash", fresh, "")], trashed.append, force=True)
-check(problems and not trashed, "a copy that fails: nothing goes to the trash")
-for fn, args in ((dup.execute_trash, ([hidden], trashed.append)), (dup.execute_hard_links, ([("a", "b")],)),
-                 (dup.execute_move, (["a"], "b"))):
+def merge(plan, steps=None):
+    return carry_out(lambda old: plan.work(steps or plan.operations(1, "newest"), mine[1], old, force=True))
+
+
+p2 = again()
+changed = os.path.join(mine[2], "js", "app.js")
+with open(changed, "ab") as fh:
+    fh.write(b"one more line")
+t = merge(p2)
+check(trashed[-1:] == [mine[0]] and os.path.exists(changed) and t.failed == 1 and
+      "was changed in the meantime" in next(f.error for f in t.files if f.src == mine[2]),
+      "a copy that was changed since it was compared doesn't go to the trash")
+p2 = again()
+os.remove(os.path.join(mine[0], "drafts", "ideas.md"))
+t = merge(p2)
+check(t.failed == 1 and not [p for p in trashed if p in mine] and
+      all(f.state == tm.SKIPPED for f in t.files if f.action == "remove"), "a copy that fails: no folder goes to the trash")
+p2 = again()
+t = merge(p2)
+merged_app = hashing.full_hash(os.path.join(mine[1], "js", "app.js"))
+check(t.ok and os.path.exists(os.path.join(mine[1], "drafts", "ideas.md")) and
+      merged_app == hashing.full_hash(os.path.join(copies[0], "js", "app.js")) and
+      trashed == [os.path.join(mine[1], "js", "app.js"), mine[0], mine[2]] and
+      not os.path.exists(mine[0]) and not os.path.exists(mine[2]),
+      f"merged: what B lacked is copied in, A's newer app.js replaces B's, A and C go to the trash {t.message} {trashed}")
+check({f.state for f in t.files} == {tm.VERIFIED, tm.REMOVED}, "every copy is verified, like any copy made in the app")
+p2 = again()
+new = os.path.join(work, "Together")
+t = carry_out(lambda old: p2.work(p2.operations(1, "newest", into=new), new, old, force=True))
+check(t.ok and trashed == mine and os.path.exists(os.path.join(new, "js", "app.js")),
+      f"merged into a new folder: all the copies go to the trash {t.message} {[f.error for f in t.files if f.error]}")
+extra = [os.path.join(work, n) for n in ("one.txt", "two.txt")]
+for path in extra:
+    with open(path, "w") as fh:
+        fh.write("the same")
+twins = [dup.FileCopy(path, work, os.path.basename(path), 8, os.path.getmtime(path)) for path in extra]
+with open(extra[1], "w") as fh:
+    fh.write("not any more")
+t = carry_out(lambda old: dup.trash_work(old, twins, force=True))
+check(trashed == extra[:1] and os.path.exists(extra[1]), "duplicate files to the trash: not one that was changed since")
+for refused in (lambda: dup.trash_work(old_versions.OldVersions(vfs), twins), lambda: dup.execute_hard_links([("a", "b")])):
     try:
-        fn(*args)
-        check(False, f"{fn.__name__} refused")
+        refused()
+        check(False, "refused")
     except dup.ChangesDisabled:
         pass
-check(dup.CHANGES_ENABLED is False, "trashing, hard links and moving are refused too: changes are off in this build")
+check(dup.CHANGES_ENABLED is False, "trashing and hard links are refused too: changes are off in this build")
 
 print("comparing without reading everything; checksums find renamed and moved files")
 cmp_root = tempfile.mkdtemp(prefix="pyx-dup-cmp-")
@@ -441,7 +513,7 @@ twin = rng.randbytes(33_007)
 put(S, "x-one.dat", twin)
 put(S2, "x-two.dat", twin)                                               # in two copies, not in the kept one
 read_sample, read_full = [], []
-real_partial, real_full = dup.partial_hash, dup.full_hash
+real_partial, real_full = hashing.partial_hash, hashing.full_hash
 
 
 def counting_partial(path, size):
@@ -454,8 +526,8 @@ def counting_full(path, *a, **k):
     return real_full(path, *a, **k)
 
 
-dup.partial_hash, dup.full_hash = counting_partial, counting_full
-dup.forget_checksums()
+hashing.partial_hash, hashing.full_hash = counting_partial, counting_full
+hashing.forget_checksums()
 cp = dup.MergePlan.read([T, S, S2])
 cp.check_contents()
 cf = {e.rel.replace(os.sep, "/"): e for e in cp.files()}
@@ -483,7 +555,7 @@ one, two = cp.decide(cf["x-one.dat"], 0), cp.decide(cf["x-two.dat"], 0)
 check(sorted([one.kind, two.kind]) == ["copy", "moved"] and "which is copied in" in (one.result + two.result),
       "the same file in two other copies under two names: copied in once")
 ops = cp.operations(0)
-copied = [os.path.basename(src) for kind, src, _dst in ops if kind == "copy"]
+copied = [os.path.basename(op.path) for op in ops if op.kind == "copy"]
 check("report.pdf" not in copied and "logo.png" not in copied and len({"x-one.dat", "x-two.dat"} & set(copied)) == 1
       and "unique.bin" in copied, f"the steps copy in only what the kept copy really lacks {copied}")
 check(cp.decide(cf["report.pdf"], 0, picks={cf["report.pdf"].rel: [1]}).kind == "copy",
@@ -506,7 +578,7 @@ read_full.clear()
 again = dup.MergePlan.read([T, S, S2])
 again.check_contents(full=True)
 check(not read_full, "checksums are remembered: the same files aren't read again")
-dup.partial_hash, dup.full_hash = real_partial, real_full
+hashing.partial_hash, hashing.full_hash = real_partial, real_full
 
 # ======================================================================
 print("in the interface")
@@ -636,7 +708,7 @@ check(merge.treemap.isVisible() != on, "the treemap can be hidden (and shown aga
 merge.map_btn.click()
 spin(timeout=0.2)
 merge.treemap.repaint()
-check(any(b.entry is not None and not b.folder for b in merge.treemap._blocks), "the treemap shows the merged folder")
+check(any(b.item is not None and not b.folder for b in merge.treemap._blocks), "the treemap shows the merged folder")
 ctx.theme.apply("light")
 spin(timeout=0.2)
 check(merge.colours["copy"] == ctx.theme.palette["accent"], "its colours are the theme's (they follow a change)")
@@ -650,7 +722,7 @@ check(snapshot(root) == untouched, "...and changes nothing")
 merge.back.emit()
 check(tab.stack.currentIndex() == 0, "Cancel goes back to the list")
 
-dup.forget_checksums()
+hashing.forget_checksums()
 cmp_plain = snapshot(cmp_root)
 tab.merge.open(None, [T, S, S2], "Kept ×3")
 tab.stack.setCurrentIndex(1)
@@ -731,23 +803,23 @@ check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._chec
 merge.set_target(0)
 merge.treemap.resize(800, 300)
 merge.treemap.repaint()
-blocks = {b.entry.name: b for b in merge.treemap._blocks if b.entry is not None}
+blocks = {b.item.name: b for b in merge.treemap._blocks if b.item is not None}
 check(merge.map_title.text().startswith("A (CV) after merging"), f"the treemap says what it shows: {merge.map_title.text()}")
 check({"cv.pdf", "letter.docx", "old", "Templates", "one.dotx", "two.dotx", "extra.txt"} <= set(blocks) and
-      merge.folder_title(blocks["Templates"].entry) == "Templates (new, from B)" and
-      merge.folder_title(blocks["old"].entry) == "old",
+      merge.folder_title(blocks["Templates"].item) == "Templates (new, from B)" and
+      merge.folder_title(blocks["old"].item) == "old",
       "it shows CV after merging: B's Templates folder is new in it (and says so)")
 check(merge.result_size(merge.plan.top) == 90_000 + 40_000 + 20_000 + 30_000 + 31_000 + 25_000 + 5_000 + 6_000,
       "...each file once, as big as the version kept")
 extra = next(e for e in merge.plan.files() if e.name == "extra.txt")
 merge.pick(extra, [])
 merge.treemap.repaint()
-check(not any(b.entry is extra for b in merge.treemap._blocks), "a file left out isn't in it")
+check(not any(b.item is extra for b in merge.treemap._blocks), "a file left out isn't in it")
 merge.set_target(1)
 merge.treemap.repaint()
-names = {b.entry.name: b for b in merge.treemap._blocks if b.entry is not None}
+names = {b.item.name: b for b in merge.treemap._blocks if b.item is not None}
 check(merge.map_title.text().startswith("B (CVs) after merging") and
-      merge.folder_title(names["old"].entry) == "old (new, from A)",
+      merge.folder_title(names["old"].item) == "old (new, from A)",
       "merging into B: the title names B's folder, and A's 'old' is the new one")
 
 print("browsing the result")

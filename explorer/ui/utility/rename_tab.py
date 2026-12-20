@@ -34,6 +34,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, 
                                QSizePolicy, QSpinBox, QSplitter, QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
+from ...core.formatting import plural
+from ...core.paths import name_of
 from ...core.platform_info import home
 from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
@@ -674,11 +676,11 @@ class RenameTab(UtilityTab):
         elif not total:
             text = "Nothing to rename here" if not self._loading else "Reading…"
         else:
-            text = f"{renames:,} of {ticked:,} ticked item{'s' if ticked != 1 else ''} will be renamed"
+            text = f"{renames:,} of {plural(ticked, 'ticked item')} will be renamed"
             if errors:
                 text += f"  ·  {errors} can't be renamed (shown in red - point at one to see why) and will be left as they are"
         self.summary_label.setText(text)
-        self.rename_btn.setText(f"Rename {renames:,} item{'s' if renames != 1 else ''}" if renames else "Rename")
+        self.rename_btn.setText(f"Rename {plural(renames, 'item')}" if renames else "Rename")
         self.rename_btn.setEnabled(renames > 0 and not self._busy and not self._rule_error)
         where = self.folder if self.folder else f"{len(self.files):,} chosen items"
         self.header.set_subtitle(f"in {where}  ·  {total:,} items" if self.folder else where)
@@ -763,7 +765,7 @@ class RenameTab(UtilityTab):
             self.ctx.pins.rename(old, new)
         done, failed = len(result.done), len(result.errors)
         verb = "Undone" if undo else "Renamed"
-        text = f"{verb} {done:,} item{'s' if done != 1 else ''}"
+        text = f"{verb} {plural(done, 'item')}"
         if failed:
             text += f" - {failed} failed: " + "; ".join(f"{os.path.basename(p)}: {m}" for p, m in result.errors[:3])
         self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=text, level="error" if failed else "info")
@@ -787,7 +789,7 @@ class RenameTab(UtilityTab):
     @property
     def title(self) -> str:
         if self.folder:
-            name = os.path.basename(self.folder.rstrip("/\\")) or self.folder
+            name = name_of(self.folder)
             return f"Rename: {name}"
         return f"Rename: {len(self.files)} items"
 

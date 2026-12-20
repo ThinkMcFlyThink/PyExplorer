@@ -25,7 +25,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-pods-")
 
 from explorer.core.events import EventBus  # noqa: E402
-from explorer.core.pods import MARKER, Pods, has_marker  # noqa: E402
+from explorer.core.pods import MARKER, Pods  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
 from explorer.services import pod_links  # noqa: E402
 from explorer.vfs.local import LocalFileSystem  # noqa: E402
@@ -53,7 +53,7 @@ def originals_intact() -> bool:
 
 print("making and filling a Pod")
 pod = pod_links.create_pod(root, "Project")
-check(os.path.isdir(pod) and has_marker(pod), "a Pod is a folder with a hidden marker in it")
+check(os.path.isdir(pod) and os.path.isfile(os.path.join(pod, MARKER)), "a Pod is a folder with a hidden marker in it")
 result = pod_links.add_to_pod(pod, [os.path.join(originals, "notes.txt"), os.path.join(originals, "Holiday")])
 check(sorted(os.path.basename(p) for p in result.made) == ["Holiday", "notes.txt"] and not result.errors,
       "copying in makes a link for each item")

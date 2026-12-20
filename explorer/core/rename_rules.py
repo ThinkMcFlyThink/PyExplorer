@@ -253,11 +253,6 @@ class PlanRow:
     status: str              # "rename" | "same" | "skip" (unchecked) | "error"
     message: str = ""
 
-    @property
-    def changes(self) -> bool:
-        return self.status == "rename"
-
-
 def plan(items: Sequence[RenameItem], rules: RenameRules, exists: Callable[[str, str], bool] = lambda p, n: False,
          case_insensitive: bool = IS_WINDOWS or os.name == "darwin") -> List[PlanRow]:
     """New names for every item, in order (numbering counts CHECKED items only),

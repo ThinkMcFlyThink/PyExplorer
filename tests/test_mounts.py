@@ -15,7 +15,8 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from explorer.core.platform_info import fstab_network_entries, gvfs_mounts, read_mounts  # noqa: E402
+from explorer.core.platform_info import fstab_network_entries, read_mounts  # noqa: E402
+from explorer.services.devices import gvfs_devices  # noqa: E402
 from explorer.vfs import automount  # noqa: E402
 
 
@@ -42,10 +43,10 @@ with open(fstab, "w") as fh:
              "//truenas.local/admin  /mnt/admin cifs noauto,credentials=/etc/nas 0 0\n")
 
 print("GVFS (shares opened in Nemo)")
-labels = dict(gvfs_mounts(gvfs))
+labels = [d.label for d in gvfs_devices(gvfs)]
 check("media on truenas.local" in labels and "backups on nas" in labels, f"friendly share names: {sorted(labels)}")
 check("pi.local (SFTP)" in labels, "other GVFS mounts too")
-check(gvfs_mounts(os.path.join(tmp, "missing")) == [], "no GVFS folder = nothing")
+check(gvfs_devices(os.path.join(tmp, "missing")) == [], "no GVFS folder = nothing")
 
 print("mounted shares")
 mounts = read_mounts(proc)

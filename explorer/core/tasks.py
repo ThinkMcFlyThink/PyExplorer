@@ -61,6 +61,27 @@ class CancelToken:
             raise Cancelled()
 
 
+class Pause:
+    """Pause and resume background work: the worker calls ``wait()`` now and then, between two files say."""
+
+    def __init__(self) -> None:
+        self._go = threading.Event()
+        self._go.set()
+
+    def pause(self) -> None:
+        self._go.clear()
+
+    def resume(self) -> None:
+        self._go.set()
+
+    @property
+    def paused(self) -> bool:
+        return not self._go.is_set()
+
+    def wait(self) -> None:
+        self._go.wait()
+
+
 class UIDispatcher:
     """Runs callables on the UI thread.
 

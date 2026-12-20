@@ -80,9 +80,10 @@ class Switch(QAbstractButton):
         off_fill = QColor(pal.get("entry", "#ffffff"))
         off_line = QColor(pal.get("fg_dim", "#888888"))
         t = self._pos
-        fill = QColor(int(off_fill.red() + (on.red() - off_fill.red()) * t),
-                      int(off_fill.green() + (on.green() - off_fill.green()) * t),
-                      int(off_fill.blue() + (on.blue() - off_fill.blue()) * t))
+
+        def between(a: QColor, b: QColor, k: float) -> QColor:
+            return QColor(*(int(x + (y - x) * k) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3])))
+        fill = between(off_fill, on, t)
         if not self.isEnabled():
             p.setOpacity(0.45)
         if self.hasFocus() and self.focusPolicy() != Qt.FocusPolicy.NoFocus:
@@ -97,12 +98,8 @@ class Switch(QAbstractButton):
         p.drawRoundedRect(track, track.height() / 2, track.height() / 2)
         d = track.height() - 6
         x = track.left() + 3 + (track.width() - 6 - d) * t
-        knob_off, knob_on = QColor(pal.get("fg_dim", "#888888")), QColor(pal.get("accent_fg", "#ffffff"))
-        knob = QColor(int(knob_off.red() + (knob_on.red() - knob_off.red()) * t),
-                      int(knob_off.green() + (knob_on.green() - knob_off.green()) * t),
-                      int(knob_off.blue() + (knob_on.blue() - knob_off.blue()) * t))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(knob)
+        p.setBrush(between(QColor(pal.get("fg_dim", "#888888")), QColor(pal.get("accent_fg", "#ffffff")), t))
         p.drawEllipse(QRectF(x, track.top() + 3, d, d))
         p.end()
 
@@ -207,7 +204,7 @@ def _choice(s: Setting, ctx, on_change) -> Editor:
 
 
 def _theme(s: Setting, ctx, on_change) -> Editor:
-    from ..theme import display_name, grouped
+    from ..themes import display_name, grouped
     w = _combo()
     w.setMaxVisibleItems(24)
     w.addItem("System", "system")
@@ -228,15 +225,7 @@ def _font(s: Setting, ctx, on_change) -> Editor:
     w.setMaximumWidth(EDITOR_WIDTH)                   # (hundreds of fonts: don't size to the longest name)
     w.activated.connect(lambda _i: on_change(w.family()))
 
-    def set_(value) -> None:
-        def show() -> None:
-            index = w.findData(value or "")
-            if index < 0 and value:
-                w.addItem(f"{value} (not installed)", value)
-                index = w.count() - 1
-            w.setCurrentIndex(max(0, index))
-        _quiet([w], show)
-    return Editor(w, w.family, set_)
+    return Editor(w, w.family, lambda value: _quiet([w], lambda: w.set_family(value)))
 
 
 def _text(s: Setting, ctx, on_change) -> Editor:
