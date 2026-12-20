@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QMenu
 from ..core.fileinfo import FileEntry
 from ..core.folder_colors import PALETTE
 from ..core.paths import outermost
+from ..services.sync.model import MOST
 from .views.registry import VIEW_TYPES
 
 SORT_LABELS = [("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")]
@@ -187,6 +188,10 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         if local:
             _add(menu, "Find duplicates" + (" in these folders" if not single else ""),
                  lambda: cmds.open_duplicates(dir_paths), a("tools.duplicates").icon())
+        if 2 <= len(dir_paths) <= MOST and len(dirs) == len(entries):
+            _add(menu, "Synchronise these folders", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
+        elif single:
+            _add(menu, "Synchronise this folder…", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
     menu.addSeparator()
     _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
     return menu

@@ -29,7 +29,7 @@ MENUS = [
     ("&Go", ["go.back", "go.forward", "go.up", "go.home", "go.computer", "go.location", "-",
              "tab.next", "tab.prev", "tab.to_other", "panel.switch"]),
     ("&Tools", ["edit.search", "tools.rename", "tools.transfers", "tools.history", "tools.activity", "tools.usage",
-                "tools.duplicates",
+                "tools.duplicates", "tools.sync",
                 "tools.update_index", "-", "tools.terminal_external", "-",
                 "net.new", "net.map_drive", "net.logins", "-", "tools.preferences"]),
     ("&Help", ["help.shortcuts", "help.about"]),

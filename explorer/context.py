@@ -45,6 +45,8 @@ class AppContext:
         self.archive_ops: Any = None     # ui.archive_ops.ArchiveOps (browse / extract / compress archives)
         self.compress_ui: Any = None     # ui.compress.controller.CompressUI (the Compress window / tab)
         self.utilities: Any = None       # ui.utility.window.UtilityWindows (utilities in windows of their own)
+        self.syncs: Any = None           # services.sync.model.SavedSyncs (the saved ones)
+        self.sync_memories: Any = None   # services.sync.memory.Memories (what folders held after their last sync)
         self.drive_usage: Any = None     # services.drive_usage.DriveUsage (how full each drive is)
         self.watcher: Any = None         # services.watcher.FolderWatcher
         self.desktop_apps: Any = None    # services.desktop_apps.DesktopApps (Linux only, else None)

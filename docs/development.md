@@ -26,6 +26,7 @@ explorer/
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
     pins.py                items pinned to the top of their folder (by folder; follows renames)
     pods.py                Pods: folders of links (the list of Pods + the marker file)
+    patterns.py            names to leave out, as people write them: *.tmp, logs/, Website/cache
     terminal_colors.py     the terminal's colours: the theme's, with yours on top
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
@@ -51,9 +52,12 @@ explorer/
                            (from_index, shared with Search) or its own parallel scan
     duplicates.py          Duplicates: matching folders (votes that climb to parents), duplicate files in
                            three passes, merge plans (carrying them out is switched off: CHANGES_ENABLED)
+    sync/                  Sync: model.py (what and how, the saved ones), memory.py (what the folders held after
+                           the last sync), compare.py (what differs, and what to do about it), work.py (the plan for
+                           the copy engine, and noting down what was done)
     pod_links.py           the links in a Pod (symlinks; junctions / hard links on Windows)
     transfer_engine.py     EVERY copy and move is made here: plan, space check, copy+checksum, verify, continue
-                           on errors. start (these into that folder), start_plan (a merge, a sync), copy_to (one item)
+                           on errors. start (these into that folder), start_plan (a sync, a merge), copy_to (one item)
     group_copy.py          ...many small files: copied, flushed, checked and named in groups
     disk_kind.py           SSD, spinning disk, stick or network? how many files at once each of them likes
     disk_io.py             flushing files together, reading past the system's memory, renaming without replacing
@@ -106,6 +110,9 @@ explorer/
                            panel for the whole app, in a window or a tab: Transfers, Compress) + the registry of them all
     duplicates/            the Duplicates utility: tab.py, folders_page.py, files_page.py, merge_page.py (cards,
                            table, treemap, the panel for one file), common.py (the theme's colours for it)
+    sync/                  the Sync utility: tab.py, sides.py (the panes, lined up), review.py (before it starts),
+                           saved.py, look.py (colours and words). It covers the panels: utility/window.py, UtilityCover
+    segments.py            a row of buttons of which one is on        flow_layout.py  ...in two rows, if need be
     treemap.py             the treemap: layout, drawing, hover and clicks, for Disk usage and Duplicates
     transfers/             the transfer window: panel.py, files_model.py, speed_plot.py, controller.py (when it shows
                            itself; progress in the taskbar; the tab)
@@ -190,6 +197,7 @@ python tests/test_pins.py          # pinning: the store, pinned-first sorting, i
 python tests/test_pods.py          # Pods: links not copies, deleting never touches the originals, the UI
 python tests/test_usage.py         # Disk usage: totals, links not followed, rescans, treemap, sharing with Search, the UI
 python tests/test_duplicates.py    # Duplicates: climbing, grouping, three passes, merge rules and steps, nothing changed, UI
+python tests/test_sync.py          # Sync: what is done about every kind of change, and above all what must never happen; UI
 python tests/test_chrome.py        # utility windows, vertical tabs, tab dragging, split button, outline, panes,
                                    # badges, graph, column order, terminal colours, pasted items selected
 python tests/test_search.py        # index search == slow reference search (297 combinations), contents, speed

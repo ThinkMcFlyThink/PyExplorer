@@ -5,11 +5,11 @@ What the Duplicates pages share: the theme's colours for what happens to a file,
 from __future__ import annotations
 
 import time
-from typing import Dict, List
+from typing import Dict
 
-from PySide6.QtCore import QRect, Signal
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from ...core.formatting import human_size
 from ...services import duplicates as dup
@@ -107,43 +107,6 @@ class Bar(QWidget):
         fill = QColor(pal.get("accent", "#3d8ee8"))
         fill.setAlphaF(0.75)
         p.fillRect(QRect(0, 0, round(self.width() * self.fraction), self.height()), fill)
-
-
-class Segments(QWidget):
-    """A row of buttons, one of them on (the Show filter)."""
-    chosen = Signal(str)
-
-    def __init__(self, items: List[tuple], parent=None) -> None:
-        super().__init__(parent)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
-        self.group = QButtonGroup(self)
-        self.group.setExclusive(True)
-        self.buttons: Dict[str, QPushButton] = {}
-        for key, label in items:
-            b = QPushButton(label, self)
-            b.setCheckable(True)
-            b.setProperty("key", key)
-            b.clicked.connect(lambda _c=False, k=key: self.chosen.emit(k))
-            self.group.addButton(b)
-            row.addWidget(b)
-            self.buttons[key] = b
-
-    def clear(self) -> None:
-        """None of them on (a filter shown some other way)."""
-        self.group.setExclusive(False)
-        for b in self.buttons.values():
-            b.setChecked(False)
-        self.group.setExclusive(True)
-
-    def set_current(self, key: str) -> None:
-        if key in self.buttons:
-            self.buttons[key].setChecked(True)
-
-    def set_label(self, key: str, text: str) -> None:
-        if key in self.buttons:
-            self.buttons[key].setText(text)
 
 
 class Swatch(QLabel):

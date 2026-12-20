@@ -68,9 +68,7 @@ changes files runs: ``work``, ``trash_work`` and ``execute_hard_links`` refuse u
 """
 from __future__ import annotations
 
-import fnmatch
 import os
-import re
 import stat as stat_mod
 import time
 from collections import defaultdict
@@ -80,6 +78,7 @@ from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequenc
 from ..core import cloud
 from ..core.fileinfo import EXT_CATEGORY, ext_of
 from ..core.paths import folder_key, is_inside, name_of, separators
+from ..core.patterns import Patterns
 from ..core.tasks import Cancelled, Pause
 from ..core.transfer_model import FileItem
 from ..vfs.local import LocalFileSystem
@@ -115,15 +114,11 @@ class Ignore:
     """The Ignore list (names, wildcards allowed, any letter case) and the smallest size that counts."""
 
     def __init__(self, patterns: Sequence[str] = DEFAULT_IGNORE, under: int = 0) -> None:
-        self.patterns = [p for p in (s.strip() if s.strip() else s for s in patterns) if p]
+        self._listed = Patterns(patterns)
         self.under = max(0, int(under))
-        parts = [fnmatch.translate(p.lower()) for p in self.patterns]
-        self._re = re.compile("|".join(parts)) if parts else None
 
     def __call__(self, name: str, size: int) -> bool:
-        if size < self.under:
-            return True
-        return bool(self._re is not None and self._re.match(name.lower()))
+        return size < self.under or self._listed(name, name)
 
 
 @dataclass
@@ -994,6 +989,8 @@ class MergePlan:
         plan = cls(roots, lined.top, ignore)
         plan.errors = [f"{path}: {why}" for _i, path, why in lined.unread]
         for folder in lined.top.walk():
+            if not folder.is_dir:
+                continue
             for c in folder.children:
                 for i in c.present:
                     if c.versions[i].odd and not c.is_dir:         # a link, a socket...
@@ -1075,14 +1072,15 @@ class MergePlan:
 
     def _check_full(self, token, progress, pause) -> None:
         files = [e for e in self.files() if not e.left_out]
-        jobs: Dict[int, Version] = {}                    # id(version) -> version, to checksum
+        sides = [Side(LOCAL, root) for root in self.roots]
+        jobs: Dict[int, Tuple[Side, Version]] = {}       # id(version) -> (its folder, version), to checksum
         for e in files:                                  # 1. the same place, the same size, in two copies or more
             for idx in e.size_groups():
                 if len(idx) > 1:
                     for i in idx:
                         v = e.versions[i]
                         if v.digest is None:
-                            jobs[id(v)] = v
+                            jobs[id(v)] = (sides[i], v)
         by_size: Dict[int, List[Tuple[Entry, int]]] = defaultdict(list)     # 2. twins elsewhere
         for e in files:
             for i in e.present:
@@ -1108,8 +1106,8 @@ class MergePlan:
                     for e, i in same:
                         v = e.versions[i]
                         if v.digest is None:
-                            jobs[id(v)] = v
-        self.read_bytes += read_checksums(((None, v) for v in jobs.values()), token, progress, pause, self.errors)
+                            jobs[id(v)] = (sides[i], v)
+        self.read_bytes += read_checksums(jobs.values(), token, progress, pause, self.errors)
         # the same content at more than one place
         where: Dict[bytes, List[Tuple[Entry, int]]] = defaultdict(list)
         for e in files:

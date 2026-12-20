@@ -27,6 +27,7 @@ from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
 from .services.drop_rules import DropRules
 from .services.platform_ops import has_trash
+from .services.sync.model import MOST
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
 from .ui.views.registry import view_class
@@ -52,6 +53,8 @@ class Commands:
         main = self.ctx.main
         if main is None or self.area.active_panel is None:
             return None
+        if self.area.covered_by is not None:              # (a utility in place of the panels: nothing is done to
+            return self.area.covered_by.tab               #  what is selected underneath)
         return self.area.active_panel.active_tab
 
     def all_tabs(self):
@@ -663,6 +666,26 @@ class Commands:
         paths = [p for p in paths if p and self.ctx.vfs.resolve(p).is_local] or [home()]
         self.area.active_panel.open_utility("duplicates", {"places": paths, "scan": True})
 
+    def open_sync(self, paths: Optional[List[str]] = None, saved: str = "") -> None:
+        """Sync: two or more folders side by side, and making them the same - the selected folders, or
+        (one selected, or none) with the folders open in the panels. Opened again without any, it is as it was."""
+        open_now = next((t for t in self.ctx.utilities.tabs() if t.KIND == "sync"), None)
+        picked = list(paths) if paths is not None else [e.path for e in self._selection() if e.is_dir]
+        if open_now is not None and not saved and len(picked) < 2 and paths is None:
+            self.area.active_panel.open_utility("sync")
+            return
+        here = [p.active_tab.current_folder for p in self.area.panels if p.active_tab is not None and p.active_tab.current_folder]
+        if len(picked) < 2:                               # the other one: what another panel shows
+            others = [f for f in here if not any(is_inside(f, p) or is_inside(p, f) for p in picked)]
+            picked = picked + others if picked else list(dict.fromkeys(here))
+        picked = [p for p in picked if not p.startswith(("computer://", "archive://", "merged://"))][:MOST]
+        state = {"saved": saved} if saved else {"folders": picked, "scan": paths is not None and len(picked) > 1}
+        if open_now is None:
+            self.area.active_panel.open_utility("sync", state)
+            return
+        self.area.active_panel.open_utility("sync")
+        open_now.restore(state)
+
     def compress_selected(self, paths: Optional[List[str]] = None) -> None:
         """The Compress window / tab with the selected items (or empty, to add some)."""
         paths = [p for p in self._selected_items(paths) if self.ctx.vfs.resolve(p).is_local]
@@ -1145,15 +1168,18 @@ class Commands:
                                        on_done=lambda p: setattr(tab, "_select_after_load", [p]),
                                        on_error=lambda exc: self.status(f"Cannot create file: {exc}", "error"))
 
-    def select_all(self) -> None:
+    def _list_call(self, method: str) -> None:
+        """For the tab's file view - or the tab itself, if it has a list of its own (Sync)."""
         tab = self.active_tab()
-        if tab and tab.view:
-            tab.view.select_all()
+        call = getattr((tab.view or tab) if tab else None, method, None)
+        if call is not None:
+            call()
+
+    def select_all(self) -> None:
+        self._list_call("select_all")
 
     def invert_selection(self) -> None:
-        tab = self.active_tab()
-        if tab and tab.view:
-            tab.view.invert_selection()
+        self._list_call("invert_selection")
 
     def drop_files(self, paths: List[str], dest: str, op: str = "auto") -> None:
         """Drag & drop. op: copy | move | auto (move on the same disk, copy otherwise). The rules are

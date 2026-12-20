@@ -21,6 +21,9 @@ When panels are put together (closing one, fewer panels, back to one), their
 tabs move along - and a folder tab whose folder is already open there is not
 added twice.
 
+cover(widget) shows something in their place (Sync): they stay as they are
+underneath, and are back with uncover(), or as soon as one of them is used.
+
 Saved with the session as a tree: {"o": "h"|"v", "sizes": [...], "children": [... | {"panel": n}]}.
 """
 from __future__ import annotations
@@ -61,6 +64,7 @@ class PanelArea(QWidget):
         self.panels: List[FilePanel] = []            # in reading order: left to right, top to bottom
         self.active_panel: Optional[FilePanel] = None
         self._recent: List[FilePanel] = []           # most recently active first
+        self.covered_by: Optional[QWidget] = None    # what is shown in place of the panels
         first = self._make_panel()
         self.splitter.addWidget(first)
         self._reindex()
@@ -165,6 +169,7 @@ class PanelArea(QWidget):
             widget = widget.parentWidget()
 
     def set_active(self, panel: FilePanel, force_event: bool = False) -> None:
+        self.uncover(focus=False)                    # (a folder opened from the sidebar, a new tab...)
         changed = panel is not self.active_panel
         self.active_panel = panel
         if panel in self._recent:
@@ -176,6 +181,24 @@ class PanelArea(QWidget):
             tab = panel.active_tab
             self.ctx.bus.publish(Topics.ACTIVE_LOCATION_CHANGED, path=tab.path, tab=tab)
             self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=tab)
+
+    def cover(self, widget: QWidget) -> None:
+        if self.covered_by is not None and self.covered_by is not widget:
+            self.covered_by.hide()
+        self.covered_by = widget
+        if widget.parentWidget() is not self:
+            self.layout().addWidget(widget)
+        self.splitter.hide()
+        widget.show()
+
+    def uncover(self, focus: bool = True) -> None:
+        cover, self.covered_by = self.covered_by, None
+        if cover is None:
+            return
+        cover.hide()
+        self.splitter.show()
+        if focus and self.active_panel is not None:
+            self._focus(self.active_panel)
 
     def _focus(self, panel: FilePanel) -> None:
         panel.set_active_panel(force_event=True)

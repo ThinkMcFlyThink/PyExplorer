@@ -32,6 +32,7 @@ from ..core import gestures
 from ..core.events import Topics
 from ..core.platform_info import home
 from . import symbols, utility
+from .utility.window import IN_PLACE
 from .models.file_model import INTERNAL_MIME
 from .tab import BrowserTab
 from .tab_container import TabContainer
@@ -661,6 +662,8 @@ class FilePanel(QFrame):
                 path = current.current_folder if same and current and current.current_folder else home()
             state = {"path": path}
         if utility.is_utility_state(state):
+            if state["utility"] in IN_PLACE and self.ctx.utilities is not None:      # (never a tab)
+                return self.ctx.utilities.open_window(state["utility"], state, activate)
             tab = utility.create(state["utility"], self, self.ctx, state)
         else:
             tab = BrowserTab(self, self.ctx, state)

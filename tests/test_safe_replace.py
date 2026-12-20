@@ -16,11 +16,9 @@ Everything runs with both ways small files go (in groups, and one at a time):
 """
 import errno
 import os
-import socket
 import stat
 import sys
 import tempfile
-import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -32,7 +30,6 @@ from explorer.core.transfer_model import TransferLog  # noqa: E402
 from explorer.services.fileops import FileOperations  # noqa: E402
 from explorer.services.transfer_engine import TransferEngine  # noqa: E402
 from explorer.vfs.local import LocalFileSystem  # noqa: E402
-from explorer.vfs.sftp import CredentialsProvider, SFTPFileSystem  # noqa: E402
 
 POSIX = os.name == "posix"
 
@@ -393,127 +390,31 @@ vfs.others = {}
 
 # ======================================================================
 print("a real SFTP server")
-try:
-    import paramiko
-except ImportError:
-    paramiko = None
+from local_sftp import LocalSftp, paramiko  # noqa: E402  (tests/local_sftp.py)
+if paramiko is None:
     print("  (skipped: paramiko isn't installed)")
-if paramiko is not None:
-    class Login(paramiko.ServerInterface):
-        def check_auth_password(self, username, password):
-            return paramiko.AUTH_SUCCESSFUL if (username, password) == ("ann", "secret") else paramiko.AUTH_FAILED
-
-        def check_channel_request(self, kind, chanid):
-            return paramiko.OPEN_SUCCEEDED
-
-        def get_allowed_auths(self, username):
-            return "password"
-
-    class Handle(paramiko.SFTPHandle):
-        def stat(self):
-            return paramiko.SFTPAttributes.from_stat(os.fstat(self.readfile.fileno()))
-
-    class Files(paramiko.SFTPServerInterface):
-        posix = True                                      # OpenSSH's "rename over a file"
-
-        @staticmethod
-        def _try(fn):
-            try:
-                return fn()
-            except OSError as exc:
-                return paramiko.SFTPServer.convert_errno(exc.errno)
-
-        def list_folder(self, path):
-            def work():
-                out = []
-                for n in os.listdir(path):
-                    a = paramiko.SFTPAttributes.from_stat(os.lstat(os.path.join(path, n)))
-                    a.filename = n
-                    out.append(a)
-                return out
-            return self._try(work)
-
-        def stat(self, path):
-            return self._try(lambda: paramiko.SFTPAttributes.from_stat(os.stat(path)))
-
-        def lstat(self, path):
-            return self._try(lambda: paramiko.SFTPAttributes.from_stat(os.lstat(path)))
-
-        def open(self, path, flags, attr):
-            def work():
-                fh = os.fdopen(os.open(path, flags, 0o644), "wb" if flags & os.O_WRONLY else "rb")
-                handle = Handle(flags)
-                handle.filename, handle.readfile, handle.writefile = path, fh, fh
-                return handle
-            return self._try(work)
-
-        def _ok(self, fn):
-            return self._try(lambda: (fn(), paramiko.SFTP_OK)[1])
-
-        def remove(self, path):
-            return self._ok(lambda: os.remove(path))
-
-        def mkdir(self, path, attr):
-            return self._ok(lambda: os.mkdir(path))
-
-        def rmdir(self, path):
-            return self._ok(lambda: os.rmdir(path))
-
-        def chattr(self, path, attr):
-            return self._ok(lambda: paramiko.SFTPServer.set_file_attr(path, attr))
-
-        def rename(self, old, new):
-            return paramiko.SFTP_FAILURE if os.path.lexists(new) else self._ok(lambda: os.rename(old, new))
-
-        def posix_rename(self, old, new):
-            return self._ok(lambda: os.replace(old, new)) if Files.posix else paramiko.SFTP_OP_UNSUPPORTED
-
-    key = paramiko.RSAKey.generate(2048)
-    listener = socket.create_server(("127.0.0.1", 0))
-    port = listener.getsockname()[1]
-    transports = []
-
-    def serve():
-        while True:
-            try:
-                sock, _ = listener.accept()
-            except OSError:
-                return
-            transport = paramiko.Transport(sock)
-            transport.add_server_key(key)
-            transport.set_subsystem_handler("sftp", paramiko.SFTPServer, Files)
-            transport.start_server(server=Login())
-            transports.append(transport)
-    threading.Thread(target=serve, daemon=True).start()
-
-    class Trust(CredentialsProvider):
-        def confirm_host_key(self, host, key_type, fingerprint):
-            return True
-    prefix = f"sftp://ann@127.0.0.1:{port}"
-    sftp = SFTPFileSystem(prefix, {"host": "127.0.0.1", "port": port, "user": "ann", "password": "secret"}, Trust())
-    vfs.others = {prefix: sftp}
-    for Files.posix in (True, False):
-        how = "OpenSSH" if Files.posix else "a server without rename-over"
+else:
+    server = LocalSftp()
+    vfs.others = {server.prefix: server.fs}
+    for server.posix in (True, False):
+        how = "OpenSSH" if server.posix else "a server without rename-over"
         for which in ENGINES:
             P = fresh()
             write(P("new", "a.bin"), NEW), write(P("srv", "a.bin"), OLD), os.chmod(P("srv", "a.bin"), 0o600)
             run = None
             reading(os.sep + "new" + os.sep, lambda n: (time.sleep(0.01), run.cancel() if n == 5 else None))
-            run = Run(which, [P("new", "a.bin")], prefix + P("srv"), False)
+            run = Run(which, [P("new", "a.bin")], server.prefix + P("srv"), False)
             run.wait()
             normal()
             check(tree(P("srv")) == {"a.bin": OLD}, f"{how}, {which}: cancelled half-way, the old version stays")
-            Run(which, [P("new", "a.bin")], prefix + P("srv"), False).wait()
+            Run(which, [P("new", "a.bin")], server.prefix + P("srv"), False).wait()
             check(tree(P("srv")) == {"a.bin": NEW} and not problems and stat.S_IMODE(os.stat(P("srv", "a.bin")).st_mode) == 0o600,
                   f"{how}, {which}: replaced, with the permissions it had")
             write(P("srv", "a", "photos", "new.jpg"), b"new"), write(P("srv", "b", "photos", "precious.jpg"), b"precious")
-            Run(which, [prefix + P("srv", "a", "photos")], prefix + P("srv", "b"), True).wait()
+            Run(which, [server.prefix + P("srv", "a", "photos")], server.prefix + P("srv", "b"), True).wait()
             check(tree(P("srv", "b")) == {"photos/new.jpg": b"new", "photos/precious.jpg": b"precious"} and
                   os.listdir(P("srv", "a")) == [], f"{how}, {which}: folders of one name are merged")
-    sftp.close()
-    listener.close()
-    for transport in transports:
-        transport.close()
+    server.close()
     vfs.others = {}
 
 # ======================================================================

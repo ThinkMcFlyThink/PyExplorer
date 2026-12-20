@@ -118,4 +118,4 @@ at least one copy unticked whatever you tick.
 
 ---
 
-← [Disk usage](disk-usage.md) · [All pages](README.md) · [Archives](archives.md) →
+← [Disk usage](disk-usage.md) · [All pages](README.md) · [Sync](sync.md) →

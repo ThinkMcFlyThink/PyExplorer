@@ -32,6 +32,8 @@ from collections import Counter
 from operator import attrgetter
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
+from .formatting import human_size
+
 PENDING, COPYING, VERIFYING = "pending", "copying", "verifying"
 VERIFIED, COPIED, MOVED, REMOVED = "verified", "copied", "moved", "removed"
 FAILED, VERIFY_FAILED, SKIPPED, NOT_COPIED = "failed", "verify_failed", "skipped", "not_copied"
@@ -222,6 +224,14 @@ class Transfer:
     def ok(self) -> bool:
         """Finished, and every file arrived (verified where verification was on)."""
         return self.state == DONE and self.failed == 0 and not self.counts().get(NOT_COPIED)
+
+    def did(self) -> str:
+        """What a sync or a merge has done: "63 copied (84 MB), 2 renamed, 1 removed"."""
+        c = self.counts()
+        copied = c.get(VERIFIED, 0) + c.get(COPIED, 0)
+        parts = [f"{copied:,} copied ({human_size(self.done_bytes)})"] if copied else []
+        parts += [f"{c[state]:,} {word}" for state, word in ((MOVED, "renamed"), (REMOVED, "removed")) if c.get(state)]
+        return ", ".join(parts) or "nothing to do"
 
     def add_sample(self, speed: float) -> None:
         self.samples.append((self.elapsed, speed))

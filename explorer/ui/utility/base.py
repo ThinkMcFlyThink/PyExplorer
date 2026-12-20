@@ -50,9 +50,9 @@ class UtilityHeader(QFrame):
         row.addWidget(self.icon_label)
         texts = QVBoxLayout()
         texts.setSpacing(0)
-        self.title_label = QLabel(title, self, objectName="UtilityTitle")
-        self.restyle()
         from ..elided_label import ElidedLabel
+        self.title_label = ElidedLabel(title, self, objectName="UtilityTitle", mode=Qt.TextElideMode.ElideRight)
+        self.restyle()
         self.subtitle_label = ElidedLabel("", self, objectName="UtilitySubtitle")   # (a long path never widens it)
         texts.addWidget(self.title_label)
         texts.addWidget(self.subtitle_label)

@@ -44,8 +44,9 @@ from ...services import duplicates as dup
 from ...services.hashing import FASTEST_NAME
 from ..columns import manage_columns, sort_spec, sorted_by
 from ..elided_label import ElidedLabel
+from ..segments import Segments
 from ..treemap import Block, Look, Treemap
-from .common import Bar, Segments, Swatch, colours, guarded, long_date, short_date
+from .common import Bar, Swatch, colours, guarded, long_date, short_date
 
 FILTERS = (("all", "All"), ("changes", "Changes"), ("copy", "Copied in"), ("diff", "Different"),
            ("moved", "Renamed or moved"), ("same", "Already there"), ("ign", "Ignored"))
@@ -1742,9 +1743,6 @@ class MergePage(QWidget):
         self.check_result.setStyleSheet(
             f"QLabel#MergeCheckResult {{ border-left: 3px solid {pal['accent']}; padding: 4px 8px; "
             f"background: {theme.get('card', theme.get('surface', '#222'))}; }}")
-        self.filters.setStyleSheet(
-            f"QPushButton:checked {{ background: {theme.get('accent_soft', pal['keep_fill'])}; "
-            f"border: 1px solid {pal['accent']}; }}")
         self.cards_host.setStyleSheet(
             f"QLabel#MergeLetter {{ background: {pal['fg']}; color: {pal['bg']}; font-weight: bold; }}")
         if self.plan is not None:

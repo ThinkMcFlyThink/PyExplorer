@@ -476,6 +476,7 @@ class ThemeManager:
         QPushButton:hover {{ background: {p['chrome_hover']}; border-color: {p['fg_dim']}; }}
         QPushButton:pressed {{ background: {p['border']}; }}
         QPushButton:default {{ border-color: {p['accent']}; }}
+        QPushButton:checked {{ background: {p['accent_soft']}; border-color: {p['accent']}; }}
         QPushButton:disabled {{ color: {p['fg_dim']}; }}
         QPushButton#DangerButton {{ border-color: {p['error']}; }}
         QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{

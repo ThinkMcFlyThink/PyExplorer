@@ -101,10 +101,7 @@ class TransferUI(PanelHost):
         good = sum(c.get(k, 0) for k in tm.GOOD)
         text = f"{t.verb} {plural(good, 'file')} ({human_size(t.done_bytes)})"
         if t.title:                                          # (a sync, a merge: it may have renamed and removed as well)
-            copied = c.get(tm.VERIFIED, 0) + c.get(tm.COPIED, 0)
-            did = [f"{copied:,} copied ({human_size(t.done_bytes)})"] if copied else []
-            did += [f"{c[state]:,} {word}" for state, word in ((tm.MOVED, "renamed"), (tm.REMOVED, "removed")) if c.get(state)]
-            text = f"{t.verb} {t.title}: " + (", ".join(did) or "nothing to do")
+            text = f"{t.verb} {t.title}: {t.did()}"
         if t.done_bytes:
             text += f" at {human_size(t.average_speed)}/s"
         if t.state == tm.NO_SPACE:

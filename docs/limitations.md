@@ -25,6 +25,9 @@
 - Duplicates is a test build: nothing is merged, moved, linked or deleted. It looks in folders on
   this computer and mounted drives (not SFTP / SMB addresses). Renamed and moved files are found by
   *Verify with checksums*, not by the quick comparison.
+- Sync has no schedule: you start every one. It compares size and date (or content), not permissions, owners or tags.
+  It is tested with folders on this computer and with an SFTP server; with SMB and FTP servers, and on Windows and
+  macOS, it is written but not tested.
 - Utility windows (Search, Rename… in a window of their own) are not reopened at start-up;
   as tabs they are.
 - Cloud "syncing" and "sync error" states aren't shown yet: Windows only exposes them

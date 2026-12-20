@@ -37,6 +37,7 @@ import errno
 import itertools
 import logging
 import os
+import re
 import secrets
 import stat as stat_mod
 import time
@@ -114,6 +115,14 @@ def beside(fs, path: str, ending: str, mark: str = "") -> str:
     """A free name in the same folder, hidden, that still says what it belongs to."""
     folder = fs.parent(path)
     return fs.join(folder, f".{fs.basename(path)[:40]}.{mark or secrets.token_hex(4)}.{ending}")
+
+
+_TEMPORARY = re.compile(r"\..*\.[0-9a-f]{8,32}(-r?[0-9a-f]+)?\.(part|old)", re.DOTALL)
+
+
+def is_temporary(name: str) -> bool:
+    """A name made by beside(): a file of ours on its way, or left over from a crash."""
+    return _TEMPORARY.fullmatch(name) is not None
 
 
 def take_name(fs, new: str, path: str, is_dir: bool = False, patience: float = 0.0, exact: bool = False) -> str:

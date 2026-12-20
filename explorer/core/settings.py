@@ -80,6 +80,7 @@ DEFAULTS: Dict[str, Any] = {
         # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
         "search": "window", "rename": "window", "history": "window", "activity": "window",
         "settings": "window", "usage": "window", "duplicates": "window",
+        "sync": "panels",         # panels (in place of them: it needs the width) | window
         "geometry": {},           # each window's size and place
     },
     "tabs": {
@@ -139,6 +140,14 @@ DEFAULTS: Dict[str, Any] = {
         "rule": "newest",         # Merge: if a file differs, keep newest | largest | target (the copy merged into) | all | manual
         "naming": "letter",       # Merge: extra versions named with the copy's letter "x (B).ext" | date | folder
         "treemap": True,          # Merge: show the treemap
+    },
+    "sync": {
+        # Sync (ui/sync/): what you set in it, remembered for the next folders. Two-way is always the start.
+        "rule": "ask",            # two-way, a file changed in more than one folder: ask | newest
+        "compare": "date",        # date (size and date) | content (checksums)
+        "leave_out": [],          # names that take no part ([] = the usual ones, services/sync/model.LEAVE_OUT)
+        "old": "trash",           # where replaced and deleted files go: trash | folder | none
+        "old_folder": "",
     },
     "usage": {
         # Disk usage (ui/utility/usage_tab.py).

@@ -44,6 +44,8 @@ from .services.remote_open import RemoteOpener
 from .services.scanner import DirectoryScanner
 from .services.search import SearchService
 from .services.stream_server import StreamServer
+from .services.sync.memory import Memories
+from .services.sync.model import SavedSyncs
 from .services.transfer_engine import TransferEngine
 from .services.unfinished import tidy_up, unfinished_dir
 from .services.watcher import FolderWatcher
@@ -192,6 +194,8 @@ def build_context(app) -> AppContext:
         notes=unfinished_dir())
     ctx.fileops = FileOperations(ctx.vfs, ctx.runner, ctx.jobs, report_errors, publish_changed, record_history,
                                  ctx.transfers.copy_to)
+    ctx.syncs = SavedSyncs(JsonStore(config_file("syncs.json")))
+    ctx.sync_memories = Memories(str(config_file("sync")))
     ctx.drive_usage = DriveUsage(ctx.runner, lambda: ctx.devices.devices if ctx.devices else [],
                                  lambda path: ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path=path))
     ctx.drive_usage.enabled = bool(ctx.settings.get("appearance.drive_usage", True))

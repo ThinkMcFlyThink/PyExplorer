@@ -240,7 +240,7 @@ check(("identical", ("ow/-Backup/2019-10-27", "ow/-Backup/Downloads")) in kinds 
 check(dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "OneDrive/CV/CVs")]).nested() == [(0, 1)],
       "a merge of nested copies is refused (B is inside A)")
 cvs = dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "ow/-Backup/Downloads/Work")])
-into_its_own = [dup.Step("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x"), dup.Version("", 1)),
+into_its_own = [dup.Step("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x"), dup.Version("", "", 1)),
                 dup.Step("trash", os.path.join(nest, "OneDrive"))]
 t = carry_out(lambda old: cvs.work(into_its_own, cvs.roots[0], old, force=True))
 check(t.state == tm.ERROR and "nothing was done" in t.message and not trashed,

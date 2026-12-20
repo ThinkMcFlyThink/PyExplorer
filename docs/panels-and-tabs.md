@@ -63,6 +63,8 @@ different on purpose: an accent-tinted tab, and a tinted header band across the 
 utility in a window opens folders in the main window's current panel; Ctrl+W or Esc closes
 the window.
 
+[Sync](sync.md) needs the width of the window: instead of a tab it takes the place of all the panels.
+
 ## Side panes
 
 The sidebar (F9), the [terminal](terminal.md) (F4) and the [Info panel](info-panel.md) (Alt+P) can be dragged by their

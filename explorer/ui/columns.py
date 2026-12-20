@@ -38,9 +38,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtCore import QAbstractItemModel
+from PySide6.QtCore import QAbstractItemModel, QItemSelectionModel
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QListWidget,
-                               QListWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+                               QListWidgetItem, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from ..core.sorting import natural_key
 
@@ -248,6 +248,10 @@ def prepare_header(view: QAbstractItemView, columns: Callable[[], object]) -> QH
     header = column_header(view)
     header.setSectionsMovable(True)
     header.setFirstSectionMovable(True)
+    if isinstance(view, QTableView) and view.model() is not None:
+        # A table's header asks every row, for each column, whether it is selected: 1 s for 200,000 rows.
+        # So it gets a selection of its own, in which nothing ever is.
+        header.setSelectionModel(QItemSelectionModel(view.model(), header))
     header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     header.customContextMenuRequested.connect(lambda pos: open_columns_popup(view, columns(), pos))
     view._header_cap = match_file_view_header(view)
@@ -302,11 +306,14 @@ class ColumnManager(QObject):
     ``fixed``   how many columns at the start are always shown (they can still be moved)
     ``widths``  {column: width} to start with; ``stretch``: the column that takes the room left
                 (FillColumn; None: the last one on show). Every column can be resized.
+    ``keep_sort``  False: the order isn't remembered (lists that show one set of rows together, as Sync)
     """
+    saved = Signal()                              # they were changed by hand, and are remembered
 
     def __init__(self, view: QAbstractItemView, ctx, key: str, fixed: int = 1,
-                 widths: Optional[Dict[int, int]] = None, stretch: Optional[int] = None) -> None:
+                 widths: Optional[Dict[int, int]] = None, stretch: Optional[int] = None, keep_sort: bool = True) -> None:
         super().__init__(view)
+        self._keep_sort = keep_sort
         self.view, self.ctx, self.key = view, ctx, f"lists.{key}"
         self.fixed = fixed
         self.stretch = stretch
@@ -465,6 +472,10 @@ class ColumnManager(QObject):
             self._sorting = False
         self._resort_timer.stop()
 
+    def forget_sort(self) -> None:
+        self._sort = None
+        self.header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+
     def _on_rows_inserted(self, *_a) -> None:
         if self._sort is not None and not self._sorting:
             self._resort_timer.start()
@@ -489,9 +500,10 @@ class ColumnManager(QObject):
         saved_widths = dict(saved.get("widths", {}))
         saved_widths.update(widths)
         state = {"order": order, "hidden": sorted(self._hidden), "widths": saved_widths}
-        if self._sort is not None:
+        if self._sort is not None and self._keep_sort:
             state["sort"] = [self._sort[0], 1 if self._sort[1] == Qt.SortOrder.DescendingOrder else 0]
         self.ctx.settings.set(self.key, state)
+        self.saved.emit()
 
     def restore(self) -> None:
         saved = self.ctx.settings.get(self.key, {}) or {}
@@ -509,7 +521,7 @@ class ColumnManager(QObject):
             self._busy = False
         self.filler.fill()
         sort = saved.get("sort")
-        if sort and self._logical(sort[0]) >= 0:
+        if sort and self._keep_sort and self._logical(sort[0]) >= 0:
             self._sort = (sort[0], Qt.SortOrder.DescendingOrder if sort[1] else Qt.SortOrder.AscendingOrder)
             self.apply_sort()
 
@@ -574,7 +586,8 @@ def sort_tree_widget(tree: QTreeWidget, column: int, order) -> None:
 
 
 def manage_columns(view: QAbstractItemView, ctx, key: str, fixed: int = 1,
-                   widths: Optional[Dict[int, int]] = None, stretch: Optional[int] = None) -> ColumnManager:
+                   widths: Optional[Dict[int, int]] = None, stretch: Optional[int] = None,
+                   keep_sort: bool = True) -> ColumnManager:
     """Drag to move, right-click to choose, widths and all remembered: see ColumnManager.
     Call it once the list has its columns (setHeaderLabels / setModel)."""
-    return ColumnManager(view, ctx, key, fixed, widths, stretch)
+    return ColumnManager(view, ctx, key, fixed, widths, stretch, keep_sort)

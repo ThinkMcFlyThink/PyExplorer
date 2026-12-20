@@ -109,7 +109,7 @@ def main(names: list) -> int:
 
         wanted = names or list(SHOTS)
         # The ones that change files go last, one after the other.
-        writers = [n for n in wanted if n in ("transfers", "history", "pods", "activity")]
+        writers = [n for n in wanted if n in ("transfers", "history", "pods", "activity", "sync")]
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(take, [n for n in wanted if n not in writers]))
         for name in writers:
@@ -476,6 +476,47 @@ def duplicates_files(ctx, spin):
     spin(lambda: tab.files_result is not None)
     spin(timeout=0.6)
     return w
+
+
+@shot
+def sync(ctx, spin):
+    """A folder and its copy on the backup drive, the same once; since then both were changed."""
+    mine, copy = f"{HOME}/Work", f"{BACKUP}/Work"
+    now = time.time()
+
+    def put(root, rel, size, days):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(os.urandom(size))
+        os.utime(path, (now - days * 86400,) * 2)
+    for rel, size, days in (("Documents/Budget 2026.xlsx", 84_000, 21), ("Documents/Contract.pdf", 1_400_000, 284),
+                            ("Documents/First draft.docx", 46_000, 190), ("Documents/Meeting notes.md", 12_000, 18),
+                            ("Photos/front.png", 2_200_000, 78), ("Photos/Harbour.jpg", 1_900_000, 78), ("Website/app.js", 210_000, 29),
+                            ("Website/index.html", 14_000, 29), ("Website/style.css", 42_000, 80), ("Plans.txt", 4_000, 340)):
+        put(mine, rel, size, days)
+    shutil.copytree(mine, copy)
+    ctx.main.resize(1440, 800)
+    ctx.commands.open_sync([mine, copy])
+    tab = ctx.commands.active_tab()
+    spin(lambda: tab.found is not None)
+    tab.synchronise()                                # (from now on it knows what they held)
+    spin(lambda: not tab._running)
+    put(mine, "Documents/Budget 2026.xlsx", 91_000, 4)
+    put(mine, "Documents/Meeting notes.md", 14_000, 5)
+    put(copy, "Documents/Meeting notes.md", 13_000, 3)
+    os.remove(f"{copy}/Documents/First draft.docx")
+    os.rename(f"{mine}/Photos/front.png", f"{mine}/Photos/cover.png")
+    put(mine, "Photos/Lighthouse.jpg", 2_100_000, 6)
+    put(mine, "Photos/Old town.jpg", 1_800_000, 6)
+    put(copy, "Photos/Sunset.jpg", 1_900_000, 9)
+    put(mine, "Website/app.js", 220_000, 8)
+    put(copy, "Website/index.html", 15_000, 7)
+    tab.start()
+    spin(lambda: not tab._scanning)
+    spin(timeout=0.8)
+    ctx.commands.status("")
+    return ctx.main
 
 
 @shot

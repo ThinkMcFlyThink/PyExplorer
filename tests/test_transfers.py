@@ -5,7 +5,7 @@ the saved log. No GUI. Run:  python tests/test_transfers.py"""
 import errno, os, sys, time, tempfile, json
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp()
-from explorer.core.tasks import UIDispatcher, TaskRunner, JobManager
+from explorer.core.tasks import Cancelled, UIDispatcher, TaskRunner, JobManager
 from explorer.core.events import EventBus
 from explorer.core.storage import JsonStore
 from explorer.core.connections import Connections
@@ -14,7 +14,7 @@ from explorer.core.transfer_model import Transfer, TransferLog, FileItem
 from explorer.vfs.registry import VfsRegistry
 from explorer.vfs.sftp import CredentialsProvider
 from explorer.services.disk_io import is_disk_full
-from explorer.services.transfer_engine import TransferEngine, space_needed
+from explorer.services.transfer_engine import Leg, Plan, TransferEngine, space_needed
 
 cfg = os.environ["PYEXPLORER_CONFIG_DIR"]
 disp = UIDispatcher(lambda ms, fn: None)
@@ -261,6 +261,73 @@ assert TransferLog(store, keep=lambda: False).transfers == []
 off = TransferLog(store, keep=lambda: False)
 off.save()
 assert not os.path.exists(store.path), "not kept: the file is removed"
+
+# -- 14. copy_to: one item to exactly there, as a step of other work (Undo, opening a file of a server)
+write(P("one", "a.txt"), b"a" * 5000); write(P("one", "deep", "b.txt"), b"b")
+events.clear()
+before = len(log.transfers)
+assert engine.copy_to(P("one"), P("two")) == P("two") and open(P("two", "deep", "b.txt"), "rb").read() == b"b"
+assert len(log.transfers) == before and not events, "nothing is listed, and no window opens"
+write(P("one", "a.txt"), b"newer")
+try:
+    engine.copy_to(P("one", "a.txt"), P("two", "a.txt"))
+    raise AssertionError("a file that is there isn't replaced unasked")
+except OSError as exc:
+    assert "a.txt" in str(exc), exc
+assert os.listdir(P("two")) and not os.path.exists(P("two", "a (2).txt")), "...nor does it get another name"
+engine.copy_to(P("one", "a.txt"), P("two", "a.txt"), replace=True)
+assert open(P("two", "a.txt"), "rb").read() == b"newer"
+type(vfs.local).same_volume = lambda self, a, b: False
+engine.copy_to(P("one"), P("three"), move=True)
+type(vfs.local).same_volume = real_same
+assert os.path.exists(P("three", "deep", "b.txt")) and not os.path.exists(P("one")), "moved, and the emptied folders with it"
+job = jobs.start("cancelled")
+job.token.cancel()
+try:
+    engine.copy_to(P("two"), P("four"), job)
+    raise AssertionError("it goes on")
+except Cancelled:
+    pass
+
+# -- 15. plans: what goes where is worked out already (a sync, a merge). In order, and removing last
+def plan_of(legs=(), removals=(), **more):
+    return engine.start_plan("sync", "A test", [P("plan")], lambda t: Plan(list(legs), list(removals), **more))
+
+
+def item(src, dst, action="file", **more):
+    size = os.path.getsize(src) if action == "file" else 0
+    return FileItem(src, dst, os.path.relpath(dst or src, P("plan")), size, action in ("mkdir",), action, exact=True, **more)
+
+
+for name in ("new", "old", "rename me", "remove me", "folder/in it"):
+    write(P("plan", *name.split("/")), name.encode())
+seen = lambda *a: (os.path.getsize(P("plan", *a)), os.path.getmtime(P("plan", *a)))
+done = []
+t = wait(plan_of([Leg(P("plan"), [P("plan")], [item(P("plan"), P("plan", "made"), "mkdir"),
+                                             item(P("plan", "rename me"), P("plan", "made", "renamed"), "rename", expect=seen("rename me")),
+                                             item(P("plan", "new"), P("plan", "old"), replace=True, expect=seen("old"))])],
+                 [(P("plan"), item(P("plan", "remove me"), "", "remove", expect=seen("remove me")))], finished=done.append))
+assert t.ok and t.kind == "sync" and t.title == "A test" and done == [t], (t.message, [f.error for f in t.files])
+assert [f.state for f in t.files] == [tm.VERIFIED, tm.MOVED, tm.VERIFIED, tm.REMOVED], states(t)
+assert sorted(os.listdir(P("plan"))) == ["folder", "made", "new", "old"] and open(P("plan", "old"), "rb").read() == b"new"
+assert t.did() == "2 copied (3 B), 1 renamed, 1 removed" or t.did() == "1 copied (3 B), 1 renamed, 1 removed", t.did()
+# ...only what is still as it was seen is touched, and after a failure nothing is removed
+t = wait(plan_of([Leg(P("plan"), [P("plan")], [item(P("plan", "new"), P("plan", "old"), replace=True, expect=(5, 0.0)),
+                                             item(P("plan", "new"), P("plan", "folder"))])],
+                 [(P("plan"), item(P("plan", "new"), "", "remove", expect=seen("new")))]))
+assert [f.state for f in t.files] == [tm.FAILED, tm.FAILED, tm.SKIPPED] and os.path.exists(P("plan", "new")), states(t)
+assert "changed in the meantime" in t.files[0].error and "in the way" in t.files[1].error and t.files[2].label == "Skipped", \
+    [f.error for f in t.files]
+# ...a folder goes when it is empty; one that isn't stays, and says so
+os.makedirs(P("plan", "empty"))
+folder = lambda n: (P("plan"), FileItem(P("plan", n), "", n, 0, True, "mkdir", exact=True))
+t = wait(plan_of([], [folder("empty"), folder("folder")]))
+assert [f.state for f in t.files] == [tm.REMOVED, tm.FAILED] and not os.path.exists(P("plan", "empty")), states(t)
+# ...what can't be worked out is an error, not a transfer that never ends
+def broken(t):
+    raise OSError("no idea")
+t = wait(engine.start_plan("merge", "B test", [P("plan")], broken))
+assert t.state == tm.ERROR and t.message == "no idea" and t.verb == "Merged"
 
 runner.shutdown()
 print("ALL OK")

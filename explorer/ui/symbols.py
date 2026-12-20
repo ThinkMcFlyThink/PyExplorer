@@ -653,6 +653,14 @@ def _duplicates(c: Canvas) -> None:
     c.line((12.25, 5), (14.25, 5), (14.25, 14.25), (5.75, 14.25), (5.75, 13.25))
 
 
+@shape("sync")
+def _sync(c: Canvas) -> None:
+    c.line((2, 5.5), (13.5, 5.5))                # one way above, the other below
+    c.line((10.5, 2.5), (13.5, 5.5))
+    c.line((14, 10.5), (2.5, 10.5))
+    c.line((5.5, 13.5), (2.5, 10.5))
+
+
 @shape("link-arrow")
 def _link_arrow(c: Canvas) -> None:
     c.line((4, 12), (12, 4))

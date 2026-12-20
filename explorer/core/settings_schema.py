@@ -192,6 +192,9 @@ PAGES: List[Page] = [
             S("utilities.activity", "Activity (Ctrl+Shift+J)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.usage", "Disk usage", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.duplicates", "Duplicates", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.sync", "Sync", "", kind="choice", options=(("panels", "In place of the panels"),
+                                                                  ("window", "A window of its own")),
+              keywords="synchronise synchronize folders mirror backup"),
             S("utilities.settings", "Settings (Ctrl+,)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("transfers.show_in", "Transfers (Ctrl+J)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("archives.compress_in", "Compress", "", kind="choice", options=_WINDOW_OR_TAB),
@@ -377,7 +380,8 @@ INTERNAL = {
 } | {f"duplicates.{key}" for key in (     # (set in the Duplicates utility itself, and remembered)
     "match", "similar", "climb", "ignore", "ignore_under_kb", "min_folder_mb", "group_parents", "files_min_mb",
     "files_kind", "files_skip_folders", "files_skip_cloud", "files_links", "files_hidden", "keep", "keep_in",
-    "rule", "naming", "treemap")}
+    "rule", "naming", "treemap")} | {f"sync.{key}" for key in (         # (the same for Sync)
+    "rule", "compare", "leave_out", "old", "old_folder")}
 
 
 def pages(platform: Optional[str] = None) -> List[Page]:

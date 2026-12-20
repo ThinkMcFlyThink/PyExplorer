@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast file manager for Linux, Windows and macOS, with the utilities built in:<br>
-  search as you type, verified copying, bulk rename, disk usage, duplicates, archives and network places.
+  search as you type, verified copying, folder sync, bulk rename, disk usage, duplicates, archives and network places.
 </p>
 
 <p align="center">
@@ -101,6 +101,7 @@ still works.
 | [**History and Activity**](docs/history-and-activity.md) | Undo renames, moves and copies, also from last week. See and cancel what is running |
 | [**Disk usage**](docs/disk-usage.md) | What takes up the space: a tree, file types, the largest files and a treemap |
 | [**Duplicates**](docs/duplicates.md) | Copies of whole folders, even inexact ones, and duplicate files. *Preview: it finds and plans, but changes nothing yet* |
+| [**Sync**](docs/sync.md) | Keep two or more folders the same, with every difference side by side before anything happens |
 | [**Archives**](docs/archives.md) | Open zip, 7z, RAR and tar like folders. Extract with a preview, compress with all the options |
 | [**Pods**](docs/pods.md) | Folders of links: collect files from anywhere without moving them |
 

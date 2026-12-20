@@ -50,4 +50,4 @@ archives use **7-Zip** when it is installed (free: 7-zip.org on Windows, the `7z
 
 ---
 
-← [Duplicates](duplicates.md) · [All pages](README.md) · [Pods](pods.md) →
+← [Sync](sync.md) · [All pages](README.md) · [Pods](pods.md) →

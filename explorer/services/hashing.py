@@ -37,10 +37,10 @@ def new_hasher(name: str = FASTEST):
         return hashlib.blake2b()
 
 
-def partial_hash(path: str, size: int) -> bytes:
-    """The first and last 64 KB (the whole file, when that's all it is)."""
+def partial_hash(path: str, size: int, open_read: Optional[Callable] = None) -> bytes:
+    """The first and last 64 KB (the whole file, when that's all it is). ``open_read``: as for full_hash."""
     h = hashlib.blake2b(digest_size=16)
-    with open(path, "rb") as fh:
+    with open_read(path) if open_read is not None else open(path, "rb") as fh:
         if size <= 2 * PART:
             h.update(fh.read())
         else:

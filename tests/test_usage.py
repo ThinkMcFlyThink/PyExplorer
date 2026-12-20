@@ -20,6 +20,7 @@ Tests for Disk usage (services/disk_usage.py, ui/utility/usage_tab.py).
 """
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import tempfile
@@ -101,6 +102,7 @@ os.symlink(os.path.join(shared, "top.iso"), os.path.join(shared, "link_to_iso"))
 os.mkfifo(os.path.join(shared, "a", "pipe"))
 locked = os.path.join(shared, "locked")
 os.chmod(locked, 0)
+atexit.register(os.chmod, locked, 0o700)                  # (else nobody can delete it afterwards)
 can_lock = not os.access(locked, os.R_OK)                 # (root can read anything)
 
 

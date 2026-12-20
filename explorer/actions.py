@@ -224,6 +224,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tools.compress", "Compress…", lambda: c.compress_selected(), "", i("archive", force=True))
     reg.add("tools.usage", "Disk usage…", lambda: c.open_disk_usage(), "", i("treemap", force=True))
     reg.add("tools.duplicates", "Duplicates…", lambda: c.open_duplicates(), "", i("duplicates", force=True))
+    reg.add("tools.sync", "Synchronise folders…", lambda: c.open_sync(), "", i("sync", force=True))
     reg.add("edit.pin", "Pin to top / unpin", lambda: c.set_pinned(), "", i("pin"), files_only=True)
     reg.add("file.extract", "Extract…", lambda: c.extract_selected(), "", i("extract"), files_only=True)
     reg.add("edit.copy_other", "Copy to other panel", lambda: c.transfer_to_other_panel(move=False), "Shift+F5",

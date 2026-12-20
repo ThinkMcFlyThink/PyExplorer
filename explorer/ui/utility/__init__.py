@@ -23,6 +23,7 @@ _REGISTRY = {
     "compress": ("explorer.ui.compress.controller", "CompressTab"),
     "usage": ("explorer.ui.utility.usage_tab", "UsageTab"),
     "duplicates": ("explorer.ui.duplicates.tab", "DuplicatesTab"),
+    "sync": ("explorer.ui.sync.tab", "SyncTab"),
     "settings": ("explorer.ui.settings.tab", "SettingsTab"),
 }
 

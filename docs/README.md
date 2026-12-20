@@ -23,6 +23,7 @@
 | [History and Activity](history-and-activity.md) | Undo what you did; see what is running |
 | [Disk usage](disk-usage.md) | What takes up the space, with a treemap |
 | [Duplicates](duplicates.md) | Copies of folders and files, and how to merge them |
+| [Sync](sync.md) | Keep folders the same: two-way, mirror or update |
 | [Archives](archives.md) | Browse, extract and compress zip, 7z, tar and more |
 | [Pods](pods.md) | Folders of links |
 
