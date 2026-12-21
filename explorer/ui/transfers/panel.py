@@ -9,8 +9,10 @@ widget, moved between the two by ui/transfers/controller.py.
     │ ✗ Copied 3 items → USB                 40    1.2 GB   35 MB/s   13:58    2 failed│
     ├──────────────────────────────────────────────────────────────────────────────────┤
     │ Copying 1,204 files (5.6 GB) from Pictures to Backup                             │
-    │ [██████████████████████░░░░░░░░░░░░░░]  3.5 GB of 5.6 GB · 62 %                  │
-    │ Now: 2024/IMG_0042.JPG   Speed 112 MB/s (average 98 MB/s)   12 s left   ✓ 740 ✗ 2  │
+    │ [██████████████████████░░░░░░░░░░░░░░]                 3.5 GB of 5.6 GB · 62 %   │
+    │ Now      2024/Summer/IMG_0042.JPG                                                │
+    │ Speed    112 MB/s (average 98 MB/s)   Elapsed  36 s       Remaining  about 20 s  │
+    │ Files    ✓ 740   ✗ 2 failed           Verify   BLAKE2B checksums, read back      │
     │ ╱╲╱‾‾╲__╱‾‾‾‾  speed plot                                                        │
     │ [Pause] [Cancel] [Open destination]          Show [All ▾] [✓] Follow  [✓] Files   │
     │ ✓ │ 2024/IMG_0040.JPG │ 4.2 MB │ Verified                                          │
@@ -18,6 +20,9 @@ widget, moved between the two by ui/transfers/controller.py.
 
 It only READS the transfers (core/transfer_model.py) and calls the engine's
 pause/resume/cancel; ``refresh()`` is called on a timer by the controller.
+
+Every text that changes while files go by has a place of a fixed size (ui/elided_label.py): the window
+is laid out once, and a long path loses its start instead of pushing the rest aside.
 """
 from __future__ import annotations
 
@@ -30,9 +35,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLay
                                QWidget)
 
 from ...core import transfer_model as tm
-from ...core.formatting import human_size, human_time, plural, time_taken
+from ...core.formatting import human_size, human_time, plural, time_left, time_taken
 from ...core.paths import folder_of, name_of
 from ..columns import SORT_ROLE, manage_columns
+from ..elided_label import ElidedLabel, PathLabel, path_columns, reserve
 from ..utility.hosted import HostedPanel
 from .files_model import FILTERS, TransferFilesModel
 from .speed_plot import SpeedPlot
@@ -98,35 +104,38 @@ class TransferPanel(HostedPanel):
         d = QVBoxLayout(details)
         d.setContentsMargins(12, 8, 12, 8)
         d.setSpacing(6)
-        self.title_label = QLabel("", self)
+        self.title_label = ElidedLabel("", self)
         font = QFont(self.font())
         font.setBold(True)
         font.setPointSizeF(font.pointSizeF() * 1.1)
         self.title_label.setFont(font)
-        self.title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         d.addWidget(self.title_label)
         prow = QHBoxLayout()
         self.progress = QProgressBar(self, minimum=0, maximum=1000, textVisible=False)
         self.progress.setFixedHeight(10)
         self.progress_label = QLabel("", self)
+        self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        reserve(self.progress_label, "88.8 GB of 88.8 GB · 100 %")
         prow.addWidget(self.progress, 1)
         prow.addWidget(self.progress_label)
         d.addLayout(prow)
+        # The file being copied has a line of its own: paths are long. Its place holds the result at the end.
         grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        self.stats: Dict[str, QLabel] = {}
-        for n, (key, label) in enumerate((("now", "Now"), ("speed", "Speed"), ("time", "Time"),
-                                          ("files", "Files"), ("verify", "Verify"), ("message", ""))):
-            cap = QLabel(label, self, objectName="UtilitySection")
-            val = QLabel("", self)
-            val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            val.setWordWrap(key == "message")
-            grid.addWidget(cap, n // 3, (n % 3) * 2)
-            grid.addWidget(val, n // 3, (n % 3) * 2 + 1)
-            self.stats[key] = val
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
-        grid.setColumnStretch(5, 1)
+        grid.setHorizontalSpacing(12)
+        self.stats: Dict[str, ElidedLabel] = {}
+        self.now_caption = QLabel("Now", self, objectName="UtilitySection")
+        reserve(self.now_caption, "Now", "Result")
+        grid.addWidget(self.now_caption, 0, 0)
+        self.stats["now"] = PathLabel("", self)
+        grid.addWidget(self.stats["now"], 0, 1, 1, 5)
+        for n, (key, label) in enumerate((("speed", "Speed"), ("elapsed", "Elapsed"), ("remaining", "Remaining"),
+                                          ("files", "Files"), ("verify", "Verify"))):
+            grid.addWidget(QLabel(label, self, objectName="UtilitySection"), n // 3 + 1, (n % 3) * 2)
+            self.stats[key] = ElidedLabel("", self, mode=Qt.TextElideMode.ElideRight)
+            grid.addWidget(self.stats[key], n // 3 + 1, (n % 3) * 2 + 1, 1, 3 if key == "verify" else 1)
+        grid.setColumnStretch(1, 5)
+        grid.setColumnStretch(3, 4)
+        grid.setColumnStretch(5, 3)
         d.addLayout(grid)
         self.plot = SpeedPlot(ctx, self)
         d.addWidget(self.plot)
@@ -139,6 +148,8 @@ class TransferPanel(HostedPanel):
         self.open_btn = QPushButton("Open destination", self)
         self.open_btn.clicked.connect(lambda: self.selected and self.ctx.commands.open_location(self.selected.dest,
                                                                                                 new_tab=True))
+        reserve(self.pause_btn, "Pause", "Resume")
+        reserve(self.open_btn, "Open destination", "Open folder")
         for b in (self.pause_btn, self.cancel_btn, self.open_btn):
             controls.addWidget(b)
         controls.addStretch(1)
@@ -167,6 +178,7 @@ class TransferPanel(HostedPanel):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
         manage_columns(self.table, ctx, "transfer_files", fixed=2, widths={0: 30, 1: 420, 2: 90})
+        path_columns(self.table, (1,))
         self.table.doubleClicked.connect(self._open_file_folder)
         self.table.setVisible(self.files_cb.isChecked())
         d.addWidget(self.table, 1)
@@ -244,16 +256,16 @@ class TransferPanel(HostedPanel):
         self.progress.setValue(int(t.progress * 1000))
         self.progress_label.setText(f"{human_size(t.done_bytes)} of {human_size(t.total_bytes)} · {t.progress * 100:.0f} %")
         s = self.stats
-        s["now"].setText(t.current if t.active else "")
-        if t.active:
-            s["speed"].setText(f"{human_size(t.current_speed)}/s (average {human_size(t.average_speed)}/s)")
-        else:
-            s["speed"].setText(f"average {human_size(t.average_speed)}/s" if t.done_bytes else "")
-        if t.active:
-            left = t.eta
-            s["time"].setText(f"{time_taken(t.elapsed)} so far" + (f", about {time_taken(left)} left" if left else ""))
-        else:
-            s["time"].setText(f"{human_time(t.started)} - took {time_taken(t.elapsed)}")
+        ended = not t.active
+        self.now_caption.setText("Result" if ended else "Now")
+        s["now"].setText(t.current if not ended else t.message if t.message and t.state != tm.DONE else
+                         t.outcome())
+        s["now"].setStyleSheet(f"color: {self.ctx.theme.palette.get('error', '#e06c75')};"
+                               if t.state in (tm.NO_SPACE, tm.ERROR) else "")
+        average = f"average {human_size(t.average_speed)}/s" if t.done_bytes or not ended else ""
+        s["speed"].setText(average if ended else f"{human_size(t.current_speed)}/s ({average})")
+        s["elapsed"].setText(time_taken(t.elapsed) + (f" (started {human_time(t.started)})" if ended else ""))
+        s["remaining"].setText("–" if ended else "paused" if t.state == tm.PAUSED else time_left(t.eta) or "working it out…")
         c = t.counts()
         good = sum(c.get(k, 0) for k in tm.GOOD)
         parts = [f"✓ {good:,}"]
@@ -267,9 +279,6 @@ class TransferPanel(HostedPanel):
             parts.append(f"{waiting:,} to go")
         s["files"].setText("   ".join(parts))
         s["verify"].setText(f"{t.algorithm.upper()} checksums, read back after copying" if t.verify else "Off")
-        s["message"].setText(t.message)
-        s["message"].setStyleSheet(f"color: {self.ctx.theme.palette.get('error', '#e06c75')};"
-                                   if t.state in (tm.NO_SPACE, tm.ERROR) else "")
         self.pause_btn.setEnabled(t.state in (tm.RUNNING, tm.PAUSED))
         self.pause_btn.setText("Resume" if t.state == tm.PAUSED else "Pause")
         self.cancel_btn.setEnabled(t.active)

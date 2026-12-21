@@ -26,7 +26,8 @@ from PySide6.QtWidgets import QLabel
 from ..services.drop_rules import DropRules, Plan
 from .models.file_model import INTERNAL_MIME, paths_from_mime
 
-ACTIONS = {"copy": Qt.DropAction.CopyAction, "move": Qt.DropAction.MoveAction, "link": Qt.DropAction.LinkAction}
+ACTIONS = {"copy": Qt.DropAction.CopyAction, "move": Qt.DropAction.MoveAction, "link": Qt.DropAction.LinkAction,
+           "trash": Qt.DropAction.MoveAction, "tag": Qt.DropAction.LinkAction}
 VERBS = {"copy": "Copy", "move": "Move", "link": "Link"}
 KEYS = "  ·  "                                   # between what happens and the key that changes it
 
@@ -107,6 +108,10 @@ class DropSession:
             else f"{len(self.paths):,} items"
         if plan.op == "copy" and self.rules.all_in(folder):
             return f"Duplicate {what} here"
+        if plan.op == "trash":
+            return f"Move {what} to the trash"
+        if plan.op == "tag":
+            return f"Tag {what} “{names.resolve(folder).basename(folder)}”"
         where = names.resolve(folder).basename(folder)
         text = f"{VERBS[plan.op]} {what} {'into the Pod' if plan.op == 'link' else 'to'} “{where}”"
         if self.asked == "auto" and plan.op in ("move", "copy"):

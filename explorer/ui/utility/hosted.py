@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSplitte
 from .base import UtilityTab
 
 TICK_MS = 250
+FIGURE_SPACE = "\u2007"                       # as wide as a digit: the tab keeps its width from 5 % to 100 %
 
 
 class HostedPanel(QWidget):
@@ -116,7 +117,7 @@ class PanelTab(UtilityTab):
     @property
     def title(self) -> str:
         p = self.progress
-        return self.TITLE if p is None else f"{self.TITLE} {p * 100:.0f} %"
+        return self.TITLE if p is None else f"{self.TITLE} {f'{p * 100:.0f}'.rjust(3, FIGURE_SPACE)} %"
 
     def focus_view(self) -> None:
         panel = self.host.panel if self.host else None

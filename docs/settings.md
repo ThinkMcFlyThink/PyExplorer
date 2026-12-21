@@ -3,8 +3,8 @@
 <p align="center"><img src="images/settings.png" alt="The Settings utility"></p>
 
 *Tools → Settings…* (Ctrl+,, or ⚙ on the toolbar) opens the **Settings tab**: every option
-PyExplorer has, on fifteen pages: Appearance, Toolbar, Views, Behaviour, Archives, Gestures,
-Sidebar, Terminal, Info panel, Network, Search, Transfers, History, Keyboard and Advanced.
+PyExplorer has, on sixteen pages: Appearance, Toolbar, Views, Behaviour, Archives, Gestures,
+Sidebar, Tags, Terminal, Info panel, Network, Search, Transfers, History, Keyboard and Advanced.
 
 - **Changes apply straight away.** There is no OK button: switch a theme, a font, the view
   mode, the date format… and you see it.
@@ -63,7 +63,7 @@ Each gesture is one small function in `core/gestures.py`. See
 ## Where settings live
 
 `%APPDATA%\PyExplorer` (Windows) · `~/Library/Application Support/PyExplorer` (macOS) · `~/.config/pyexplorer` (Linux).
-They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `connections.json`, `session.json`, `syncs.json`.
+They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `tags.json`, `connections.json`, `session.json`, `syncs.json`.
 The `sync` folder there holds what folders had in them after their last [sync](sync.md).
 `saved_logins.json` lists which servers have a remembered login (no passwords; those are in
 the system keyring, or in `credentials.json` if there is no keyring).

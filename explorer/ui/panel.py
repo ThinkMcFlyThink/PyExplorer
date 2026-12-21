@@ -119,8 +119,9 @@ class TabBar(QTabBar):
         return max(28, self.fontMetrics().height() + 14)
 
     def tabSizeHint(self, index: int) -> QSize:          # noqa: N802
-        if not self.as_list:
-            return super().tabSizeHint(index)
+        if not self.as_list:                                  # (a long name: not a tab as wide as the window)
+            size, most = super().tabSizeHint(index), self.fontMetrics().averageCharWidth() * 36
+            return size.boundedTo(QSize(size.width(), most) if self.vertical else QSize(most, size.height()))
         return QSize(max(120, self.width()), self.row_height())
 
     def minimumTabSizeHint(self, index: int) -> QSize:   # noqa: N802

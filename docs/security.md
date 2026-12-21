@@ -10,6 +10,13 @@ assumes any of them may have been made to cause trouble.
 - **Archives:** links inside archives are not extracted, and absurd headers (a "file name"
   of gigabytes) are refused. Archive passwords reach 7-Zip through its input, not its
   command line, where other users of the computer could read them.
+- **Git repositories** can name programs in their own settings, and `git status` runs them. PyExplorer
+  reads the settings first and switches those off before it asks for the [branch and the changes](git.md), so
+  opening a folder from a stranger runs nothing.
+- **Checksum lists:** a name in a list that leads out of its folder isn't looked up unless you say so, and only
+  ordinary files are read.
+- **The trash of a USB stick** comes from whoever used it before. A note in it that says a file belongs somewhere
+  else, or a trash folder that is really a link, isn't followed: things can only go back to the drive they are on.
 - **The terminal** follows your folder by typing `cd` into the shell. It doesn't follow a
   folder whose name holds control characters (the shell would read them as keys: Ctrl+U,
   Enter), and it quotes the way your shell reads quotes (bash/zsh, fish, PowerShell,
@@ -26,6 +33,9 @@ assumes any of them may have been made to cause trouble.
 - **Imported settings:** if a settings file would change a program PyExplorer runs (the
   terminal's shell, the external terminal), you're asked first. Say no and everything
   else is imported.
+- **The administrator's password** (to change [permissions](permissions.md) of files that aren't yours) is asked for by
+  your system, never by PyExplorer, and only the one change is done with it. File names reach that command as data, so
+  a file called `x; rm …` is only a file.
 - **Your files:** temporary copies (files opened from a server or an archive) go in a
   private folder in your own cache, never the shared `/tmp`. The settings folder is
   readable by you only, and the saved search indexes can't run code. A failed delete never

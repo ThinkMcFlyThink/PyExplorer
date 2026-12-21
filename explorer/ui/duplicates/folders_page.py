@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QHBox
 from ...core.formatting import human_size, plural
 from ...services import duplicates as dup
 from ..columns import KEEP_ORDER_ROLE, SORT_ROLE, manage_columns
+from ..elided_label import ElidedLabel, fit
 from ..utility.usage_tab import PERCENT_ROLE, _PercentDelegate
 from .common import colours, kind_text
 
@@ -183,14 +184,14 @@ class FoldersPage(QWidget):
         summary = QWidget(self, objectName="DupSummary")
         srow = QHBoxLayout(summary)
         srow.setContentsMargins(12, 4, 12, 4)
-        self.summary = QLabel("", summary)
-        self.hint = QLabel("Each row is the largest matching folder found. Click a row to compare its copies and "
-                           "merge them.", summary, objectName="Dim")
+        self.summary = ElidedLabel("", summary, mode=Qt.TextElideMode.ElideRight)
+        self.hint = ElidedLabel("Each row is the largest matching folder found. Click a row to compare its copies and "
+                                "merge them.", summary, objectName="Dim", mode=Qt.TextElideMode.ElideRight)
         self.verify_btn = QPushButton("Verify with checksums", summary)
         self.verify_btn.setToolTip("Read the files that name and size say are identical, and compare their "
                                    "checksums (every row)")
         self.verify_btn.clicked.connect(lambda: self.verify.emit(None))
-        srow.addWidget(self.summary)
+        srow.addWidget(self.summary, 1)
         srow.addSpacing(12)
         srow.addWidget(self.hint, 1)
         srow.addWidget(self.verify_btn)
@@ -343,7 +344,7 @@ class FoldersPage(QWidget):
         menu.addSeparator()
         opening = menu.addMenu("Open")
         for i, path in enumerate(m.paths):
-            opening.addAction(f"{dup.LETTERS[i]}  {path}").triggered.connect(
+            opening.addAction(fit(opening.fontMetrics(), f"{dup.LETTERS[i]}  {path}", 600)).triggered.connect(
                 lambda _c=False, p=path: self.tab.navigate(p))
         menu.addAction("Copy paths").triggered.connect(lambda: cmds.copy_path(m.paths))
         menu.exec(self.tree.viewport().mapToGlobal(pos))

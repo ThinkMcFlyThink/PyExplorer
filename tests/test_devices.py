@@ -200,8 +200,8 @@ check([i["label"] for i in migrated[3]["items"]] == ["truenas"], "saved connecti
 store = JsonStore(os.path.join(tmp, "categories.json"))
 store.save(v1)
 cats = Categories(store, EventBus())
-check(store.load()["version"] == 2, "categories.json is upgraded once and saved as version 2")
-check(set(cats.auto_sections()) == {"drives", "network", "cloud"}, "all three live sections exist")
+check(store.load()["version"] == 3, "categories.json is upgraded once and saved as version 3")
+check(set(cats.auto_sections()) == {"drives", "network", "cloud", "tags"}, "all the live sections exist")
 drives_id = cats.auto_sections()["drives"]
 cats.hide_live(drives_id, "/mnt/backup")
 check(Categories(store, EventBus()).find_category(drives_id)["hidden"] == ["/mnt/backup"], "hiding a live entry is saved")

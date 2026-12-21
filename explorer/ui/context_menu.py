@@ -13,8 +13,13 @@ from PySide6.QtWidgets import QMenu
 
 from ..core.fileinfo import FileEntry
 from ..core.folder_colors import PALETTE
+from ..core.grouping import GROUPS, NONE
 from ..core.paths import outermost
+from ..services.checksums import is_list
 from ..services.sync.model import MOST
+from ..vfs.archive import is_archive_path
+from ..vfs.trash import ROOT as TRASH, is_trash_path
+from .elided_label import fit
 from .views.registry import VIEW_TYPES
 
 SORT_LABELS = [("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")]
@@ -32,6 +37,11 @@ def _add(menu: QMenu, label: str, callback, icon=None, shortcut_of: str = "", ct
     return act
 
 
+def _named(menu: QMenu, name: str) -> str:
+    """A file's name inside a label: not as wide as the screen, and "Tom & Jerry" keeps its &."""
+    return fit(menu.fontMetrics(), name, 280).replace("&", "&&")
+
+
 def _color_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
     menu = parent.addMenu(ctx.icons.folder("#e5534b"), "Folder colour")
     for label, color in PALETTE:
@@ -42,10 +52,28 @@ def _color_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
     return menu
 
 
+def _tags_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
+    """Every tag, ticked if all of the items have it; some have it: a dash."""
+    menu = parent.addMenu(ctx.icons.symbol("tag", force=True), "Tags")
+    having = [ctx.tags.of(p) for p in paths]
+    for tag in ctx.tags.all():
+        count = sum(tag.name in names for names in having)
+        act = _add(menu, _named(menu, tag.name) + ("   –" if 0 < count < len(paths) else ""),
+                   lambda n=tag.name, on=count < len(paths): ctx.commands.set_tag(paths, n, on), ctx.icons.tag(tag.colour))
+        act.setCheckable(True)
+        act.setChecked(count == len(paths))
+    menu.addSeparator()
+    _add(menu, "New tag…", lambda: ctx.commands.new_tag(paths))
+    if any(having):
+        _add(menu, "Take all tags off", lambda: ctx.commands.clear_tags(paths))
+    _add(menu, "Edit the tags…", lambda: ctx.commands.open_settings("tags"))
+    return menu
+
+
 def _category_menu(parent: QMenu, ctx, paths: List[str], label: str = "Add to sidebar") -> QMenu:
     menu = parent.addMenu(label)
     for cat in ctx.categories.all():
-        _add(menu, cat["name"], lambda c=cat["id"]: ctx.commands.add_paths_to_category(paths, c))
+        _add(menu, _named(menu, cat["name"]), lambda c=cat["id"]: ctx.commands.add_paths_to_category(paths, c))
     menu.addSeparator()
     _add(menu, "New category…", lambda: ctx.commands.add_paths_to_new_category(paths))
     return menu
@@ -94,7 +122,9 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     single = entries[0] if len(entries) == 1 else None
     paths = [e.path for e in entries]
     local = all(ctx.vfs.resolve(p).is_local for p in paths)
-    read_only = any(getattr(ctx.vfs.resolve(p), "read_only", False) for p in paths)   # inside an archive
+    read_only = any(getattr(ctx.vfs.resolve(p), "read_only", False) for p in paths)   # inside an archive, in the trash
+    in_archive = all(is_archive_path(p) for p in paths) and ops_can_change(ctx, paths[0])      # ...that can be changed
+    fixed = read_only and not in_archive
     split = ctx.main.panel_area.is_split
     ops = ctx.archive_ops
 
@@ -118,7 +148,12 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         _add(menu, "Open as folder", lambda: ops.browse(single.path, tab), ctx.icons.folder())
     if archives_here:
         _archive_items(menu, ctx, archives_here)
-    if read_only:
+    in_trash = is_trash_path(paths[0])
+    if in_trash and tab.path == TRASH:
+        menu.addSeparator()
+        _add(menu, "Restore", lambda: cmds.restore_from_trash(paths), a("edit.restore").icon(), "edit.restore", ctx)
+        _add(menu, "Restore to…", lambda: cmds.restore_to(paths))
+    if read_only and not in_trash:
         menu.addSeparator()
         _add(menu, "Extract…", lambda: ops.extract_selection(entries), a("file.extract").icon())
     if single and single.is_link and local:
@@ -130,22 +165,22 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         _add(menu, "Open terminal here", lambda: cmds.open_external_terminal(single.path),
              a("tools.terminal_external").icon())
     menu.addSeparator()
-    if not read_only:
+    if not fixed:
         _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", ctx)
     _add(menu, "Copy", lambda: cmds.copy(paths), a("edit.copy").icon(), "edit.copy", ctx)
-    if not read_only and not any(e.extra and e.extra.get("kind") for e in entries):      # (not drives and shares)
+    if not fixed and not any(e.extra and e.extra.get("kind") for e in entries):      # (not drives and shares)
         _add(menu, "Duplicate", lambda: cmds.duplicate(paths), a("edit.duplicate").icon(), "edit.duplicate", ctx)
-    if single and single.is_dir and not read_only:
+    if single and single.is_dir and not fixed:
         _add(menu, "Paste into folder", lambda: cmds.paste(single.path), a("edit.paste").icon(),
              enabled=cmds.can_paste())
     _add(menu, "Copy path", lambda: cmds.copy_path(paths), None, "edit.copy_path", ctx)
     if split:
         _add(menu, "Copy to other panel", lambda: cmds.transfer_to_other_panel(paths, move=False), None,
              "edit.copy_other", ctx)
-        if not read_only:
+        if not fixed:
             _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None,
                  "edit.move_other", ctx)
-    if not any(e.parent == "computer://" for e in entries):          # (drives keep their own order)
+    if not in_trash and not any(e.parent == "computer://" for e in entries):          # (drives keep their own order)
         pinned = [e for e in entries if ctx.pins.contains(e)]
         menu.addSeparator()
         if len(pinned) < len(entries):
@@ -154,6 +189,16 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         if pinned:
             _add(menu, "Unpin", lambda: cmds.set_pinned([e.path for e in pinned], False),
                  ctx.icons.symbol("unpin", force=True))
+        if not read_only:
+            _tags_menu(menu, ctx, paths)
+    if in_trash and tab.path == TRASH:
+        menu.addSeparator()
+        _add(menu, "Delete permanently", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", ctx)
+    if in_archive:
+        menu.addSeparator()
+        if single:
+            _add(menu, "Rename", lambda: cmds.rename(tab, single), a("edit.rename").icon(), "edit.rename", ctx)
+        _add(menu, "Delete from the archive", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", ctx)
     if read_only:
         menu.addSeparator()
         _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
@@ -172,8 +217,12 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     if local and ops is not None:
         menu.addSeparator()
         name = ops.default_archive_name(outermost(paths)) + _quick_ext(ctx)
-        _add(menu, f"Compress to “{name}”", lambda: ops.quick_compress(paths), a("tools.compress").icon())
+        _add(menu, f"Compress to “{_named(menu, name)}”", lambda: ops.quick_compress(paths), a("tools.compress").icon())
         _add(menu, "Compress…", lambda: cmds.compress_selected(paths))
+    if not any(e.extra and e.extra.get("kind") for e in entries):
+        verify = single is not None and not single.is_dir and is_list(single.name)
+        _add(menu, "Verify the checksums in it" if verify else "Checksums…", lambda: cmds.open_checksums(paths),
+             a("tools.checksums").icon())
     if local and single:
         _add(menu, "Show in system file manager", lambda: cmds.reveal_in_system(single.path))
     if dirs:
@@ -197,6 +246,10 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
     return menu
 
 
+def ops_can_change(ctx, path: str) -> bool:
+    return is_archive_path(path) and ctx.archive_ops is not None and ctx.archive_ops.can_change(path)
+
+
 def _quick_ext(ctx) -> str:
     from ..services import archives
     fmt = ctx.settings.get("archives.format", "zip")
@@ -214,7 +267,7 @@ def _archive_items(menu: QMenu, ctx, archive_entries: List[FileEntry]) -> None:
     menu.addSeparator()
     _add(menu, "Extract here", lambda: ops.extract_here(paths), icon)
     if len(paths) == 1:
-        _add(menu, f"Extract to “{archives.stem(archive_entries[0].name)}/”", lambda: ops.extract_to_folder(paths))
+        _add(menu, f"Extract to “{_named(menu, archives.stem(archive_entries[0].name))}/”", lambda: ops.extract_to_folder(paths))
         _add(menu, "Extract…", lambda: ops.extract_dialog(paths[0]))
     else:
         _add(menu, "Extract each to its own folder", lambda: ops.extract_to_folder(paths))
@@ -225,11 +278,23 @@ def build_background_menu(ctx, tab) -> QMenu:
     a = ctx.actions.qaction
     menu = QMenu(tab)
     folder = tab.current_folder
+    if folder and is_trash_path(folder):
+        if folder == TRASH:
+            _add(menu, "Empty the trash…", cmds.empty_trash, a("edit.empty_trash").icon())
+            menu.addSeparator()
+        folder = None
     if folder and getattr(ctx.vfs.resolve(folder), "read_only", False):      # inside an archive
         archive = ctx.vfs.archive.archive_file(folder)
         _add(menu, "Extract everything…", lambda: ctx.archive_ops.extract_dialog(archive), a("file.extract").icon())
         _add(menu, "Extract here (next to the archive)", lambda: ctx.archive_ops.extract_here([archive]))
         menu.addSeparator()
+        if ops_can_change(ctx, folder):
+            here = folder
+            _add(menu, "Add files…", lambda: ctx.archive_ops.choose_and_add(here), a("file.new_file").icon())
+            _add(menu, "New folder…", lambda: cmds.new_folder(tab), a("file.new_folder").icon(), "file.new_folder", ctx)
+            _add(menu, "New empty file…", lambda: cmds.new_file(tab))
+            _add(menu, "Paste", lambda: cmds.paste(here), a("edit.paste").icon(), "edit.paste", ctx, enabled=cmds.can_paste())
+            menu.addSeparator()
         folder = None
     if tab.path.startswith("computer://"):
         for action in ("net.map_drive", "net.new"):            # (the first: Windows only)
@@ -257,7 +322,16 @@ def build_background_menu(ctx, tab) -> QMenu:
     sort.addSeparator()
     sort.addAction(a("view.sort_desc"))
     sort.addAction(a("view.folders_first"))
+    group = menu.addMenu("Group by")
+    for key in [NONE, *GROUPS]:
+        group.addAction(a(f"group.{key}"))
+    if ctx.settings.get("view.group_by", NONE) != NONE:
+        group.addSeparator()
+        group.addAction(a("groups.fold"))
+        group.addAction(a("groups.unfold"))
     menu.addAction(a("view.hidden"))
+    if ctx.git.repo_of(tab.path) is not None:
+        menu.addAction(a("view.changes_only"))
     menu.addAction(a("view.refresh"))
     if folder:
         menu.addSeparator()

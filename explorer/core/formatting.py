@@ -111,6 +111,23 @@ def time_taken(seconds: Optional[float]) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"
 
 
+def time_left(seconds: Optional[float]) -> str:
+    """An estimate, in steps that don't change with every tick: "about 40 s", "about 3 min", "about 1 h 20 min"."""
+    if seconds is None:
+        return ""
+    if seconds < 5:
+        return "a few seconds"
+    if seconds < 55:
+        return f"about {-(-int(seconds) // 5) * 5} s"
+    minutes = max(1, round(seconds / 60))
+    if minutes < 60:
+        return f"about {minutes} min"
+    if minutes < 600:
+        minutes = round(minutes / 5) * 5
+        return f"about {minutes // 60} h {minutes % 60:02d} min"
+    return f"about {minutes // 60} h" if minutes < 60 * 72 else "days"
+
+
 def elapsed(start: float) -> str:
     secs = time.monotonic() - start
     return f"{secs * 1000:.0f} ms" if secs < 1 else f"{secs:.1f} s"

@@ -49,8 +49,7 @@ class StatusBar(QStatusBar):
         self.job_box = _JobBox(lambda: ctx.commands.open_activity(), self)
         jrow = QHBoxLayout(self.job_box)
         jrow.setContentsMargins(0, 0, 0, 0)
-        self.job_label = QLabel("", self.job_box)
-        self.job_label.setFixedWidth(self.job_label.fontMetrics().averageCharWidth() * 46)
+        self.job_label = _ElidedLabel("", self.job_box)
         self.job_bar = QProgressBar(self.job_box, minimum=0, maximum=1000, textVisible=False)
         self.job_bar.setFixedWidth(160)
         self.job_cancel = QToolButton(self.job_box, text="Cancel", autoRaise=True)
@@ -61,6 +60,7 @@ class StatusBar(QStatusBar):
         self.job_box.hide()
 
         self.space = QLabel("", self, objectName="Dim")
+        self.space.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.addPermanentWidget(self.space)
         self.zoom = QSlider(Qt.Orientation.Horizontal, self)
         self.zoom.setFixedWidth(110)
@@ -83,11 +83,14 @@ class StatusBar(QStatusBar):
             bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.apply_font()),
         ]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
+        self.apply_font()
         self.sync_zoom()
 
     def apply_font(self) -> None:
-        """The interface font changed: the job text keeps room for about 46 characters."""
+        """The interface font (changed): the job text has room for about 46 characters, the free space for its
+        longest text. So neither moves the rest when a name or a number gets longer."""
         self.job_label.setFixedWidth(self.job_label.fontMetrics().averageCharWidth() * 46)
+        self.space.setMinimumWidth(self.space.fontMetrics().horizontalAdvance("88.8 GB free of 88.8 GB") + 4)
 
     # -- selection / location ------------------------------------------------
     def _on_selection(self, tab=None) -> None:
@@ -129,9 +132,7 @@ class StatusBar(QStatusBar):
             return
         self._job = j = running[-1]
         extra = f" (+{len(running) - 1} more)" if len(running) > 1 else ""
-        text = f"{j.title}{extra}: {j.detail}"
-        label = self.job_label
-        label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, label.width()))
+        self.job_label.set_path(f"{j.title}{extra}: ", j.detail or "")
         if j.progress is None:
             self.job_bar.setRange(0, 0)             # "busy" animation
         else:

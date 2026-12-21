@@ -13,6 +13,8 @@ Steps for every location in the spec:
   4. the full query check, only for query parts the scan could not settle;
   5. if "containing text" was asked: read the remaining FILES (in parallel)
      and keep those that contain it (services/content_search.py).
+With a tag in the query (tag:work) none of the first three are needed: only what
+has that tag is looked at, and the list of that is at hand (core/tags.py).
 
 Results are streamed to ``on_batch`` (UI thread) as they are found; the
 search stops after ``spec.max_results``. A stale index still answers at once,
@@ -30,7 +32,7 @@ from typing import Callable, Iterator, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
 from ..core.paths import index_dir, is_inside, name_of
-from ..core.query import compile_query, scan_terms
+from ..core.query import compile_query, scan_terms, wanted_tags
 from ..core.search_spec import SearchSpec
 from ..core.tasks import Cancelled, CancelToken, TaskRunner
 from .content_search import ContentMatcher
@@ -60,6 +62,7 @@ class SearchService:
         self._settings = settings
         self.indexes = IndexManager(vfs, settings, cache_dir or index_dir(), devices,
                                     post=runner.dispatcher.post, on_updated=on_index_updated)
+        self.tags = None                             # core.tags.Tags, once there is one
 
     # -- life cycle --------------------------------------------------------------
     def start(self) -> None:
@@ -122,6 +125,9 @@ class SearchService:
              progress: Callable[[str], None]) -> SearchStats:
         start = time.monotonic()
         query = compile_query(spec.name, spec.case_sensitive)        # QueryError -> on_error
+        names = wanted_tags(spec.name)
+        if self.tags is not None and (names or spec.tags):
+            return self._run_tagged(spec, names, query, token, send, start)
         if not self.indexes.loaded:
             progress("Loading the search index…")
             if not self.indexes.ensure_loaded(lambda: token.cancelled):
@@ -188,6 +194,37 @@ class SearchService:
                 pool.shutdown(wait=False, cancel_futures=True)
         return SearchStats(found, time.monotonic() - start, sum(idx.count for idx, _ in plan), built_now, truncated,
                            checked[0])
+
+    # -- by tag: only what has one of them -------------------------------------------------
+    def _run_tagged(self, spec: SearchSpec, names: Optional[List[str]], query, token: CancelToken,
+                    send: Callable[[List[FileEntry]], None], start: float) -> SearchStats:
+        having = [{p for n in group for p in self.tags.paths(n)} for group in (names, spec.tags) if group]
+        paths = set.intersection(*having)
+        places = None if spec.whole_computer else self.locations(spec)
+        matcher = ContentMatcher(spec.content, spec.content_case, spec.content_regex, spec.content_whole_word,
+                                 spec.content_max_mb * 1024 * 1024, spec.content_binary) if spec.content else None
+        pool = ThreadPoolExecutor(CONTENT_WORKERS, thread_name_prefix="px-content") if matcher else None
+        found, checked = 0, [0]
+        try:
+            for path in sorted(paths):
+                if token.cancelled or found >= spec.max_results:
+                    break
+                if places is not None and not any(is_inside(path, p) for p in places) or not self._vfs.connected(path):
+                    continue
+                try:
+                    entry = self._vfs.resolve(path).stat(path)
+                except OSError:
+                    continue                                          # (gone, or its drive isn't here)
+                if not spec.accepts(entry) or not query.match(entry):
+                    continue
+                if matcher is not None and not self._with_content([entry], matcher, pool, token, checked):
+                    continue
+                send([entry])
+                found += 1
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+        return SearchStats(found, time.monotonic() - start, len(paths), False, found >= spec.max_results, checked[0])
 
     # -- the fast part: name scan + filters over the index -------------------------------
     def _candidates(self, idx: FileIndex, location: str, spec: SearchSpec, patterns: list,

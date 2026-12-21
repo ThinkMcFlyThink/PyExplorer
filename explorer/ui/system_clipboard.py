@@ -18,13 +18,17 @@ from PySide6.QtCore import QMimeData, QUrl
 from PySide6.QtGui import QGuiApplication
 
 from ..core.platform_info import IS_WINDOWS
+from ..vfs.trash import is_trash_path, real_path
 
 GNOME = "x-special/gnome-copied-files"
 KDE_CUT = "application/x-kde-cutselection"
 WIN_EFFECT = 'application/x-qt-windows-mime;value="Preferred DropEffect"'
 
 
-def _url(path: str) -> QUrl:
+def url_of(path: str) -> QUrl:
+    """(Something in the trash: other programs get the file it really is.)"""
+    if is_trash_path(path):
+        path = real_path(path)
     return QUrl(path) if "://" in path else QUrl.fromLocalFile(path)
 
 
@@ -40,7 +44,7 @@ def put_files(paths: List[str], cut: bool) -> None:
         return
     mime = QMimeData()
     mime.setData(INTERNAL_MIME, "\n".join(paths).encode("utf-8"))
-    urls = [_url(p) for p in paths]
+    urls = [url_of(p) for p in paths]
     mime.setUrls(urls)
     if not IS_WINDOWS:
         # Linux/macOS file managers put the paths as text too (paste into a terminal).

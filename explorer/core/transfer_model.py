@@ -32,7 +32,7 @@ from collections import Counter
 from operator import attrgetter
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from .formatting import human_size
+from .formatting import human_size, plural
 
 PENDING, COPYING, VERIFYING = "pending", "copying", "verifying"
 VERIFIED, COPIED, MOVED, REMOVED = "verified", "copied", "moved", "removed"
@@ -63,6 +63,7 @@ ACTIVE = {PREPARING, RUNNING, PAUSED}
 COUNT_AT_ONCE = 2000              # so few files are counted whenever somebody asks (see Transfer.tally)
 COUNT_SHARE = 20                  # more of them: at most 1/20 of the time goes into counting, while it runs
 
+RECENT = 15                       # seconds: what the time left is worked out from
 MAX_SAMPLES = 600                 # speed plot points kept per transfer (every 0.5 s: 5 minutes, then thinned)
 SAVE_BUDGET_FILES = 50_000        # full file lists written to transfers.json, newest transfers first
 MAX_BAD_ROWS = 10_000             # failed / not-copied rows always saved (per transfer), whatever the budget
@@ -208,8 +209,21 @@ class Transfer:
         return self.samples[-1][1] if self.samples and self.active else 0.0
 
     @property
+    def recent_speed(self) -> float:
+        """Over the last RECENT seconds: steadier than current_speed, for the time that is left."""
+        if not self.samples or not self.active:
+            return 0.0
+        since = self.samples[-1][0] - RECENT
+        recent = []
+        for at, speed in reversed(self.samples):
+            if at < since:
+                break
+            recent.append(speed)
+        return sum(recent) / len(recent)
+
+    @property
     def eta(self) -> Optional[float]:
-        speed = self.current_speed or self.average_speed
+        speed = self.recent_speed or self.average_speed
         if not self.active or speed <= 0 or not self.total_bytes:
             return None
         return max(0.0, (self.total_bytes - self.done_bytes) / speed)
@@ -232,6 +246,21 @@ class Transfer:
         parts = [f"{copied:,} copied ({human_size(self.done_bytes)})"] if copied else []
         parts += [f"{c[state]:,} {word}" for state, word in ((MOVED, "renamed"), (REMOVED, "removed")) if c.get(state)]
         return ", ".join(parts) or "nothing to do"
+
+    def outcome(self) -> str:
+        """How it ended, in a line: "Copied 63 files (84 MB) at 112 MB/s - all verified"."""
+        good = sum(n for state, n in self.counts().items() if state in GOOD)
+        text = f"{self.verb} {self.title}: {self.did()}" if self.title else \
+            f"{self.verb} {plural(good, 'file')} ({human_size(self.done_bytes)})"
+        if self.done_bytes:
+            text += f" at {human_size(self.average_speed)}/s"
+        if self.state == NO_SPACE:
+            return self.message.split(". ")[0] + (f" - {text}" if good else "")
+        if self.state == CANCELLED:
+            return f"Cancelled - {text}"
+        if self.failed:
+            return f"{text} - {self.failed:,} failed"
+        return text + (" - all verified" if self.verify and good else "")
 
     def add_sample(self, speed: float) -> None:
         self.samples.append((self.elapsed, speed))

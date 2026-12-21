@@ -18,7 +18,7 @@ searches the whole computer.
   *Matching line* column with the matched text in ***bold italic***. Binary files are skipped.
 - **Filters:** files and/or folders, extensions, size (at least / at most / between),
   date modified (today, last 7/30 days, last year, before / after / between dates),
-  hidden files, and folders to skip (e.g. `node_modules, .git`).
+  hidden files, folders to skip (e.g. `node_modules, .git`), and [tags](tags.md).
 - **Results** use the normal views (Details, List, Icons, Tree), so you can open, drag,
   copy, delete, use Open With and right-click as usual. *Open containing folder* opens a
   folder tab with the file selected. Select several and press F2 to bulk-rename them.
@@ -71,6 +71,7 @@ Disk usage* turns this off.
 | `size:>10mb`, `size:1mb..50mb` | by size |
 | `dm:today`, `dm:7d`, `dm:>2024-01-31` | by date modified |
 | `path:music` | match the full path |
+| `tag:work`, `tag:"to do"`, `tag:` | has this [tag](tags.md); has any tag |
 | `regex:^IMG_\d+` | regular expression |
 
 It works in the *Name* box and in the [filter](views.md#getting-around) of a folder. `Aa` makes it case-sensitive, and the `?` button lists the syntax (click an

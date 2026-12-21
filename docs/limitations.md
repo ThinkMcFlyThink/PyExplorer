@@ -5,20 +5,25 @@
   refreshes. Details, Icons and List stay smooth at that size.
 - **The Windows terminal** needs `pip install pywinpty` to be a full console.
   Without it, each line you type runs as a separate command.
-- Deleting can't be undone from PyExplorer (the trash keeps what Delete removed). What else can and can't is in
-  [History](history-and-activity.md).
-- Tested on Linux. Windows- and macOS-specific code paths (drive list, recycle
-  bin, Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
+- Tested on Linux. Windows- and macOS-specific code paths (drive list, the Recycle Bin and
+  the macOS trash, permissions on Windows, the administrator's question there, tags in files on macOS,
+  Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
   Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
-  opened through Explorer) are written but not tested on those systems. The cloud logic
-  is tested with simulated attributes.
+  opened through Explorer, Git) are written but not tested on those systems. Much of it
+  is tested with simulated ones.
+- **The trash:** macOS doesn't say where a thing was, so only what PyExplorer put there can go back
+  by itself. Deleting on servers and most network drives is for good.
+- **Tags** that other programs gave to files are known once their folder was opened, or with *Settings → Tags → Find
+  tagged files…*. On Windows, tags are only in PyExplorer's own list.
+- **Permissions:** further rules on Linux and macOS (ACLs) are shown but can't be changed. FTP servers don't say.
+- **Git** isn't asked about folders on network drives and servers.
 - Servers aren't discovered automatically yet: type the address once or save it with Connect….
-- Archives are read-only when browsed: files can't be added to or removed from an existing
-  archive (extract, change, compress again). Archives on network shares open in their app;
+- **Archives:** files can be added to and removed from zip, tar and 7z; RAR, ISO and the others can only be read.
+  Deleting inside one can't be undone, and what is done inside isn't in the History. The Rename utility doesn't
+  work in them (F2 does), nor *Duplicate* in a 7z. Archives on network shares open in their app;
   copy them to this computer to browse them. Archives with encrypted contents can be
   browsed and extracted with their password; 7z archives whose file NAMES are encrypted
   can't be opened yet.
-- Permissions/ACLs can't be viewed or edited from PyExplorer yet.
 - Disk usage reads folders one by one (about a million files in 10 s on an SSD, or none at
   all when Search has indexed the folder); it can't read the NTFS master file table the way
   WizTree does.

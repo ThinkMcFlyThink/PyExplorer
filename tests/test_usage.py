@@ -365,7 +365,7 @@ for n, text in enumerate(("Starting…", f"12 files in 3 folders (1 MB) · {long
     places[n] = (QRect(tab.bar.geometry()), QRect(tab.cancel_btn.geometry()), QRect(tab.progress_label.geometry()))
 check(len(set(places.values())) == 1 and window.size() == size and window.minimumSizeHint().width() == smallest,
       "a long path being read moves nothing (the bar, the line, Cancel stay put; the window keeps its size)")
-check(tab.progress_label.full_text().endswith("x" * 300) and tab.progress_label.toolTip().endswith("x" * 300) and
+check(tab.progress_label.text().endswith("x" * 300) and tab.progress_label.toolTip().endswith("x" * 300) and
       "…" in QLabel.text(tab.progress_label), "...it is shortened in the middle, whole in the tooltip")
 tab._token, tab._scanning = None, False
 tab.progress_row.hide()

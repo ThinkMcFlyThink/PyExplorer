@@ -65,7 +65,7 @@ still works.
 | `smbprotocol` | SMB / Samba / Windows shares |
 | `paramiko` | SFTP |
 | `keyring` | Remembering logins in the system's keyring |
-| `send2trash` | The most reliable trash |
+| `send2trash` (Windows, macOS) | The most reliable trash |
 | `pillow` | Camera details of photos in the Info panel |
 | `pywinpty` (Windows) | A full terminal |
 | `xxhash` (not in `requirements.txt`) | Faster checksums in Duplicates |
@@ -74,6 +74,7 @@ still works.
 |---|---|
 | FFmpeg, or MediaInfo | Details of video and audio |
 | 7-Zip | 7z, RAR and ISO archives, passwords, split archives |
+| Git | The branch and the changed files |
 | poppler-utils | PDFs in the Info panel |
 
 </details>
@@ -84,9 +85,12 @@ still works.
 
 | | |
 |---|---|
-| [**Views**](docs/views.md) | Icons, List, Details, Tree and Columns. Type to filter, pin items to the top, colour folders |
+| [**Views**](docs/views.md) | Icons, List, Details, Tree and Columns. Type to filter, group by date or type, pin items to the top |
 | [**Tabs and panels**](docs/panels-and-tabs.md) | Split the window any way you like. Tabs along the top, down a side or as a list |
-| [**Working with files**](docs/files.md) | Drag and drop that says what it will do, a clipboard shared with other file managers, Open with any application |
+| [**Working with files**](docs/files.md) | Drag and drop that says what it will do, a clipboard shared with other file managers, [permissions and owner](docs/permissions.md) |
+| [**Trash**](docs/trash.md) | Open it like a folder, and put things back where they were |
+| [**Tags**](docs/tags.md) | Coloured names on any file, to find it by. Shared with Dolphin and Finder |
+| [**Git**](docs/git.md) | The branch in the address bar, marks on changed files, and a view of only the changes |
 | [**Sidebar and drives**](docs/drives.md) | Your own categories, and live lists of drives, network mounts and cloud folders with how full they are |
 | [**Info panel**](docs/info-panel.md) | What is inside videos, photos, books, archives, fonts, programs and more |
 | [**Terminal**](docs/terminal.md) | Your real shell, following the folder you are in |
@@ -98,11 +102,12 @@ still works.
 | [**Search**](docs/search.md) | Names as you type from an index, text inside files, filters by size, date and type |
 | [**Rename**](docs/rename.md) | Many files at once by rules, with every new name shown first, and undo |
 | [**Transfers**](docs/transfers.md) | Verified copying and moving with pause, a speed plot and a log. Quick with many small files |
-| [**History and Activity**](docs/history-and-activity.md) | Undo renames, moves and copies, also from last week. See and cancel what is running |
+| [**History and Activity**](docs/history-and-activity.md) | Undo renames, moves, copies and deletes, also from last week. See and cancel what is running |
 | [**Disk usage**](docs/disk-usage.md) | What takes up the space: a tree, file types, the largest files and a treemap |
 | [**Duplicates**](docs/duplicates.md) | Copies of whole folders, even inexact ones, and duplicate files. *Preview: it finds and plans, but changes nothing yet* |
 | [**Sync**](docs/sync.md) | Keep two or more folders the same, with every difference side by side before anything happens |
-| [**Archives**](docs/archives.md) | Open zip, 7z, RAR and tar like folders. Extract with a preview, compress with all the options |
+| [**Archives**](docs/archives.md) | Open zip, 7z, RAR and tar like folders, and drop files into them. Extract with a preview, compress with all the options |
+| [**Checksums**](docs/checksums.md) | A list for a whole folder, to verify later that every file is still the same |
 | [**Pods**](docs/pods.md) | Folders of links: collect files from anywhere without moving them |
 
 ### Network and cloud

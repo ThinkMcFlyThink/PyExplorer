@@ -16,7 +16,8 @@ moved between the two by ui/compress/controller.py (like the transfer panel).
     │   Archive              From               Size              Result            │
     │ ↻ photos.zip           photos             5.6 GB            62 %              │
     │ ✓ notes.7z             notes.txt          12 MB → 3 MB      Done (25 %)       │
-    │ [██████████████████░░░░░] Now: IMG_0042.JPG · 82 MB/s · 12 s left             │
+    │ Now: photos/2024/IMG_0042.JPG                                                │
+    │ [██████████████████░░░░░] 3.5 GB of 5.6 GB · 82 MB/s · 1 min 04 s so far, about 40 s left │
     │ [Cancel] [Show in folder]                                                    │
     └──────────────────────────────────────────────────────────────────────────────┘
 
@@ -25,7 +26,6 @@ Formats that need 7-Zip (7z, passwords, split archives) say so when it isn't ins
 from __future__ import annotations
 
 import os
-import time
 from typing import Dict, List
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -39,6 +39,7 @@ from ...core.formatting import human_size, plural
 from ...core.paths import name_of
 from ...services import archives
 from ..columns import manage_columns
+from ..elided_label import ElidedLabel, PathLabel, WrapLabel
 from ..models.file_model import paths_from_mime
 from ..utility.hosted import HostedPanel
 
@@ -106,7 +107,7 @@ class CompressPanel(HostedPanel):
         side.addStretch(1)
         form.addLayout(side, r, 4)
         r += 1
-        self.estimate = QLabel("Drop files and folders here, or use Add…", self, objectName="Dim")
+        self.estimate = ElidedLabel("Drop files and folders here, or use Add…", self, objectName="Dim")
         form.addWidget(self.estimate, r, 1, 1, 4)
         r += 1
         form.addWidget(QLabel("Save in", self), r, 0)
@@ -168,8 +169,7 @@ class CompressPanel(HostedPanel):
         self.hidden.setChecked(True)
         form.addWidget(self.hidden, r, 3)
         r += 1
-        self.warning = QLabel("", self)
-        self.warning.setWordWrap(True)
+        self.warning = WrapLabel("", self)
         form.addWidget(self.warning, r, 1, 1, 3)
         self.go_btn = QPushButton("Compress", self)
         self.go_btn.setDefault(True)
@@ -195,7 +195,9 @@ class CompressPanel(HostedPanel):
         detail.setContentsMargins(12, 0, 12, 0)
         self.bar = QProgressBar(self, minimum=0, maximum=1000, textVisible=False)
         self.bar.setFixedWidth(220)
-        self.detail = QLabel("", self, objectName="Dim")
+        self.detail = ElidedLabel("", self, objectName="Dim", mode=Qt.TextElideMode.ElideRight)
+        self.now = PathLabel("", self, objectName="Dim")
+        self.now.setContentsMargins(12, 0, 12, 0)
         self.cancel_btn = QPushButton("Cancel", self)
         self.cancel_btn.clicked.connect(self._cancel)
         self.show_btn = QPushButton("Show in folder", self)
@@ -204,6 +206,7 @@ class CompressPanel(HostedPanel):
         detail.addWidget(self.detail, 1)
         detail.addWidget(self.cancel_btn)
         detail.addWidget(self.show_btn)
+        jl.addWidget(self.now)
         jl.addLayout(detail)
         self.split.addWidget(jobs_box)
         self.split.setSizes([360, 220])
@@ -385,11 +388,13 @@ class CompressPanel(HostedPanel):
         if rec is None:
             self.bar.setValue(0)
             self.detail.setText("")
+            self.now.setText("")
             self.cancel_btn.setEnabled(False)
             self.show_btn.setEnabled(False)
             return
         self.bar.setValue(int(rec.progress * 1000))
         self.detail.setText(rec.detail_text())
+        self.now.set_path("Now: " if rec.running and rec.current else "", rec.current if rec.running else "")
         self.cancel_btn.setEnabled(rec.running)
         self.show_btn.setEnabled(not rec.running and bool(rec.created))
 
@@ -416,15 +421,3 @@ class CompressPanel(HostedPanel):
     def _clear(self) -> None:
         self.ctx.compress_ui.clear_finished()
         self.refresh()
-
-
-def _speed(rec) -> str:
-    elapsed = (rec.ended or time.time()) - rec.started
-    if elapsed <= 0.5 or not rec.done_bytes:
-        return ""
-    speed = rec.done_bytes / elapsed
-    text = f"{human_size(speed)}/s"
-    if rec.running and rec.total_bytes and speed > 0:
-        left = (rec.total_bytes - rec.done_bytes) / speed
-        text += f" · {int(left) // 60} min {int(left) % 60:02d} s left" if left >= 60 else f" · {int(left)} s left"
-    return text

@@ -51,8 +51,18 @@ def _location(e: FileEntry):
     return (natural_key(e.parent or ""), _nk(e))
 
 
+def _origin(e: FileEntry):
+    """(In the trash: where it was, and when it went.)"""
+    return (natural_key((e.extra or {}).get("origin") or ""), _nk(e))
+
+
+def _deleted(e: FileEntry):
+    return ((e.extra or {}).get("deleted") or 0.0, _nk(e))
+
+
 KEY_FUNCS: Dict[str, Callable[[FileEntry], tuple]] = {
     "name": _name, "size": _size, "type": _type, "modified": _modified, "location": _location,
+    "origin": _origin, "deleted": _deleted,
 }
 
 

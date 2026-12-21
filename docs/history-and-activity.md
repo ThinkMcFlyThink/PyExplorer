@@ -16,16 +16,21 @@ Each row is one action, with the newest at the top. Expand an action to see ever
 | **Moved** (cut/paste, drag, Shift+F6) | moves back to the original folder and name, across drives and servers too |
 | **Copied** | removes the copies (to the trash where there is one). The originals are not touched |
 | **Created** (new folder / new file) | removes it, but only while it is still empty |
-| **Moved to trash / Deleted permanently** | can't be undone. These are listed only |
+| **Moved to trash** | restores it to where it was, for as long as it is in the [trash](trash.md) |
+| **Changed permissions** | puts back the [permissions and owner](permissions.md) from before |
+| **Deleted permanently** | can't be undone. It is listed only |
 
 Select actions or single files and press **Undo** (or Ctrl+Z in the list, or right-click).
 Several actions are undone newest first, because a later step may depend on an earlier one.
 **Undo never overwrites anything.** If something is already back at the old name, or the item has moved
 on since, that file is skipped with the reason in the status bar. You can retry once the
-way is clear. Two cases can't be undone and say so in the *Status* column:
+way is clear. Some cases can't be undone and say so in the *Status* column:
 
 - a folder moved or copied **into an existing folder** of the same name. Taking it back would take the folder's old contents too.
 - a **copy that replaced** an existing file, because the replaced file is gone.
+- something that isn't in the trash any more.
+
+What is done inside an [archive](archives.md) isn't in the History.
 
 Double-click a file (or right-click → *Open containing folder*) to go to where it is now.
 

@@ -24,6 +24,7 @@ _REGISTRY = {
     "usage": ("explorer.ui.utility.usage_tab", "UsageTab"),
     "duplicates": ("explorer.ui.duplicates.tab", "DuplicatesTab"),
     "sync": ("explorer.ui.sync.tab", "SyncTab"),
+    "checksums": ("explorer.ui.utility.checksums_tab", "ChecksumsTab"),
     "settings": ("explorer.ui.settings.tab", "SettingsTab"),
 }
 

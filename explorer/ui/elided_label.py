@@ -1,23 +1,90 @@
 """
-ElidedLabel - a one-line label that shortens its text with "…" to the room it
-has, and never asks for more. A plain QLabel wants its whole text's width: a long
-message or subtitle (a file name, a path) made its bar - and so the panel or the
-whole window - wider. The full text is in the tooltip when it doesn't fit.
-Several lines ("\n"): each is shortened on its own.
+Text that never moves the layout: labels that shorten what they show to the room they have, and never ask
+for more. A plain QLabel wants its whole text's width, so a long path made its row - and with it the panel
+or the window - wider, and everything beside it jumped while files went by.
+
+    ElidedLabel(text)            A path in the text loses its START ("12 files · …/2024/IMG_0042.JPG"): its end
+                                 says which file it is, and the words around it stay. Other text is shortened in
+                                 the middle (or ``mode``). Lines ("\n") are shortened one by one.
+    label.set_path("Now: ", p)   ...for a path that doesn't look like one ("2024/IMG_0042.JPG")
+    PathLabel(path)              all of it is a path (or a name); right-click copies it whole
+    path_columns(view, (1, 3))   the same for columns of a list that hold paths
+    fit(metrics, text, width)    ...and for code that paints
+    WrapLabel(text)              several lines, for text that should be read (and copied) whole
+    reserve(button, "Pause", "Resume")     room for either text from the start
+
+The whole text is in the tooltip whenever some of it doesn't show. tests/test_fixed_layout.py opens every
+window with short and with very long paths, and checks that nothing in it moves.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QLabel, QSizePolicy
+import re
+from typing import Iterable, List, Tuple
+
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import QAbstractItemView, QLabel, QMenu, QSizePolicy, QStyledItemDelegate, QToolTip
+
+from .safe_text import plain_tip
+
+# A path inside a sentence: "/home/me", "~/x", "C:\\x", "\\\\server\\x", "sftp://host/x". It may hold spaces, so it
+# ends where our texts go on: " · ", " → ", a closing quote or bracket at the end, two spaces, the line.
+_PATH = re.compile(r"(?:(?<=^)|(?<=[\s“\"(]))(?:[A-Za-z]:[\\/]|\\\\|~?/|[a-z][a-z0-9+.-]*://)(?=\S)"
+                   r".*?(?=\s[·→—]\s|\s\s|[”\")]*$)")
+
+Parts = List[Tuple[str, bool]]                       # (text, is it a path)
+LEFT, MIDDLE, RIGHT = Qt.TextElideMode.ElideLeft, Qt.TextElideMode.ElideMiddle, Qt.TextElideMode.ElideRight
+
+
+def split_paths(line: str) -> Parts:
+    """"in /home/me · 4 items" -> [("in ", False), ("/home/me", True), (" · 4 items", False)]"""
+    parts, at = [], 0
+    for m in _PATH.finditer(line):
+        if m.start() > at:
+            parts.append((line[at:m.start()], False))
+        if m.group():
+            parts.append((m.group(), True))
+        at = m.end()
+    if at < len(line) or not parts:
+        parts.append((line[at:], False))
+    return parts
+
+
+def _fit_parts(fm: QFontMetrics, parts: Parts, width: int, mode) -> str:
+    whole = "".join(text for text, _ in parts)
+    if fm.horizontalAdvance(whole) <= width:
+        return whole
+    wide = {i: fm.horizontalAdvance(text) for i, (text, is_path) in enumerate(parts) if is_path}
+    if wide:
+        room = width - sum(fm.horizontalAdvance(text) for text, is_path in parts if not is_path)
+        shown = [text for text, _ in parts]
+        for n, (i, w) in enumerate(sorted(wide.items(), key=lambda item: item[1])):     # (the longest gives most)
+            share = room // (len(wide) - n)
+            shown[i] = fm.elidedText(parts[i][0], LEFT, max(0, share))
+            room -= min(w, share)
+        text = "".join(shown)
+        if room >= 0 and fm.horizontalAdvance(text) <= width + 1 and all(shown[i] for i in wide):
+            return text
+        # No room for the words, even: the paths keep their ends (two fifths of it at most), and the line loses its end.
+        for i, w in wide.items():
+            shown[i] = fm.elidedText(parts[i][0], LEFT, min(w, int(width * 0.4) // len(wide)))
+        return fm.elidedText("".join(shown), RIGHT, width)
+    return fm.elidedText(whole, mode, width)
+
+
+def fit(fm: QFontMetrics, text: str, width: int, mode=MIDDLE) -> str:
+    """One line of ``text`` in ``width`` pixels; paths in it are trimmed at their start."""
+    return _fit_parts(fm, split_paths(text), max(0, int(width)), mode)
 
 
 class ElidedLabel(QLabel):
-    def __init__(self, text: str = "", parent=None, objectName: str = "",           # noqa: N803
-                 mode: Qt.TextElideMode = Qt.TextElideMode.ElideMiddle) -> None:
+    def __init__(self, text: str = "", parent=None, objectName: str = "", mode=MIDDLE) -> None:    # noqa: N803
         super().__init__("", parent)
         if objectName:
             self.setObjectName(objectName)
+        self._lines: List[Parts] = []
         self._full = ""
+        self._tip = ""
         self._mode = mode
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setText(text)
@@ -25,29 +92,54 @@ class ElidedLabel(QLabel):
     def setText(self, text: str) -> None:              # noqa: N802
         text = text or ""
         if text != self._full:
-            self._full = text
+            self._set(text, [split_paths(line) for line in text.split("\n")])
+        self._fit()
+
+    def set_path(self, before: str, path: str, after: str = "") -> None:
+        """``path`` loses its start when there is no room for all; ``before`` and ``after`` stay."""
+        text = f"{before}{path}{after}"
+        if text != self._full:
+            self._set(text, [[p for p in ((before, False), (path, True), (after, False)) if p[0]]])
+        self._fit()
+
+    def setToolTip(self, tip: str) -> None:            # noqa: N802
+        """A tooltip of its own, shown always (else: the whole text, when some of it doesn't show)."""
+        self._tip = tip or ""
+        self._fit()
+
+    def _set(self, text: str, lines: List[Parts]) -> None:
+        tall = self._full.count("\n") != text.count("\n")
+        self._full, self._lines = text, lines
+        if tall or self.sizePolicy().horizontalPolicy() != QSizePolicy.Policy.Ignored:
             # The size it asks for follows the text (sizeHint): the layout must ask again.
             # (Shortened to the room it had, an empty label stayed 4 px wide - the status
             # bar's item count showed nothing.)
             self.updateGeometry()
-        self._fit()
 
     def text(self) -> str:
         return self._full
 
-    def full_text(self) -> str:
-        return self._full
+    def shown_text(self) -> str:
+        return super().text()
 
     def _fit(self) -> None:
-        width = max(0, self.width())
+        width = max(0, self.contentsRect().width())
         fm = self.fontMetrics()
-        shown = "\n".join(fm.elidedText(line, self._mode, width) for line in self._full.split("\n"))
-        super().setText(shown)
-        self.setToolTip(self._full if shown != self._full else "")
+        shown = "\n".join(_fit_parts(fm, parts, width, self._mode) for parts in self._lines)
+        if shown != super().text():
+            super().setText(shown)
+        tip = self._tip or (self._full if shown != self._full else "")
+        if tip != self.toolTip():
+            super().setToolTip(tip)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._fit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._fit()
 
     def minimumSizeHint(self) -> QSize:               # noqa: N802
         return QSize(0, super().minimumSizeHint().height())
@@ -55,3 +147,116 @@ class ElidedLabel(QLabel):
     def sizeHint(self) -> QSize:                      # noqa: N802
         widest = max((self.fontMetrics().horizontalAdvance(line) for line in self._full.split("\n")), default=0)
         return QSize(min(widest + 4, 600), super().sizeHint().height())
+
+
+class PathLabel(ElidedLabel):
+    """A path, or a name: what doesn't fit goes from its start, and a right-click copies it whole."""
+
+    def __init__(self, text: str = "", parent=None, objectName: str = "") -> None:   # noqa: N803
+        super().__init__(text, parent, objectName, LEFT)
+
+    def setText(self, text: str) -> None:              # noqa: N802
+        text = text or ""
+        if text != self._full:
+            self._set(text, [[(line, True)] for line in text.split("\n")])
+        self._fit()
+
+    def contextMenuEvent(self, event) -> None:
+        if self._full:
+            menu = QMenu(self)
+            menu.addAction("Copy").triggered.connect(lambda: QGuiApplication.clipboard().setText(self._full))
+            menu.exec(event.globalPos())
+
+
+_MARGIN = 4
+
+
+class PathDelegate(QStyledItemDelegate):
+    """A list's column that holds paths: trimmed at the start, whole in the tooltip. ``mode``: what happens to
+    text in it that isn't a path."""
+
+    def __init__(self, view, mode=LEFT) -> None:
+        super().__init__(view)
+        self._mode = mode
+
+    def initStyleOption(self, option, index) -> None:          # noqa: N802
+        super().initStyleOption(option, index)
+        option.textElideMode = self._mode
+        room = option.rect.width() - 2 * _MARGIN
+        if not option.icon.isNull():
+            room -= option.decorationSize.width() + _MARGIN
+        if room > 0 and option.fontMetrics.horizontalAdvance(option.text) > room:
+            option.text = fit(option.fontMetrics, option.text, room, self._mode)
+
+    def helpEvent(self, event, view, option, index) -> bool:   # noqa: N802
+        if event.type() == QEvent.Type.ToolTip and not index.data(Qt.ItemDataRole.ToolTipRole):
+            text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+            if text and view.fontMetrics().horizontalAdvance(text) > option.rect.width() - 8:
+                QToolTip.showText(event.globalPos(), plain_tip(text), view)
+                return True
+        return super().helpEvent(event, view, option, index)
+
+
+def path_columns(view: QAbstractItemView, columns: Iterable[int], mode=LEFT) -> None:
+    """Those columns of ``view`` hold paths ("2024/IMG_0042.JPG" too; with ``mode`` RIGHT: text with paths in it)."""
+    delegate = PathDelegate(view, mode)
+    for column in columns:
+        view.setItemDelegateForColumn(column, delegate)
+
+
+_LONG = re.compile(r"\S{40,}")
+
+
+def breakable(text: str) -> str:
+    """For text that wraps over lines (a message box): a long path or name may break anywhere, so it doesn't make
+    the window as wide as itself. (Invisible characters, so not for text that gets copied.)"""
+    return _LONG.sub(lambda m: "\u200b".join(re.findall(r".{1,12}", re.sub(r"([/\\_.-])", "\\1\u200b", m.group()))), text)
+
+
+class WrapLabel(QLabel):
+    """Text over several lines that can be selected. A long name or path in it may break anywhere instead of making
+    the panel as wide as itself; copied, it is the plain text again."""
+    _ZERO = "\u200b"
+
+    def __init__(self, text: str = "", parent=None, objectName: str = "") -> None:   # noqa: N803
+        super().__init__("", parent)
+        if objectName:
+            self.setObjectName(objectName)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:              # noqa: N802
+        super().setText(breakable(text or ""))
+
+    def text(self) -> str:
+        return super().text().replace(self._ZERO, "")
+
+    def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Copy) and self.hasSelectedText():
+            self._copy()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        menu = QMenu(self)
+        copy = menu.addAction("Copy")
+        copy.setEnabled(bool(self.hasSelectedText() or self.text()))
+        copy.triggered.connect(self._copy)
+        menu.exec(event.globalPos())
+
+    def _copy(self) -> None:
+        text = self.selectedText().replace(self._ZERO, "").replace("\u2029", "\n").replace("\u2028", "\n")
+        QGuiApplication.clipboard().setText(text or self.text())
+
+
+def reserve(widget, *texts: str) -> None:
+    """Room for the longest of ``texts``, so that going from one to another moves nothing beside it."""
+    now = widget.text()
+    widest = 0
+    for text in texts:
+        widget.setText(text)
+        widest = max(widest, widget.sizeHint().width())
+    widget.setText(now)
+    widget.setMinimumWidth(widest)

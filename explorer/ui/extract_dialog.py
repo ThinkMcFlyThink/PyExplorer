@@ -24,6 +24,7 @@ the preview gives an idea of the result, it doesn't list every file.
 """
 from __future__ import annotations
 
+import html
 import os
 import shutil
 from typing import Dict, List, Optional
@@ -39,6 +40,7 @@ from ..core.paths import name_of
 from ..core.sorting import natural_key
 from ..services import archives
 from .columns import manage_columns
+from .elided_label import ElidedLabel, breakable
 
 MAX_CHILDREN = 40          # rows shown per folder in the preview
 MAX_DEPTH = 3              # folder levels shown
@@ -118,7 +120,7 @@ class ExtractDialog(QDialog):
         self.resize(720, 640)
 
         layout = QVBoxLayout(self)
-        self.about = QLabel("Reading the archive…", self, objectName="Dim")
+        self.about = ElidedLabel("Reading the archive…", self, objectName="Dim")
         layout.addWidget(self.about)
         form = QGridLayout()
         form.setHorizontalSpacing(8)
@@ -156,7 +158,7 @@ class ExtractDialog(QDialog):
         self.password.hide()
         layout.addLayout(form)
 
-        self.preview_title = QLabel("", self)
+        self.preview_title = ElidedLabel("", self)
         bold = QFont(self.preview_title.font())
         bold.setBold(True)
         self.preview_title.setFont(bold)
@@ -265,7 +267,7 @@ class ExtractDialog(QDialog):
 
         self.ctx.runner.submit(work, pool="misc",
                                on_done=lambda result: self._show(generation, dest_root, final, *result),
-                               on_error=lambda exc: self.summary.setText(str(exc)))
+                               on_error=lambda exc: self.summary.setText(html.escape(breakable(str(exc)))))
 
     # -- the preview ------------------------------------------------------------------------
     def _show(self, generation: int, dest_root: str, final: str, plan: archives.Plan,

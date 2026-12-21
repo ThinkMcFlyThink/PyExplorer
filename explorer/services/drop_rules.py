@@ -30,10 +30,11 @@ from ..core.platform_info import IS_LINUX, IS_WINDOWS, gvfs_root, read_mount_spe
 from .devices import DEVICE_PREFIX, NETWORK_TYPES
 
 NOWHERE = ("computer://", DEVICE_PREFIX)
+TRASH, TAG, ARCHIVE = "trash://", "tag://", "archive://"
 
 
 class Plan(NamedTuple):
-    op: Optional[str]            # copy | move | link | None (nothing happens)
+    op: Optional[str]            # copy | move | link | trash | tag | None (nothing happens)
     why: str = ""                # None: the reason, when it isn't obvious
 
 
@@ -154,15 +155,33 @@ class DropRules:
     def _plan(self, dest: str, op: str) -> Plan:
         if dest.startswith(NOWHERE):
             return Plan(None, "Nothing can be put here" if dest.startswith("computer://") else "This drive isn't mounted")
-        if getattr(self._vfs.resolve(dest), "read_only", False):
-            return Plan(None, "Nothing in here can be changed")
+        if dest.startswith(TRASH):
+            if self._folders and all(f.startswith(TRASH) for f in self._folders.values()):
+                return Plan(None)
+            if any(not self._vfs.resolve(p).is_local or self._is_root(p) for p in self.paths[:200]):
+                return Plan(None, "There is no trash for this")
+            return Plan("trash") if dest == TRASH + "/" else Plan(None, "Nothing in here can be changed")
+        if dest.startswith(TAG):
+            taken = [p for p in self.paths if "://" not in p or self._vfs.is_remote(p)]
+            return Plan("tag") if taken and len(dest) > len(TAG) + 1 else Plan(None)
+        closed = self._closed(dest)
+        if closed:
+            return Plan(None, closed)
         if self._onto_itself(dest):
             inside = self._same(dest) not in self._dragged
             return Plan(None, "A folder can't go inside itself" if inside else "")
         if self._is_pod(dest):
             return Plan("link")
+        if self._folders and all(f == TRASH + "/" for f in self._folders.values()):
+            return Plan("copy" if op == "copy" else "move")      # out of the trash: that restores it, to here
+        if dest.startswith(ARCHIVE):
+            same = all(f.split("!/")[0] == dest.split("!/")[0] for f in self._folders.values())
+            if op != "copy" and self.all_in(dest):
+                return Plan(None)
+            return Plan(op if op != "auto" else "move" if same else "copy")       # (moved inside it; else copied into it)
         if any(getattr(self._vfs.resolve(f), "read_only", False) for f in self._folders.values()):
-            op = "copy"                                         # out of an archive: it can only be copied
+            if op != "move" or any(self._closed(f) for f in self._folders.values()):
+                op = "copy"                                     # out of an archive: copied, unless you ask to move
         if op == "copy":
             return Plan("copy")
         if self.all_in(dest):
@@ -172,6 +191,12 @@ class DropRules:
         if op == "move":
             return Plan("move")
         return Plan("move" if self._one_volume(dest) else "copy")
+
+    def _closed(self, folder: str) -> str:
+        fs = self._vfs.resolve(folder)
+        if not getattr(fs, "read_only", False):
+            return ""
+        return fs.why_closed(folder) if hasattr(fs, "why_closed") else "Nothing in here can be changed"
 
     def to_transfer(self, dest: str, op: str) -> List[str]:
         """The items to hand on: without those already in ``dest``, unless a copy of them was asked for."""

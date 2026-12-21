@@ -13,6 +13,7 @@ import time
 from typing import Optional
 
 from ...core.formatting import human_size, human_time
+from ...core.query import tags_of
 from .base import Section, Source
 
 FOLDER_COUNT_BUDGET = 0.6          # seconds; after that the count says "at least"
@@ -29,8 +30,19 @@ def basic(entry) -> Section:
     if not entry.is_dir:
         s.add("Size", size_text(entry.size))
     s.add("Modified", human_time(entry.mtime))
-    s.add("Location", entry.parent)
+    _place(s, entry)
     return s
+
+
+def _place(s: Section, entry) -> None:
+    """Where it is - or, for something in the trash, where it was. And its tags."""
+    s.add("Tags", ", ".join(tags_of(entry.path)))
+    extra = entry.extra or {}
+    if "deleted" in extra:
+        s.add("Was in", extra.get("origin") or "not known")
+        s.add("Deleted", human_time(extra["deleted"]))
+    else:
+        s.add("Location", entry.parent)
 
 
 def _owner(st) -> str:
@@ -86,7 +98,7 @@ def general(src: Source) -> Section:
     if not e.is_dir:
         mime, encoding = mimetypes.guess_type(e.name, strict=False)
         s.add("MIME type", mime + (f" ({encoding})" if encoding else "") if mime else "")
-    s.add("Location", e.parent)
+    _place(s, e)
     return s
 
 

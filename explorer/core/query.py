@@ -11,6 +11,7 @@ Query language for the instant filter and for search (inspired by "Everything").
     size:>10mb  size:<1k  size:1mb..50mb
     dm:today  dm:7d  dm:>2024-01-31  dm:<2023-01-01   (date modified)
     path:music           match against the full path instead of the name
+    tag:work             has the tag "Work"; tag:"to do"  tag:work|personal  (any of them)
     regex:^IMG_\\d+      regular expression on the name
     case:                make the following terms case-sensitive
 
@@ -24,7 +25,7 @@ import re
 import shlex
 import time
 from datetime import datetime
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from .fileinfo import FileEntry
 
@@ -39,12 +40,33 @@ QUERY_HELP = [
     ('"two words"', "exact phrase"), ("*.py  img_??", "wildcards"), ("ext:jpg;png", "extensions"),
     ("file:  folder:", "only files / folders"), ("size:>10mb", "size (also <, .., kb/gb)"),
     ("dm:today  dm:7d", "date modified (also dm:>2024-01-31)"), ("path:music", "match the full path"),
+    ("tag:work", 'has that tag (also tag:"to do", tag:work|personal)'),
     ("regex:^IMG_\\d+", "regular expression"),
 ]   # (example, meaning) - shown by "?" buttons
 
 
 class QueryError(ValueError):
     pass
+
+
+_tags_of: Callable[[str], Sequence[str]] = lambda path: ()
+
+
+def set_tag_source(tags_of: Callable[[str], Sequence[str]]) -> None:
+    """What tags a path has (core/tags.Tags.of), for tag:."""
+    global _tags_of
+    _tags_of = tags_of
+
+
+def tags_of(path: str) -> Sequence[str]:
+    return _tags_of(path)
+
+
+def _tag_predicate(arg: str) -> Predicate:
+    wanted = {t.strip().casefold() for t in arg.split("|") if t.strip()}
+    if not wanted:
+        return lambda e, n: bool(_tags_of(e.path))                 # ("tag:" alone: any tag)
+    return lambda e, n: any(t.casefold() in wanted for t in _tags_of(e.path))
 
 
 def _parse_size(text: str) -> int:
@@ -179,6 +201,8 @@ def compile_query(text: str, case_sensitive: bool = False) -> Query:
             needs_stat = True
         elif lower.startswith("path:"):
             pred = _text_predicate(token[5:], case, on_path=True)
+        elif lower.startswith("tag:"):
+            pred = _tag_predicate(token[4:])
         elif lower.startswith("regex:"):
             try:
                 rx = re.compile(token[6:], 0 if case else re.IGNORECASE)
@@ -206,6 +230,17 @@ def safe_compile(text: str, case_sensitive: bool = False) -> Query:
         return Query(text, [lambda e, n: needle in n] if needle else [])
 
 
+def wanted_tags(text: str) -> Optional[List[str]]:
+    """The tags something must have to match ("tag:work|personal" -> ["work", "personal"]): then only what has one
+    of them has to be looked at. None: none are asked for (or any will do)."""
+    for raw in _split(text or ""):
+        if raw.lower().startswith("tag:"):
+            names = [t.strip() for t in raw[4:].split("|") if t.strip()]
+            if names:
+                return names
+    return None
+
+
 def scan_terms(text: str, case_sensitive: bool = False) -> Tuple[List[Tuple[str, str, bool]], bool]:
     """What every matching NAME must contain, for the search index's fast scan
     (services/file_index.py runs these over all names at once, in C).
@@ -230,7 +265,7 @@ def scan_terms(text: str, case_sensitive: bool = False) -> Tuple[List[Tuple[str,
             exact = False
             continue
         if lower in ("file:", "type:file", "folder:", "type:folder", "dir:") or \
-                lower.startswith(("size:", "dm:", "datemodified:", "modified:", "path:")):
+                lower.startswith(("size:", "dm:", "datemodified:", "modified:", "path:", "tag:")):
             exact = False
             continue
         if lower.startswith("ext:"):

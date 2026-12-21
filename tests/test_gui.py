@@ -733,8 +733,8 @@ check(spin(lambda: os.path.exists(src10) and not os.path.exists(os.path.join(dat
 check(spin(lambda: ht.model.data(ht.model.index(0, 4)) == "Undone" and not ht.undo_btn.isEnabled()),
       "the action shows as Undone")
 trash_rows = [r for r in range(ht.model.rowCount()) if ht.model.rows[r].kind in ("trash", "delete")]
-check(trash_rows and ht.model.data(ht.model.index(trash_rows[0], 4)).startswith("Can't be undone"),
-      "deletes are listed but can't be undone")
+check(trash_rows and ht.model.rows[trash_rows[0]].undo_label == "Restore" and ht.model.rows[trash_rows[0]].pending(),
+      "a trip to the trash is listed, and can be undone")
 ht.find_edit.setText("hist_renamed")
 check(ht.model.rowCount() == 1, "Find narrows the list")
 ht.find_edit.setText("")
@@ -807,7 +807,7 @@ check(tt.progress is None and tt.title == "Transfers", "no shading when nothing 
 fake = tm.Transfer("copy", ["/x"], "/y")
 fake.state, fake.total_bytes, fake.done_bytes = tm.RUNNING, 100, 40
 ctx.transfer_log.add(fake)
-check(abs(tt.progress - 0.4) < 1e-6 and tt.title == "Transfers 40 %", "running: the tab is shaded as a progress bar")
+check(abs(tt.progress - 0.4) < 1e-6 and tt.title == "Transfers \u200740 %", "running: the tab is shaded as a progress bar")
 check(ctx.transfer_ui.overall()[0] == 0.4, "...and the taskbar gets the same progress")
 tt.panel.activate(tt.panel.tab_widget.indexOf(tt))
 spin(timeout=0.2)
@@ -823,7 +823,7 @@ for _tick in range(4):                                    # what the timer does 
     spin(timeout=0.05)
 main.statusBar().space.setText = real_set_text
 unsub()
-check(not announced and "" not in space_texts and tt.title == "Transfers 40 %",
+check(not announced and "" not in space_texts and tt.title == "Transfers \u200740 %",
       "while the Transfers tab is in front, progress updates don't make the status bar re-measure (no flicker)")
 dialogs_confirm = dialogs.confirm
 dialogs.confirm = lambda *a, **k: False

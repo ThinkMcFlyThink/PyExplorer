@@ -23,6 +23,9 @@ saved - they come and go with the hardware. The user can still rename, move
 or delete such a category, add their own items to it, and hide single live
 entries (their paths go into ``"hidden"``).
 
+The Tags section shows the tags that something has (core/tags.py). Version 3 added
+it: files from before get one, once.
+
 Version 1 files (a plain list, from before live sections existed) had a
 snapshot of the drives copied in on first run. ``migrate_v1`` turns those
 categories into live ones once, keeping everything the user added.
@@ -37,8 +40,8 @@ from .events import EventBus, Topics
 from .storage import JsonStore
 
 
-VERSION = 2
-AUTO_SECTIONS = {"drives": "Drives", "network": "Network", "cloud": "Cloud"}   # auto value -> default name
+VERSION = 3
+AUTO_SECTIONS = {"drives": "Drives", "network": "Network", "cloud": "Cloud", "tags": "Tags"}   # auto value -> default name
 SNAPSHOT_KINDS = {"drive", "removable", "network", "cloud"}   # what v1 copied in on first run
 
 
@@ -96,6 +99,9 @@ class Categories:
             cats = migrate_v1(data)
         else:
             cats = data.get("categories") or []
+        old = data is None or isinstance(data, list) or data.get("version", 0) < 3
+        if old and not any(c.get("auto") == "tags" for c in cats):
+            cats.append({"name": "Tags", "auto": "tags", "items": []})
         for cat in cats:
             cat.setdefault("id", _new_id())
             cat.setdefault("collapsed", False)

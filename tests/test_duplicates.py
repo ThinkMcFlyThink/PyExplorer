@@ -26,6 +26,7 @@ import shutil
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -73,7 +74,7 @@ def to_bin(path):
     shutil.move(path, os.path.join(bin_dir, f"{len(trashed)}-{os.path.basename(path)}"))
 
 
-old_versions.move_to_trash, old_versions.has_trash = to_bin, lambda path: True
+old_versions.trash = SimpleNamespace(put=to_bin, has_trash=lambda path: True)
 
 
 def carry_out(make):

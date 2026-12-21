@@ -13,10 +13,13 @@ Register your own with ``register(MyProvider())`` - see base.py.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any, Dict, List, Optional
 
+from ...core.fileinfo import FileEntry
 from ...core.tasks import Cancelled
+from ...vfs.local import LocalFileSystem
 from .base import Info, InfoProvider, Source
 from .general import folder_contents, general
 
@@ -69,6 +72,11 @@ def gather(entry, fs, token=None, options: Optional[Dict[str, Any]] = None) -> I
     ``options``: deep (False = General only, e.g. a cloud placeholder that
     reading would download), video_frames, text_lines."""
     options = options or {}
+    real = None if getattr(fs, "is_local", False) or not hasattr(fs, "real_path") else fs.real_path(entry.path)
+    if real:                                          # (in the trash: a file of this computer, by another name)
+        entry = FileEntry(entry.name, real, os.path.dirname(real), entry.is_dir, entry.size, entry.mtime, entry.is_link,
+                          entry.hidden, entry.extra)
+        fs = LocalFileSystem()
     src = Source(entry, fs, token, options)
     info = Info(kind=entry.type_label)
     info.sections.append(general(src))

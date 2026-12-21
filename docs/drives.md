@@ -8,7 +8,9 @@ The sidebar is entirely yours (F9 shows and hides it). Add any folder, drive or 
 it in from a view or from another program, or right-click it. Rename, reorder and delete categories, and drag items
 between them. A click on a category's header folds it away.
 
-**Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted right now.
+**Cloud, Drives and Network are live**: they show what is synced, plugged in or mounted right now. **Trash** is at the
+end of the drives ([The trash](trash.md)), and the [tags](tags.md) you use have a section of their own. Files can be
+dropped on both.
 
 ## Drives, mounts and cloud storage
 
@@ -74,4 +76,4 @@ replaced by the live list. Your own shortcuts stay where they were.
 
 ---
 
-← [Working with files](files.md) · [All pages](README.md) · [Terminal](terminal.md) →
+← [Git](git.md) · [All pages](README.md) · [Terminal](terminal.md) →

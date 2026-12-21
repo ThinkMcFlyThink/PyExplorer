@@ -1,5 +1,5 @@
 """
-ArchiveFileSystem - a zip, 7z, tar... shown as a folder. Read-only.
+ArchiveFileSystem - a zip, 7z, tar... shown as a folder.
 
     archive:///home/me/photos.zip!/            the archive's top level
     archive:///home/me/photos.zip!/2024/a.jpg  a file inside
@@ -8,8 +8,13 @@ ArchiveFileSystem - a zip, 7z, tar... shown as a folder. Read-only.
 Before "!/": the archive file on this computer. After it: the path inside,
 "/"-separated. Listing, reading and copying out work as in any other place
 (services/archives.py does the reading), so the views, the Search tab and the
-transfer window need nothing special. Changing anything is refused: extract
-first. Going up from the top level leads to the folder that holds the archive.
+transfer window need nothing special. Going up from the top level leads to the
+folder that holds the archive.
+
+Changing something file by file is refused, because each change writes the whole
+archive anew. What you drop, paste, rename or delete in one is done in one go, by
+services/archive_edit.py (see ui/archive_ops.py). ``why_closed`` says which
+archives can be changed.
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ from ..services import archives
 from .base import FileSystem
 
 PREFIX = "archive://"
-READ_ONLY = "This is inside an archive, which is read-only here: extract it first to change things."
+READ_ONLY = "This can't be done inside an archive: extract it first."
 
 
 def _archive_like(path: str) -> bool:
@@ -62,7 +67,7 @@ def is_archive_path(path: str) -> bool:
 class ArchiveFileSystem(FileSystem):
     scheme = "archive"
     is_local = False
-    can_watch = False
+    can_watch = True
     can_trash = False
     read_only = True
     open_via_temp = True          # apps get a temporary copy of a file inside (services/remote_open.py)
@@ -104,6 +109,10 @@ class ArchiveFileSystem(FileSystem):
             raise FileNotFoundError(f"{inner} is not in {os.path.basename(archive)}")
         return self._entry(archive, member)
 
+    def changed_at(self, path: str) -> object:
+        st = os.stat(split_uri(path)[0])
+        return st.st_mtime_ns, st.st_size
+
     def open_read(self, path: str) -> BinaryIO:
         archive, inner = split_uri(path)
         return archives.open_member(archive, inner)
@@ -141,6 +150,10 @@ class ArchiveFileSystem(FileSystem):
         """What the address bar shows to edit: a normal-looking path (typed back, it works too)."""
         archive, inner = split_uri(path)
         return os.path.join(archive, *inner.split("/")) if inner else archive
+
+    def why_closed(self, path: str) -> str:
+        from ..services.archive_edit import why_not
+        return why_not(split_uri(path)[0])
 
     def archive_file(self, path: str) -> str:
         return split_uri(path)[0]

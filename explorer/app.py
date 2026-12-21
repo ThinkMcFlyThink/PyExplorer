@@ -40,6 +40,7 @@ from .services.device_monitor import DeviceMonitor, describe_changes
 from .services.devices import cloud_roots
 from .services.drive_usage import DriveUsage
 from .services.fileops import FileOperations
+from .services.git import Git
 from .services.remote_open import RemoteOpener
 from .services.scanner import DirectoryScanner
 from .services.search import SearchService
@@ -137,6 +138,10 @@ def build_context(app) -> AppContext:
     ctx.folder_colors = FolderColors(JsonStore(config_file("folder_colors.json")), ctx.bus)
     from .core.pins import Pins
     ctx.pins = Pins(JsonStore(config_file("pins.json")), ctx.bus)
+    from .core import query
+    from .core.tags import Tags
+    ctx.tags = Tags(JsonStore(config_file("tags.json")), ctx.bus)
+    query.set_tag_source(ctx.tags.of)                             # tag:work, in the filter and in Search
     from .core.pods import Pods
     ctx.pods = Pods(JsonStore(config_file("pods.json")), ctx.bus)
     # Drives, network mounts and cloud folders: one snapshot now, then kept
@@ -162,11 +167,20 @@ def build_context(app) -> AppContext:
     # -- file systems + services ---------------------------------------------
     ctx.vfs = VfsRegistry(ctx.connections, UICredentials(ctx))
     ctx.vfs.computer.set_device_source(lambda: ctx.devices.devices)
+    ctx.vfs.tagged.tags = ctx.tags
     ctx.scanner = DirectoryScanner(ctx.vfs, ctx.runner)
     # The Search tab's engine. Indexes saved last time load in the background (ctx.search.start()).
     ctx.search = SearchService(ctx.vfs, ctx.runner, ctx.settings,
                                devices=lambda: ctx.devices.devices if ctx.devices else [],
                                on_index_updated=lambda root: ctx.bus.publish(Topics.INDEX_UPDATED, root=root))
+
+    ctx.search.tags = ctx.tags
+    from .services.tagging import Tagging
+    ctx.tagging = Tagging(ctx.tags, ctx.vfs, ctx.runner, ctx.jobs, lambda: bool(ctx.settings.get("tags.in_files", True)),
+                          lambda path: ctx.commands.is_network_location(path))
+
+    ctx.git = Git(ctx.runner, lambda root: ctx.bus.publish(Topics.GIT_CHANGED, root=root),
+                  lambda: bool(ctx.settings.get("git.enabled", True)), lambda path: ctx.commands.is_network_location(path))
 
     def ask_conflict(src, dst):                 # worker thread -> UI dialog -> answer
         return ctx.dispatcher.call_and_wait(dialogs.ask_conflict, ctx.main, src, dst)
@@ -178,7 +192,11 @@ def build_context(app) -> AppContext:
         ctx.dispatcher.post(ctx.bus.publish, Topics.FS_CHANGED, paths=list(folders))
 
     def record_history(kind, items):           # worker thread -> the History tab's list
-        ctx.dispatcher.post(ctx.history.record, kind, items)
+        ctx.dispatcher.post(note_down, kind, items)
+
+    def note_down(kind, items):
+        ctx.history.record(kind, items)
+        ctx.tagging.follow(kind, items)          # (tags go along)
 
     ctx.transfer_log = TransferLog(JsonStore(config_file("transfers.json")),
                                    keep=lambda: bool(ctx.settings.get("transfers.keep_log", True)))
@@ -270,6 +288,9 @@ def build_context(app) -> AppContext:
         elif key == "appearance.drive_usage":
             ctx.drive_usage.enabled = bool(value)
             ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path="")
+        elif key == "git.enabled":
+            ctx.git.forget()
+            ctx.bus.publish(Topics.GIT_CHANGED, root="")      # (on: the next keep_up asks)
         elif key == "history.keep":
             if value:
                 ctx.history.save()
@@ -336,6 +357,8 @@ def run(argv: List[str]) -> int:
                 ctx.settings.save()
             if ctx.history.dirty:
                 ctx.history.save()
+            if ctx.tags.dirty:
+                ctx.tags.save()
             if ctx.transfer_log.dirty or ctx.transfer_log.active():
                 ctx.transfer_log.save()
         except Exception:  # noqa: BLE001
@@ -345,6 +368,7 @@ def run(argv: List[str]) -> int:
         save_all()
         ctx.transfer_ui.shutdown()
         ctx.watcher.stop()
+        ctx.git.stop()
         ctx.devices.stop()
         ctx.search.close()
         main.terminal.shutdown()
@@ -362,6 +386,9 @@ def run(argv: List[str]) -> int:
     from PySide6.QtCore import QTimer
     autosave = QTimer(main, interval=AUTOSAVE_MS, timeout=save_all)   # protects your session from crashes
     autosave.start()
+    from .ui import git_marks
+    git_timer = QTimer(main, interval=1000, timeout=lambda: git_marks.keep_up(ctx))
+    git_timer.start()
 
     def tidied(files: int) -> None:
         if files:

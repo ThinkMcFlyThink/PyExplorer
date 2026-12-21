@@ -41,6 +41,7 @@ from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
 from ...services.bulk_rename import rename_all, undo_pairs
 from ..columns import manage_columns, sort_spec, sorted_by
+from ..elided_label import ElidedLabel, path_columns
 from .base import UtilityTab
 
 PREVIEW_DELAY_MS = 60
@@ -283,6 +284,7 @@ class RenameTab(UtilityTab):
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the tick and
         # the current name are always shown. Folder only when the files come from more than one.
         self.columns = manage_columns(self.table, self.ctx, "rename", fixed=2, widths={0: 30, 1: 340, 2: 380})
+        path_columns(self.table, (3,))
         self.columns.set_available(3, False)
         QShortcut(QKeySequence(Qt.Key.Key_Space), self.table, activated=self._toggle_selected)
         split.addWidget(self.table)
@@ -311,7 +313,7 @@ class RenameTab(UtilityTab):
         footer = QFrame(self, objectName="UtilityFooter")
         frow = QHBoxLayout(footer)
         frow.setContentsMargins(12, 6, 12, 6)
-        self.summary_label = QLabel("", footer)
+        self.summary_label = ElidedLabel("", footer)
         frow.addWidget(self.summary_label, 1)
         reset = QPushButton("Reset rules", footer)
         reset.clicked.connect(self.reset_rules)

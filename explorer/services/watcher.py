@@ -11,7 +11,6 @@ are not polled.
 """
 from __future__ import annotations
 
-import os
 from typing import Callable, Dict, Iterable
 
 from ..core.tasks import TaskRunner
@@ -28,7 +27,7 @@ class FolderWatcher:
         self._on_changed = on_changed
         self.interval_ms = interval_ms
         self.enabled = True
-        self._mtimes: Dict[str, float] = {}
+        self._stamps: Dict[str, object] = {}              # folder -> what FileSystem.changed_at last said
         self._busy = False
 
     def start(self) -> None:
@@ -41,9 +40,10 @@ class FolderWatcher:
     def forget(self, path: str) -> None:
         """Call after the app itself refreshed a folder, to avoid a double refresh."""
         try:
-            self._mtimes[path] = os.stat(path).st_mtime
+            fs = self._vfs.resolve(path)
+            self._stamps[path] = fs.changed_at(path) if fs.is_local else None      # (None: whatever it is next time)
         except OSError:
-            self._mtimes.pop(path, None)
+            self._stamps.pop(path, None)
 
     def _tick(self) -> None:
         if getattr(self, "_stopped", False):
@@ -65,25 +65,24 @@ class FolderWatcher:
                     return
         self._schedule(self.interval_ms, self._tick)
 
-    @staticmethod
-    def _stat_all(paths):
+    def _stat_all(self, paths) -> Dict[str, object]:
         result = {}
         for p in paths:
             try:
-                result[p] = os.stat(p).st_mtime
+                result[p] = self._vfs.resolve(p).changed_at(p)
             except OSError:
                 result[p] = -1.0
         return result
 
-    def _compare(self, mtimes: Dict[str, float]) -> None:
+    def _compare(self, stamps: Dict[str, object]) -> None:
         self._busy = False
-        for path, mtime in mtimes.items():
-            old = self._mtimes.get(path)
-            self._mtimes[path] = mtime
-            if old is not None and old != mtime:
+        for path, stamp in stamps.items():
+            old = self._stamps.get(path)
+            self._stamps[path] = stamp
+            if old is not None and old != stamp:
                 self._on_changed(path)
-        for gone in set(self._mtimes) - set(mtimes):     # forget folders no longer open
-            del self._mtimes[gone]
+        for gone in set(self._stamps) - set(stamps):     # forget folders no longer open
+            del self._stamps[gone]
 
     def _failed(self, exc: BaseException) -> None:
         self._busy = False

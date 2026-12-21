@@ -14,11 +14,12 @@ import os
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QStyle, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QStyle, QToolButton, QVBoxLayout, QWidget
 
 from ..core.events import Topics
 from ..services.platform_ops import open_external_terminal
 from ..services.terminal import create_backend
+from .elided_label import ElidedLabel
 from .terminal_widget import TerminalWidget
 
 
@@ -40,7 +41,7 @@ class TerminalPane(QWidget):
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row = QHBoxLayout(bar)
         row.setContentsMargins(8, 2, 4, 2)
-        self.title = QLabel("Terminal", bar, objectName="Dim")
+        self.title = ElidedLabel("Terminal", bar, objectName="Dim")
         row.addWidget(self.title, 1)
         SP = QStyle.StandardPixmap
         for text, icon, tip, slot in (
@@ -141,7 +142,7 @@ class TerminalPane(QWidget):
 
     def _set_title(self) -> None:
         name = self.backend.name if self.backend else "Terminal"
-        self.title.setText(f"{name}  —  {self.cwd}")
+        self.title.set_path(f"{name}  —  ", self.cwd or "")
 
     # -- io -------------------------------------------------------------------
     def _send(self, text: str) -> None:

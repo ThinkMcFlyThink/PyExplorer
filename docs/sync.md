@@ -112,4 +112,4 @@ These are listed under *Left alone*, with the reason:
 
 ---
 
-← [Duplicates](duplicates.md) · [All pages](README.md) · [Archives](archives.md) →
+← [Duplicates](duplicates.md) · [All pages](README.md) · [Checksums](checksums.md) →

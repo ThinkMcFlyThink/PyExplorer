@@ -1,27 +1,20 @@
 """
-Dialogs: text prompt, confirm, error list, file conflict, network connection
-editor and properties. (Settings, keyboard shortcuts and saved logins are
-pages of the Settings tab: ui/settings/.)
+Dialogs: text prompt, confirm, error list, file conflict and the network
+connection editor. (Properties: ui/properties.py. Settings, keyboard shortcuts
+and saved logins are pages of the Settings tab: ui/settings/.)
 
 Each is a plain function or class you can call from anywhere with a parent
 widget. Modal ones return the answer (or None if cancelled).
 """
 from __future__ import annotations
 
-import os
-import stat as stat_mod
-import time
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
-                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel,
+                               QLineEdit, QMessageBox, QSpinBox, QVBoxLayout, QWidget)
 
-from ..core import cloud
 from ..core.formatting import human_size, human_time
-from ..core.paths import outermost
-from ..core.tasks import CancelToken
+from .elided_label import breakable
 from .safe_text import plain_message
 
 
@@ -34,7 +27,7 @@ def ask_string(parent, title: str, prompt: str, initial: str = "", select_stem: 
                password: bool = False) -> Optional[str]:
     dlg = QInputDialog(_window(parent))
     dlg.setWindowTitle(title)
-    dlg.setLabelText(prompt)
+    dlg.setLabelText(breakable(prompt))
     dlg.setTextValue(initial)
     dlg.setTextEchoMode(QLineEdit.EchoMode.Password if password else QLineEdit.EchoMode.Normal)
     plain_message(dlg)                              # (the prompt may hold a file name)
@@ -72,7 +65,7 @@ def ask_login(parent, title: str, message: str, user: str = "", remember_where: 
     buttons.accepted.connect(dlg.accept)
     buttons.rejected.connect(dlg.reject)
     layout = QVBoxLayout(dlg)
-    label = QLabel(message)
+    label = QLabel(breakable(message))
     label.setWordWrap(True)
     layout.addWidget(label)
     layout.addLayout(form)
@@ -88,7 +81,7 @@ def confirm(parent, title: str, message: str, ok_text: str = "OK", danger: bool 
     box = QMessageBox(_window(parent))
     plain_message(box)                              # (messages hold file names: text, never HTML)
     box.setWindowTitle(title)
-    box.setText(message)
+    box.setText(breakable(message))
     box.setIcon(QMessageBox.Icon.Warning if danger else QMessageBox.Icon.Question)
     ok = box.addButton(ok_text, QMessageBox.ButtonRole.AcceptRole)
     box.addButton(QMessageBox.StandardButton.Cancel)
@@ -100,7 +93,7 @@ def confirm(parent, title: str, message: str, ok_text: str = "OK", danger: bool 
 def info(parent, title: str, message: str) -> None:
     box = QMessageBox(QMessageBox.Icon.Information, title, "", QMessageBox.StandardButton.Ok, _window(parent))
     plain_message(box)
-    box.setText(message)
+    box.setText(breakable(message))
     box.exec()
 
 
@@ -110,7 +103,7 @@ def show_errors(parent, title: str, errors: List[str]) -> None:
     box.setWindowTitle(title)
     box.setIcon(QMessageBox.Icon.Warning)
     box.setText(title)
-    box.setInformativeText("\n".join(errors[:8]) + (f"\n… and {len(errors) - 8} more" if len(errors) > 8 else ""))
+    box.setInformativeText(breakable("\n".join(errors[:8])) + (f"\n… and {len(errors) - 8} more" if len(errors) > 8 else ""))
     if len(errors) > 8:
         box.setDetailedText("\n".join(errors[:2000]))
     box.exec()
@@ -123,7 +116,7 @@ def ask_conflict(parent, src, dst) -> Tuple[str, bool]:
     plain_message(box)
     box.setWindowTitle("File already exists")
     box.setIcon(QMessageBox.Icon.Question)
-    box.setText(f"“{dst.name}” already exists in this folder.")
+    box.setText(breakable(f"“{dst.name}” already exists in this folder."))
 
     def describe(e) -> str:
         return ("" if e.is_dir else human_size(e.size) + ", ") + "modified " + human_time(e.mtime)
@@ -213,119 +206,3 @@ class ConnectionDialog(QDialog):
 
     def run(self) -> Optional[dict]:
         return self.result_data if self.exec() == QDialog.DialogCode.Accepted else None
-
-
-# ---------------------------------------------------------------------------
-class PropertiesDialog(QDialog):
-    """Non-modal info window. Folder sizes and checksums are computed in the background."""
-
-    def __init__(self, parent, ctx, entries) -> None:
-        super().__init__(_window(parent))
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.ctx = ctx
-        self.token = CancelToken()
-        title = entries[0].name if len(entries) == 1 else f"{len(entries)} items"
-        self.setWindowTitle(f"Properties — {title}")
-        self.grid = QGridLayout()
-        self.grid.setColumnStretch(1, 1)
-        self.rows = 0
-        layout = QVBoxLayout(self)
-        header = QLabel()
-        header.setPixmap(ctx.icons.for_entry(entries[0]).pixmap(48, 48))
-        layout.addWidget(header)
-        layout.addLayout(self.grid)
-        self.hash_label = None
-        if len(entries) == 1:
-            e = entries[0]
-            self._row("Name", e.name)
-            self._row("Type", e.type_label + (" (link)" if e.is_link else ""))
-            self._row("Location", e.parent or "")
-            self.size_label = self._row("Size", "calculating…" if e.is_dir else f"{human_size(e.size)} ({e.size:,} bytes)")
-            self._row("Modified", human_time(e.mtime))
-            root = ctx.cloud.find(e.path)
-            state = cloud.effective_state(e.cloud, root is not None, root.reports_local if root else False)
-            if state != cloud.NONE:
-                self._row("Cloud", f"{root.label if root else 'Cloud'} — {cloud.LABELS[state].lower()}")
-            self.cloud_only = state == cloud.ONLINE
-            if ctx.vfs.resolve(e.path).is_local:
-                try:
-                    st = os.stat(e.path)
-                    self._row("Accessed", human_time(st.st_atime))
-                    self._row("Created" if os.name == "nt" else "Changed", human_time(st.st_ctime))
-                    self._row("Permissions", stat_mod.filemode(st.st_mode))
-                except OSError:
-                    pass
-                if not e.is_dir:
-                    self.hash_label = self._row("SHA-256", "")
-                    btn = QPushButton("Calculate checksum")
-                    btn.clicked.connect(lambda: self._checksum(e.path))
-                    layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
-        else:
-            self._row("Items", f"{len(entries):,}")
-            self.size_label = self._row("Total size", "calculating…")
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.close)
-        layout.addStretch(1)
-        layout.addWidget(buttons)
-        self._compute_size(entries)
-        self.resize(480, self.sizeHint().height())
-
-    def _row(self, label: str, value: str) -> QLabel:
-        key = QLabel(label + ":", objectName="Dim")
-        val = QLabel(value)
-        val.setWordWrap(True)
-        val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.grid.addWidget(key, self.rows, 0, Qt.AlignmentFlag.AlignTop)
-        self.grid.addWidget(val, self.rows, 1)
-        self.rows += 1
-        return val
-
-    def _compute_size(self, entries) -> None:
-        from ..services.walker import folder_size
-        counted = set(outermost(e.path for e in entries))         # (a file in a selected folder: counted once)
-        entries = [e for e in entries if e.path in counted]
-        dirs = [e for e in entries if e.is_dir]
-        file_bytes = sum(e.size for e in entries if not e.is_dir)
-        if not dirs:
-            if len(entries) > 1:
-                self.size_label.setText(f"{human_size(file_bytes)} ({file_bytes:,} bytes)")
-            return
-        post = self.ctx.dispatcher.post
-        last = [0.0]
-
-        def progress(total, files, folders) -> None:          # worker thread
-            if time.monotonic() - last[0] > 0.2:
-                last[0] = time.monotonic()
-                post(self._show_size, total + file_bytes, files, folders, False)
-
-        def work():
-            totals = [0, 0, 0]
-            for d in dirs:
-                b, f, fo = folder_size(self.ctx.vfs.resolve(d.path), d.path, self.token, progress)
-                totals = [totals[0] + b, totals[1] + f, totals[2] + fo]
-            return totals
-
-        self.ctx.runner.submit(work, pool="misc", token=self.token,
-                               on_done=lambda t: self._show_size(t[0] + file_bytes, t[1], t[2], True))
-
-    def _show_size(self, total: int, files: int, folders: int, final: bool) -> None:
-        if not self.token.cancelled:
-            suffix = "" if final else " …"
-            self.size_label.setText(f"{human_size(total)} ({total:,} bytes) — {files:,} files, {folders:,} folders{suffix}")
-
-    def _checksum(self, path: str) -> None:
-        from ..services.hashing import sha256_file
-        if getattr(self, "cloud_only", False) and not confirm(
-                self, "Download file?", "This file is only in the cloud. Calculating its checksum will "
-                "download it to this device first.", "Download && calculate"):
-            return
-        self.hash_label.setText("calculating…")
-        # Hashing is CPU work: run it in a separate PROCESS so the UI never stutters.
-        self.ctx.runner.submit(sha256_file, path, pool="process", token=self.token,
-                               on_done=self.hash_label.setText,
-                               on_error=lambda e: self.hash_label.setText(str(e)))
-
-    def closeEvent(self, event) -> None:
-        self.token.cancel()
-        super().closeEvent(event)
-

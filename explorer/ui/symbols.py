@@ -673,6 +673,30 @@ def _pin(c: Canvas) -> None:
     c.line((8, 9.3), (8, 14.5))
 
 
+@shape("checksum")
+def _checksum(c: Canvas) -> None:
+    c.line((2.5, 5), (11, 5))
+    c.line((2, 9), (8, 9))
+    c.line((5.6, 2), (4.2, 12))
+    c.line((9.6, 2), (9, 6.6))
+    c.line((8.2, 11.4), (10.4, 13.8), (14.4, 8.8))
+
+
+@shape("tag")
+def _tag(c: Canvas) -> None:
+    c.poly((1.75, 2.5), (8, 2.5), (14.25, 8.5), (8.25, 14), (1.75, 8.2))
+    c.dot(5, 5.8, 1.0)
+
+
+@shape("branch")
+def _branch(c: Canvas) -> None:
+    c.circle(4.5, 3.6, 1.6)                      # one line of commits, and another that leaves it
+    c.circle(4.5, 12.4, 1.6)
+    c.circle(11.5, 5.1, 1.6)
+    c.line((4.5, 5.4), (4.5, 10.6))
+    c.curve((11.5, 6.9), ((11.5, 9.3), (4.5, 7.6), (4.5, 10.4)))
+
+
 @shape("unpin")
 def _unpin(c: Canvas) -> None:
     _pin(c)

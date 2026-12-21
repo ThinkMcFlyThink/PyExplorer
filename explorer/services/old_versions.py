@@ -24,7 +24,7 @@ from typing import Callable, Dict, Optional, Set
 
 from ..core.paths import hide, name_of, separators
 from .disk_kind import NETWORK, disk_of
-from .platform_ops import has_trash, move_to_trash
+from . import trash
 from .safe_replace import free_path
 
 TRASH, FOLDER, NOWHERE = "trash", "folder", "none"
@@ -43,7 +43,7 @@ class OldVersions:
     def uses_trash(self, fs, root: str) -> bool:
         known = self._trashes.get(root)
         if known is None:
-            known = self._trashes[root] = self.how == TRASH and fs.is_local and fs.can_trash and has_trash(root) and \
+            known = self._trashes[root] = self.how == TRASH and fs.is_local and fs.can_trash and trash.has_trash(root) and \
                 disk_of(root).kind != NETWORK
         return known
 
@@ -65,7 +65,7 @@ class OldVersions:
                 fs.remove_file(path)
             return ""
         if self.uses_trash(fs, root):
-            move_to_trash(path)
+            trash.put(path)
             return ""
         parts = [p for p in _below(path, root).replace("\\", "/").split("/") if p]
         if self.how == TRASH:

@@ -43,6 +43,7 @@ class SearchSpec:
     modified_before: Optional[float] = None
     include_hidden: bool = False
     exclude: List[str] = field(default_factory=list)      # folder names to skip, e.g. node_modules
+    tags: List[str] = field(default_factory=list)         # has any of these (core/tags.py)
     max_results: int = 250_000
 
     @property
@@ -51,7 +52,20 @@ class SearchSpec:
         the Search tab waits for the user to type something first)."""
         return not (self.name.strip() or self.content or self.extensions or self.size_min is not None
                     or self.size_max is not None or self.modified_after is not None
-                    or self.modified_before is not None or self.kind != "all")
+                    or self.modified_before is not None or self.kind != "all" or self.tags)
+
+    def accepts(self, entry) -> bool:
+        """The filters, for one entry. (Over an index they are asked of its arrays: services/search.py.)"""
+        parts = set(entry.path.replace("\\", "/").lower().split("/"))
+        return not (
+            (self.kind == "files" and entry.is_dir) or (self.kind == "folders" and not entry.is_dir)
+            or (not self.include_hidden and (entry.hidden or any(p.startswith(".") and len(p) > 1 for p in parts)))
+            or (self.extensions and (entry.is_dir or entry.ext not in {e.lower() for e in self.extensions}))
+            or (self.size_min is not None and (entry.is_dir or entry.size < self.size_min))
+            or (self.size_max is not None and (entry.is_dir or entry.size > self.size_max))
+            or (self.modified_after is not None and int(entry.mtime) < int(self.modified_after))
+            or (self.modified_before is not None and int(entry.mtime) > int(self.modified_before))
+            or any(n.lower() in parts for n in self.exclude))
 
     def to_dict(self) -> dict:
         return asdict(self)

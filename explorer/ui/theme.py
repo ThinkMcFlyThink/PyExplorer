@@ -264,7 +264,7 @@ class ThemeManager:
                                 border-bottom: 1px solid {p['utility_line']}; }}
         QLabel#UtilityTitle {{ color: {p['fg']}; background: transparent; }}
         QLabel#UtilitySubtitle {{ color: {p['fg_dim']}; background: transparent; }}
-        QFrame#UtilityPanel {{ background: {p['surface']}; border: none; border-bottom: {line}; }}
+        QFrame#UtilityPanel, QFrame#PlaceBar {{ background: {p['surface']}; border: none; border-bottom: {line}; }}
         QFrame#UtilityFooter {{ background: {p['surface']}; border: none; border-top: {line}; }}
         QLabel#UtilitySection {{ color: {p['fg_dim']}; font-weight: bold; background: transparent; }}
         QFrame#LocationChip {{ background: {p['surface2']}; border: {line}; border-radius: {m['control'] // 2 - 2}px; }}

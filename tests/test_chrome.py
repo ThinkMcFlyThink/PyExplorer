@@ -264,7 +264,7 @@ spin(timeout=0.2)
 check(main.width() == 900, "a long message doesn't make the window wider")
 from PySide6.QtWidgets import QLabel  # noqa: E402
 label = main.statusBar().message
-check("…" in QLabel.text(label) and label.toolTip() == label.full_text() and label.full_text().endswith("with VLC"),
+check("…" in QLabel.text(label) and label.toolTip() == label.text() and label.text().endswith("with VLC"),
       "...it is shortened, the full text in its tooltip")
 # Regression: the item count is set after the bar is laid out; the label kept its empty
 # width (4 px) and showed nothing.
@@ -272,7 +272,7 @@ tab = ctx.commands.active_tab()
 tab.view.clearSelection()
 spin(timeout=0.2)
 info = main.statusBar().info
-check(info.full_text().endswith("items") and QLabel.text(info) == info.full_text() and info.isVisible(),
+check(info.text().endswith("items") and QLabel.text(info) == info.text() and info.isVisible(),
       f"the item count shows in full on the left ({QLabel.text(info)!r}, {info.width()} px)")
 
 print("the Badges column")
@@ -388,7 +388,7 @@ spin(lambda: tab.view is not None and tab.view.mode == "details")
 header = tab.view.column_header()
 popup = ColumnsPopup(tab.view.column_layout(), tab.view)
 listing = popup.list
-check(listing.order() == ["modified", "badges", "name", "size", "type", "status"],
+check(listing.order() == ["modified", "badges", "name", "size", "type", "tags", "status"],
       "right-click a header: the columns in their order, Name among them")
 popup.close()
 ctx.settings.set("view.visible_columns", ["name", "modified", "badges", "size", "type"])
@@ -396,7 +396,7 @@ spin(timeout=0.2)
 check(header.visualIndex(0) == 0, "...and back to the front")
 popup = ColumnsPopup(tab.view.column_layout(), tab.view)
 listing = popup.list
-check(listing.order() == ["name"] + [c for c in ctx.settings.get("view.visible_columns") if c != "name"] + ["status"],
+check(listing.order() == ["name"] + [c for c in ctx.settings.get("view.visible_columns") if c != "name"] + ["tags", "status"],
       "...shown ones first, as they are, then the others")
 
 

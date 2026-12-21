@@ -16,14 +16,14 @@ from __future__ import annotations
 
 from typing import List
 
-from PySide6.QtCore import QRect, Qt, QTimer
+from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeView
 
 from ...core.events import Topics
 from .base import _ACTIVE_I, _ENABLED_I, _SELECTED_I, CellRect, ViewBehaviour
-OPTIONAL_COLUMNS = ["badges", "size", "type", "modified", "status"]
-DEFAULT_ORDER = ["name", "badges", "size", "type", "modified", "status"]
+OPTIONAL_COLUMNS = ["badges", "tags", "size", "type", "modified", "status"]
+DEFAULT_ORDER = ["name", "badges", "size", "type", "modified", "tags", "status"]
 
 
 def file_view_columns(visible: List[str]):
@@ -119,14 +119,14 @@ class _ColumnsMixin:
     def update_sort_indicator(self) -> None:
         if self.model() is None:
             return
-        key = self.ctx.settings.get("view.sort_key", "name")
-        order = Qt.SortOrder.DescendingOrder if self.ctx.settings.get("view.sort_reverse") else Qt.SortOrder.AscendingOrder
+        key, reverse = self.host.sort_order()[:2]
+        order = Qt.SortOrder.DescendingOrder if reverse else Qt.SortOrder.AscendingOrder
         cols = self.columns()
         self.column_header().setSortIndicator(cols.index(key) if key in cols else -1, order)
 
     def _on_header_clicked(self, section: int) -> None:
         cols = self.columns()
-        if 0 <= section < len(cols) and cols[section] not in ("location", "status", "badges"):
+        if 0 <= section < len(cols) and cols[section] not in ("location", "status", "badges", "tags"):
             self.host.on_view_sort(cols[section])
         QTimer.singleShot(0, self.update_sort_indicator)    # undo Qt's own indicator flip
 
@@ -193,6 +193,12 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         self.connect_model(model.modelReset, self.apply_column_widths)
         self.apply_column_widths()
 
+    def prepare_headings(self) -> None:
+        self.clearSpans()
+        columns = self.model().columnCount()
+        for row in self.model().headings if columns > 1 else ():
+            self.setSpan(row, 0, 1, columns)                # a heading takes the whole row
+
     def apply_zoom(self) -> None:
         super().apply_zoom()
         line = QFontMetrics(self.font()).height()
@@ -252,8 +258,12 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         font, metrics, decoration = self.font(), self.fontMetrics(), self.iconSize().width()
         base_state = _ENABLED_I | (_ACTIVE_I if self.isActiveWindow() else 0)
         hover_row = self._hover_row
+        headings = model.heading_rows
         for row in range(first, last + 1):
             y, height = vertical.sectionViewportPosition(row), vertical.sectionSize(row)
+            if row in headings:
+                delegate.draw_heading(self, painter, QRect(span_left, y, span_width, height), model.entry(model.index(row, 0)), row == hover_row)
+                continue
             if alternate is not None and row % 2:
                 painter.fillRect(QRect(span_left, y, span_width, height), alternate)
             if row == hover_row and not selection.isSelected(model.index(row, 0)):
@@ -274,7 +284,10 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
             return self.currentIndex()
         model = self.model()
         if action in (CA.MoveHome, CA.MoveEnd) and model is not None and model.rowCount() > 0:
-            return model.index(0 if action == CA.MoveHome else model.rowCount() - 1, 0)
+            row = 0 if action == CA.MoveHome else model.rowCount() - 1
+            if row in model.heading_rows:
+                row = self._beyond_heading(row, 1 if action == CA.MoveHome else -1) or row
+            return model.index(row, 0)
         index = super().moveCursor(action, modifiers)
         return index.siblingAtColumn(0) if index.isValid() else index
 
@@ -315,6 +328,10 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
     def apply_zoom(self) -> None:
         super().apply_zoom()
         self.doItemsLayout()
+
+    def prepare_headings(self) -> None:
+        for row in self.model().headings:
+            self.setFirstColumnSpanned(row, QModelIndex(), True)
 
     # -- expanded folders ----------------------------------------------------------
     def _on_expanded(self, index) -> None:

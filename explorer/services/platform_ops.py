@@ -1,10 +1,7 @@
 """
 Things that work differently on Windows, macOS and Linux:
-opening a file with its default app, opening an external terminal,
-and moving files to the recycle bin / trash.
-
-If the optional ``send2trash`` package is installed it is used for the
-trash; otherwise we use built-in implementations for each OS.
+opening a file with its default app and opening an external terminal.
+(The trash: services/trash.py.)
 """
 from __future__ import annotations
 
@@ -13,18 +10,11 @@ import shlex
 import shutil
 import subprocess
 import time
-from datetime import datetime
-from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote
 
 from ..core.paths import make_private, private_dir, prune
 from ..core.platform_info import IS_MAC, IS_WINDOWS, NO_WINDOW
-
-try:
-    from send2trash import send2trash as _send2trash
-except ImportError:
-    _send2trash = None
 
 
 def _spawn(args, cwd: Optional[str] = None) -> None:
@@ -182,87 +172,6 @@ def open_external_terminal(directory: str, preferred: str = "", program: str = "
             _spawn(args, cwd=directory)
             return
     raise OSError("No terminal emulator found")
-
-
-# -- trash -----------------------------------------------------------------------
-_DRIVE_FIXED = 3
-
-
-def has_trash(path: str) -> bool:
-    """Does the trash keep what is deleted at this local path? Windows has a Recycle Bin on built-in
-    drives only: on a stick, a memory card or a network drive "move it to the Recycle Bin" deletes it
-    for good, without a word. (Linux and macOS say so when they can't.)"""
-    if not IS_WINDOWS:
-        return True
-    import ctypes
-    drive = os.path.splitdrive(os.path.abspath(path))[0]
-    try:
-        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == _DRIVE_FIXED
-    except (AttributeError, OSError):
-        return False
-
-
-def _trash_windows(path: str) -> None:
-    import ctypes
-    from ctypes import wintypes
-
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
-                    ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
-                    ("fFlags", ctypes.c_uint16), ("fAnyOperationsAborted", wintypes.BOOL),
-                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
-
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_NOERRORUI = 3, 0x40, 0x10, 0x4, 0x400
-    op = SHFILEOPSTRUCTW()
-    op.wFunc = FO_DELETE
-    op.pFrom = os.path.abspath(path) + "\0"            # must be double-NUL terminated
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-    if result != 0:
-        raise OSError(f"Could not move to Recycle Bin (error {result})")
-
-
-def _trash_freedesktop(path: str) -> None:
-    """The freedesktop.org Trash spec: move to ~/.local/share/Trash/files and
-    write a .trashinfo file so the desktop's trash can restore it."""
-    trash = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "Trash"
-    files, info = trash / "files", trash / "info"
-    files.mkdir(parents=True, exist_ok=True)
-    info.mkdir(parents=True, exist_ok=True)
-    name = os.path.basename(path.rstrip("/"))
-    target, n = name, 1
-    while (files / target).exists() or (info / f"{target}.trashinfo").exists():
-        n += 1
-        target = f"{name}.{n}"
-    (info / f"{target}.trashinfo").write_text(
-        "[Trash Info]\nPath={}\nDeletionDate={}\n".format(
-            quote(os.path.abspath(path)), datetime.now().strftime("%Y-%m-%dT%H:%M:%S")),
-        encoding="utf-8")
-    try:
-        os.rename(path, files / target)      # only works on the same disk
-    except OSError:
-        (info / f"{target}.trashinfo").unlink(missing_ok=True)
-        raise
-
-
-def move_to_trash(path: str) -> None:
-    if _send2trash is not None:
-        _send2trash(path)
-        return
-    if IS_WINDOWS:
-        _trash_windows(path)
-    elif IS_MAC:
-        # The path is handed to the script as an ARGUMENT, never written into its text: a name
-        # holding a quote (allowed on a Mac) would otherwise end the string and add commands.
-        subprocess.run(["osascript", "-e", "on run argv", "-e",
-                        'tell application "Finder" to delete (POSIX file (item 1 of argv))', "-e", "end run",
-                        os.path.abspath(path)], check=True, capture_output=True, timeout=30)
-    else:
-        if shutil.which("gio"):
-            result = subprocess.run(["gio", "trash", path], capture_output=True, timeout=60)
-            if result.returncode == 0:
-                return
-        _trash_freedesktop(path)
 
 
 _pruned_downloads = False

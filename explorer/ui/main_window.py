@@ -157,6 +157,8 @@ class MainWindow(QMainWindow):
         """The window title names the current folder (handy in the taskbar and window switcher)."""
         title = getattr(tab, "title", "") if tab is not None else ""
         self.setWindowTitle(f"{title} — {APP_NAME}" if title else APP_NAME)
+        if self.ctx.actions is not None:
+            self.ctx.actions.sync_checks()               # (some are of the tab: "Changes only")
 
     # -- terminal / sidebar ----------------------------------------------------
     @property

@@ -228,6 +228,7 @@ class InfoPanel(QWidget):
             bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.active and self.refresh(force=True, keep_cache=True)),
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting),
             bus.subscribe(Topics.FS_CHANGED, self._on_fs_changed),
+            bus.subscribe(Topics.TAGS_CHANGED, lambda **_: self.active and self._refresh_timer.start()),
         ]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
         self._set_actions(False, False)

@@ -53,9 +53,11 @@ DEFAULTS: Dict[str, Any] = {
         "folders_first": True,
         "sort_key": "name",       # name | size | type | modified
         "sort_reverse": False,
+        "group_by": "none",       # none | name | type | size | modified | tags (core/grouping.py)
+        "trash_sort": ["deleted", True],   # the trash has an order of its own: (column, descending)
         # Column widths (pixels) for details/tree views.
         "columns": {"name": 360, "badges": 56, "size": 90, "type": 140, "modified": 150, "status": 170, "location": 320,
-                    "match": 380},
+                    "match": 380, "origin": 270, "deleted": 150, "tags": 150},
         "visible_columns": ["name", "badges", "size", "type", "modified"],   # "badges": pin, cloud, link marks
         "thumbnails": True,
         "list_cell_width": 240,
@@ -79,7 +81,7 @@ DEFAULTS: Dict[str, Any] = {
         # Where each utility opens: window (its own, the default) | tab. Its button moves it any time.
         # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
         "search": "window", "rename": "window", "history": "window", "activity": "window",
-        "settings": "window", "usage": "window", "duplicates": "window",
+        "settings": "window", "usage": "window", "duplicates": "window", "checksums": "window",
         "sync": "panels",         # panels (in place of them: it needs the width) | window
         "geometry": {},           # each window's size and place
     },
@@ -119,6 +121,9 @@ DEFAULTS: Dict[str, Any] = {
         "live": True,             # search as you type
         "max_results": 250_000,   # a search stops listing after this many results
     },
+    "git": {
+        "enabled": True,          # the branch in the address bar, and marks on changed files (services/git.py)
+    },
     "lists": {},                  # each utility list's columns: {list: {order, hidden, widths}} (ui/columns.py)
     "duplicates": {
         # Duplicates (ui/duplicates/): what you set in it, remembered.
@@ -152,6 +157,12 @@ DEFAULTS: Dict[str, Any] = {
     "usage": {
         # Disk usage (ui/utility/usage_tab.py).
         "share_index": True,      # read folders through the search indexes: what one has read, the other reuses
+    },
+    "checksums": {
+        "algorithm": "sha256",    # what a new list is made with (services/checksums.OFFERED)
+    },
+    "tags": {
+        "in_files": True,         # written into the files too, as Dolphin and Finder do it (Linux, macOS)
     },
     "transfers": {
         # PyExplorer's own copy/move (services/transfer_engine.py + the transfer window).

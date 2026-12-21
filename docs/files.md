@@ -8,10 +8,10 @@ Copying and moving have a page of their own: [Transfers](transfers.md).
 | **Copy / move to the other panel** | Shift+F5 / Shift+F6 |
 | **Duplicate** | Ctrl+D: a copy next to each selected item, as "photo (2).jpg" |
 | **Rename** | F2. With several items selected, the [Rename](rename.md) utility opens |
-| **Delete** | Delete moves to the trash, Shift+Delete deletes for good |
+| **Delete** | Delete moves to the [trash](trash.md), from where it can be restored. Shift+Delete deletes for good |
 | **New** | A folder (Ctrl+Shift+N), an empty file, or a [Pod](pods.md) |
 | **Copy path** | Ctrl+Shift+C |
-| **Properties** | Alt+Return: sizes of folders, and a SHA-256 checksum |
+| **Properties** | Alt+Return: sizes of folders, a SHA-256 checksum, and the [permissions and owner](permissions.md) |
 
 If a name is already taken you are asked: replace, skip or keep both. Most of it can be undone in the
 [History](history-and-activity.md).
@@ -50,4 +50,4 @@ application is known for asks by itself.
 
 ---
 
-← [Tabs, panels and windows](panels-and-tabs.md) · [All pages](README.md) · [Sidebar and drives](drives.md) →
+← [Tabs, panels and windows](panels-and-tabs.md) · [All pages](README.md) · [The trash](trash.md) →

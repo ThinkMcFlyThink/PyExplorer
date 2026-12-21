@@ -41,9 +41,10 @@ def _custom_pages() -> Dict[str, Callable]:
     from .keyboard import KeyboardPage
     from .logins import LoginsPage
     from .terminal_colours import TerminalColoursPage
+    from .tags_page import TagsPage
     from .toolbar_page import ToolbarPage
     return {"keyboard": KeyboardPage, "toolbar": ToolbarPage, "logins": LoginsPage,
-            "terminal_colours": TerminalColoursPage}
+            "terminal_colours": TerminalColoursPage, "tags": TagsPage}
 
 
 class SettingRow(QFrame):

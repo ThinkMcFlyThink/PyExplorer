@@ -30,6 +30,7 @@ from ...core.formatting import human_time, plural
 from ...core.paths import folder_of, name_of
 from ...core.platform_info import home
 from ..columns import manage_columns, sort_spec, sorted_by
+from ..elided_label import path_columns
 from .base import UtilityTab
 
 
@@ -133,7 +134,7 @@ class HistoryModel(QAbstractItemModel):
             details = f"{where(src_dirs)}  →  {where(dst_dirs)}"
         elif rec.kind == "copy":
             details = f"to {where(dst_dirs)}" if src_dirs != dst_dirs else f"in {where(dst_dirs)} (duplicate)"
-        elif rec.kind == "create":
+        elif rec.kind in ("create", "access"):
             details = f"in {where(dst_dirs)}"
         else:
             details = f"from {where(src_dirs)}"
@@ -233,7 +234,7 @@ class HistoryModel(QAbstractItemModel):
 # The tab
 # ---------------------------------------------------------------------------
 SHOW = (("all", "Everything"), ("undoable", "What can be undone"), ("rename", "Renames"), ("move", "Moves"),
-        ("copy", "Copies"), ("create", "New items"), ("deleted", "Deletes"))
+        ("copy", "Copies"), ("create", "New items"), ("deleted", "Deletes"), ("access", "Permissions"))
 
 
 class HistoryTab(UtilityTab):
@@ -300,6 +301,7 @@ class HistoryTab(UtilityTab):
         self.tree.selectionModel().selectionChanged.connect(lambda *_: self._update_buttons())
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
         manage_columns(self.tree, self.ctx, "history", widths=dict(enumerate((170, 300, 360, 130, 190))), stretch=2)
+        path_columns(self.tree, (2,), Qt.TextElideMode.ElideRight)
         body.addWidget(self.tree, 1)
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo_selected,
                   context=Qt.ShortcutContext.WidgetWithChildrenShortcut)

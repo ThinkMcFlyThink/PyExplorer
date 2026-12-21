@@ -46,7 +46,7 @@ class FlowLayout(QLayout):
                      max((s.height() for s in sizes), default=0))
 
     def minimumSize(self) -> QSize:
-        sizes = [i.minimumSize().expandedTo(i.sizeHint()) for i in self._items if not i.isEmpty()]
+        sizes = [QSize(i.minimumSize().width(), i.sizeHint().height()) for i in self._items if not i.isEmpty()]
         return QSize(max((s.width() for s in sizes), default=0), max((s.height() for s in sizes), default=0))
 
     def _place(self, rect: QRect, move: bool) -> int:
@@ -55,6 +55,8 @@ class FlowLayout(QLayout):
             if item.isEmpty():                               # (hidden)
                 continue
             size = item.sizeHint()
+            if size.width() > rect.width():                  # (wider than the whole line: what it can do without goes)
+                size.setWidth(max(item.minimumSize().width(), rect.width()))
             if x > rect.x() and x + size.width() > rect.right() + 1:
                 x, y, line = rect.x(), y + line + self.spacing(), 0
             if move:

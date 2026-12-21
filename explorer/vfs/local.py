@@ -118,6 +118,9 @@ class LocalFileSystem(FileSystem):
             entry.cloud = state_from_stat(st)
         return entry
 
+    def changed_at(self, path: str) -> object:
+        return os.stat(path).st_mtime
+
     # -- paths ---------------------------------------------------------------
     def join(self, folder: str, name: str) -> str:
         return os.path.join(folder, name)
@@ -173,6 +176,18 @@ class LocalFileSystem(FileSystem):
             os.chmod(dst, stat_mod.S_IMODE(st.st_mode) | stat_mod.S_IRUSR | stat_mod.S_IWUSR)
         except OSError:
             pass
+
+    has_access = not IS_WINDOWS
+
+    def read_access(self, path: str) -> Tuple[int, int, int]:
+        st = os.stat(path)
+        return st.st_mode, st.st_uid, st.st_gid
+
+    def set_mode(self, path: str, mode: int) -> None:
+        os.chmod(path, mode)
+
+    def set_owner(self, path: str, uid: int, gid: int) -> None:
+        os.chown(path, uid, gid)
 
     def remove_file(self, path: str) -> None:
         os.remove(path)

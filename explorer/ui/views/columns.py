@@ -100,6 +100,7 @@ class _SideColumn(QListView):
         self.setItemDelegate(_RowDelegate(self))
         self.model_ = FileModel(owner.ctx, self)
         self.model_.set_columns(["name"])
+        self.model_.shows_git = True
         self.setModel(self.model_)
 
     def show_folder(self, folder: Optional[str], entries: List[FileEntry], highlight: Optional[str]) -> None:
@@ -229,7 +230,7 @@ class ColumnsView(ViewBehaviour, QListView):
         else:
             super().paintEvent(event)
 
-    def fixed_item_size(self) -> QSize:           # (FileDelegate: every row the same)
+    def fixed_item_size(self, _index=None) -> QSize:           # (FileDelegate: every row the same)
         return QSize(max(16, self.viewport().width()), self.row_height())
 
     def apply_zoom(self) -> None:

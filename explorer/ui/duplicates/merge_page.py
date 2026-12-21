@@ -43,7 +43,7 @@ from ...core.tasks import Cancelled, CancelToken, Pause
 from ...services import duplicates as dup
 from ...services.hashing import FASTEST_NAME
 from ..columns import manage_columns, sort_spec, sorted_by
-from ..elided_label import ElidedLabel
+from ..elided_label import ElidedLabel, PathLabel
 from ..segments import Segments
 from ..treemap import Block, Look, Treemap
 from .common import Bar, Swatch, colours, guarded, long_date, short_date
@@ -626,21 +626,20 @@ class MergePage(QWidget):
         back = QPushButton("‹ Matching folders", self)
         back.setToolTip("Back to the list of matching folders (nothing is changed)")
         back.clicked.connect(self.back.emit)
-        self.where = QLabel("", self)
+        self.where = ElidedLabel("", self)
         bold = QFont(self.where.font())
         bold.setBold(True)
         self.where.setFont(bold)
-        self.together = QLabel("", self, objectName="Dim")
+        self.together = ElidedLabel("", self, objectName="Dim", mode=Qt.TextElideMode.ElideRight)
+        self.together.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         crumb.addWidget(back)
-        crumb.addWidget(self.where)
-        crumb.addStretch(1)
-        crumb.addWidget(self.together)
+        crumb.addWidget(self.where, 2)
+        crumb.addWidget(self.together, 3)
         body.addLayout(crumb)
 
         # -- a card per copy ----------------------------------------------------------------------------------
-        self.cards_title = QLabel("", self)
+        self.cards_title = ElidedLabel("", self, mode=Qt.TextElideMode.ElideRight)
         self.cards_title.setContentsMargins(12, 2, 12, 0)
-        self.cards_title.setWordWrap(True)
         body.addWidget(self.cards_title)
         self.cards_area = QScrollArea(self)
         self.cards_area.setWidgetResizable(True)
@@ -717,7 +716,7 @@ class MergePage(QWidget):
         brow.setContentsMargins(12, 2, 12, 6)
         self.busy_bar = QProgressBar(self.busy, textVisible=False, minimum=0, maximum=1000)
         self.busy_bar.setFixedWidth(160)
-        self.busy_label = QLabel("", self.busy, objectName="Dim")
+        self.busy_label = ElidedLabel("", self.busy, objectName="Dim")
         self.busy_pause = QPushButton("Pause", self.busy)
         self.busy_pause.setCheckable(True)
         self.busy_pause.toggled.connect(self._pause_checking)
@@ -766,9 +765,10 @@ class MergePage(QWidget):
         self.filters.set_current(self.view_filter)
         self.filters.chosen.connect(self._filter)
         frow.addWidget(self.filters)
-        frow.addStretch(1)
-        self.hint = QLabel("", self, objectName="Dim")
-        frow.addWidget(self.hint)
+        frow.addSpacing(12)
+        self.hint = ElidedLabel("", self, objectName="Dim", mode=Qt.TextElideMode.ElideRight)
+        self.hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        frow.addWidget(self.hint, 1)
         plan.addLayout(frow)
 
         # -- the table ----------------------------------------------------------------------------------------------
@@ -792,11 +792,10 @@ class MergePage(QWidget):
         mbar.setContentsMargins(12, 6, 12, 6)
         self.map_btn = QPushButton("", self)
         self.map_btn.clicked.connect(self._toggle_map)
-        self.map_title = QLabel("", self)
+        self.map_title = ElidedLabel("", self)
         self.map_title.setFont(bold)
         mbar.addWidget(self.map_btn)
-        mbar.addWidget(self.map_title)
-        mbar.addStretch(1)
+        mbar.addWidget(self.map_title, 1)
         self.swatches = {k: Swatch(t, self) for k, t in (("same", "Already there"), ("copy", "Copied in"),
                                                           ("diff", "Different"), ("moved", "Renamed or moved"),
                                                           ("ign", "Ignored"))}
@@ -809,7 +808,7 @@ class MergePage(QWidget):
         self.treemap = MergeTreemap(self)
         self.treemap.picked.connect(self.open_panel)
         plan.addWidget(self.treemap, 2)
-        self.map_info = QLabel("", self, objectName="Dim")
+        self.map_info = ElidedLabel("", self, objectName="Dim")
         self.map_info.setContentsMargins(12, 2, 12, 2)
         plan.addWidget(self.map_info)
 
@@ -851,11 +850,11 @@ class MergePage(QWidget):
         v.setSpacing(0)
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 6, 12, 6)
-        self.preview_title = QLabel("", page)
+        self.preview_title = ElidedLabel("", page)
         bold = QFont(self.preview_title.font())
         bold.setBold(True)
         self.preview_title.setFont(bold)
-        bar.addWidget(self.preview_title)
+        bar.addWidget(self.preview_title, 1)
         bar.addSpacing(12)
         modes = QHBoxLayout()
         modes.setSpacing(2)
@@ -868,7 +867,7 @@ class MergePage(QWidget):
             modes.addWidget(b)
             self.mode_buttons[mode] = b
         bar.addLayout(modes)
-        bar.addStretch(1)
+        bar.addSpacing(24)
         self.ink_swatches = {k: Swatch(t, page) for k, t in (
             ("copy", "Copied in, or a new folder"), ("diff", "Differs in the copies (the version kept, or one to choose)"),
             ("ign", "Ignored"), ("same", "Already there, unchanged"))}
@@ -1218,7 +1217,7 @@ class MergePage(QWidget):
             letter = QLabel(dup.LETTERS[i], card, objectName="MergeLetter")
             letter.setAlignment(Qt.AlignmentFlag.AlignCenter)
             letter.setFixedWidth(20)
-            path = ElidedLabel(root, card)
+            path = PathLabel(root, card)
             path.setToolTip(root)
             keep = QPushButton("Merge into this copy", card)
             keep.clicked.connect(lambda _c=False, n=i: self.set_target(n))

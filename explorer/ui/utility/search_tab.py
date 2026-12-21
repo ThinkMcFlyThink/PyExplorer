@@ -28,8 +28,8 @@ from typing import List, Optional
 
 from PySide6.QtCore import QDate, QDateTime, QEvent, QObject, QSize, Qt, QTime, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog, QFrame,
-                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QToolButton,
-                               QVBoxLayout, QWidget)
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
@@ -37,8 +37,10 @@ from ...core.folder_model import FolderModel
 from ...core.formatting import ago, plural
 from ...core.paths import is_inside, name_of
 from ...core.platform_info import home
-from ...core.query import QUERY_HELP, QueryError
+from ...core.query import QUERY_HELP, QueryError, wanted_tags
 from ...core.search_spec import DAY, SIZE_UNITS, SearchSpec, parse_extensions, parse_names
+from ..elided_label import ElidedLabel
+from ..flow_layout import FlowLayout
 from ..models.file_model import FileModel
 from ..views.host import ViewHost
 from .base import UtilityTab
@@ -79,7 +81,10 @@ class LocationChip(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(10, 1, 3, 1)
         row.setSpacing(2)
-        self.label = QLabel(label, self, objectName="ChipLabel")
+        self.label = ElidedLabel(label, self, objectName="ChipLabel")
+        self.label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self.label.setMaximumWidth(220)
+        self.label.setToolTip(path)
         close = QToolButton(self, text="×", toolTip="Don't search here", objectName="ChipClose")
         close.setCursor(Qt.CursorShape.PointingHandCursor)
         close.clicked.connect(lambda: on_remove(path))
@@ -120,9 +125,11 @@ class SearchTab(ViewHost, UtilityTab):
             bus.subscribe(Topics.VIEW_MODE_CHANGED, lambda mode: self.ensure_view()),
             bus.subscribe(Topics.ZOOM_CHANGED, self._on_zoom_changed),
             bus.subscribe(Topics.SORT_CHANGED, self._on_sort),
+            bus.subscribe(Topics.GROUP_CHANGED, self._on_group_changed),
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting),
             bus.subscribe(Topics.INDEX_UPDATED, self._on_index_updated),
             bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self._refresh_look()),
+            bus.subscribe(Topics.TAGS_CHANGED, self._on_tags),
             bus.subscribe(Topics.CLIPBOARD_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.FORMAT_CHANGED, lambda **_: self._refresh_look()),
         ]
@@ -152,9 +159,8 @@ class SearchTab(ViewHost, UtilityTab):
         grid.addWidget(self._section("Look in"), 0, 0)
         look = QHBoxLayout()
         look.setSpacing(4)
-        self.chips = QHBoxLayout()
-        self.chips.setSpacing(4)
-        look.addLayout(self.chips)
+        places = QWidget(self)
+        self.chips = FlowLayout(places)                 # (many folders go on in a second line)
         self.add_folder_btn = QToolButton(self, text="+ Folder…", autoRaise=True, toolTip="Add a folder to search in")
         self.add_folder_btn.clicked.connect(self._choose_folder)
         self.add_drive_btn = QToolButton(self, text="+ Drive", autoRaise=True, toolTip="Add a drive, share or cloud folder",
@@ -162,9 +168,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.drive_menu = QMenu(self)
         self.drive_menu.aboutToShow.connect(self._fill_drive_menu)
         self.add_drive_btn.setMenu(self.drive_menu)
-        look.addWidget(self.add_folder_btn)
-        look.addWidget(self.add_drive_btn)
-        look.addStretch(1)
+        look.addWidget(places, 1)
         self.whole_cb = QCheckBox("Whole computer", self, toolTip="Every local drive (network drives too if "
                                   "allowed in Settings → Search)")
         self.whole_cb.toggled.connect(self._on_whole_toggled)
@@ -221,7 +225,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.filters_btn.setIconSize(QSize(12, 12))
         self.filters_btn.toggled.connect(self._show_filters)
         grid.addWidget(self.filters_btn, 3, 0)
-        self.filter_summary = QLabel("", self, objectName="Dim")
+        self.filter_summary = ElidedLabel("", self, objectName="Dim", mode=Qt.TextElideMode.ElideRight)
         grid.addWidget(self.filter_summary, 3, 1, 1, 4)
 
         self.kind_combo = self._combo(KIND_CHOICES)
@@ -231,6 +235,12 @@ class SearchTab(ViewHost, UtilityTab):
         self.exclude_edit = QLineEdit(self, placeholderText="node_modules, .git", clearButtonEnabled=True,
                                       toolTip="Folders to skip, by name - separate them with commas")
         self.exclude_edit.textChanged.connect(self._schedule)
+        self._tags: List[str] = []
+        self.tags_btn = QToolButton(self, text="Any", popupMode=QToolButton.ToolButtonPopupMode.InstantPopup,
+                                    toolTip="Only what has one of these tags (also in Name: tag:work)")
+        self.tags_menu = QMenu(self)
+        self.tags_menu.aboutToShow.connect(self._fill_tags_menu)
+        self.tags_btn.setMenu(self.tags_menu)
 
         self.size_combo = self._combo(SIZE_CHOICES)
         self.size_a, self.size_a_unit = self._size_inputs()
@@ -263,6 +273,7 @@ class SearchTab(ViewHost, UtilityTab):
             (self._section("Extensions"), 5, 0), (self.ext_edit, 5, 1),
             (right_label("Modified"), 5, 2), (row_of(self.date_combo, self.date_a, self.date_and, self.date_b), 5, 3),
             (self._section("Exclude"), 6, 0), (self.exclude_edit, 6, 1),
+            (self._section("Tags"), 7, 0), (row_of(self.tags_btn), 7, 1),
             (row_of(self.hidden_cb), 6, 2, 1, 2), (reset, 6, 4, Qt.AlignmentFlag.AlignRight),
         ]
         for widget, *where in self._filter_widgets:
@@ -281,7 +292,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.footer = footer = QFrame(self, objectName="UtilityFooter")
         frow = QHBoxLayout(footer)
         frow.setContentsMargins(12, 3, 12, 3)
-        self.footer_label = QLabel("", footer, objectName="Dim")
+        self.footer_label = ElidedLabel("", footer, objectName="Dim")
         frow.addWidget(self.footer_label, 1)
         footer.setVisible(not self.ctx.settings.get("appearance.show_statusbar", True))
         body.addWidget(footer)
@@ -377,6 +388,7 @@ class SearchTab(ViewHost, UtilityTab):
             spec.modified_after, spec.modified_before = min(day_a, day_b), max(day_a, day_b) + DAY - 1
         spec.include_hidden = self.hidden_cb.isChecked()
         spec.exclude = parse_names(self.exclude_edit.text())
+        spec.tags = list(self._tags)
         spec.max_results = int(self.ctx.settings.get("search.max_results", 250_000) or 250_000)
         return spec
 
@@ -411,6 +423,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.ext_edit.setText(", ".join(spec.extensions))
         self.hidden_cb.setChecked(spec.include_hidden)
         self.exclude_edit.setText(", ".join(spec.exclude))
+        self._set_tags(spec.tags, search=False)
         self.whole_cb.setChecked(spec.whole_computer)
         self.size_combo.setCurrentIndex(max(0, self.size_combo.findData(widgets.get("size_mode", "any"))))
         self.size_a.setValue(float(widgets.get("size_a", 1.0)))
@@ -448,14 +461,16 @@ class SearchTab(ViewHost, UtilityTab):
 
     def _rebuild_chips(self) -> None:
         while self.chips.count():
-            item = self.chips.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = self.chips.takeAt(0).widget()
+            if isinstance(w, LocationChip):
+                w.deleteLater()
         whole = self.whole_cb.isChecked()
         for path in self.spec.locations:
             chip = LocationChip(self._place_name(path), path, self.remove_location, self)
             chip.setEnabled(not whole)
             self.chips.addWidget(chip)
+        self.chips.addWidget(self.add_folder_btn)
+        self.chips.addWidget(self.add_drive_btn)
         self._update_header()
 
     def _place_name(self, path: str) -> str:
@@ -508,7 +523,25 @@ class SearchTab(ViewHost, UtilityTab):
     def _filters_active(self, spec: SearchSpec) -> bool:
         return bool(spec.kind != "all" or spec.extensions or spec.size_min is not None or spec.size_max is not None
                     or spec.modified_after is not None or spec.modified_before is not None or spec.include_hidden
-                    or spec.exclude)
+                    or spec.exclude or spec.tags)
+
+    def _fill_tags_menu(self) -> None:
+        self.tags_menu.clear()
+        for tag in self.ctx.tags.all():
+            act = self.tags_menu.addAction(self.ctx.icons.tag(tag.colour), tag.name.replace("&", "&&"))
+            act.setCheckable(True)
+            act.setChecked(tag.name in self._tags)
+            act.triggered.connect(lambda on, n=tag.name: self._set_tags(
+                self._tags + [n] if on else [t for t in self._tags if t != n]))
+        self.tags_menu.addSeparator()
+        self.tags_menu.addAction("Any").triggered.connect(lambda: self._set_tags([]))
+
+    def _set_tags(self, names: List[str], search: bool = True) -> None:
+        self._tags = list(names)
+        self.tags_btn.setText(" or ".join(names).replace("&", "&&") or "Any")
+        if search:
+            self._update_filter_inputs()
+            self._schedule()
 
     def _update_filter_inputs(self, *_) -> None:
         size_mode = self.size_combo.currentData()
@@ -539,6 +572,8 @@ class SearchTab(ViewHost, UtilityTab):
             parts.append("hidden files included")
         if spec.exclude:
             parts.append("skipping " + ", ".join(spec.exclude))
+        if spec.tags:
+            parts.append("tagged " + " or ".join(spec.tags))
         self.filter_summary.setText("" if self.filters_btn.isChecked() else " · ".join(parts))
 
     def _reset_filters(self) -> None:
@@ -548,6 +583,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.date_combo.setCurrentIndex(0)
         self.hidden_cb.setChecked(False)
         self.exclude_edit.clear()
+        self._set_tags([])
 
     # ==================================================================
     # Running searches
@@ -649,7 +685,7 @@ class SearchTab(ViewHost, UtilityTab):
         self._push()
 
     def _push(self) -> None:
-        self.qmodel.set_entries(self.listing.visible)
+        self.show_entries(self.listing.visible)
         self._update_footer()
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
 
@@ -820,6 +856,13 @@ class SearchTab(ViewHost, UtilityTab):
     def _on_sort(self, key: str, reverse: bool, folders_first: bool) -> None:
         self.listing.set_sort(key, reverse, folders_first)
         self._push()
+
+    def _on_tags(self, **_) -> None:
+        if self.group_by() == "tags":
+            self.show_entries(self.listing.visible)
+        self._refresh_look()
+        if self._stats is not None and not self._running and (self._tags or wanted_tags(self.name_edit.text())):
+            self.run(keep_selection=True)
 
     def _on_setting(self, key: str, value=None) -> None:
         if key == "view.visible_columns":

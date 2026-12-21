@@ -36,8 +36,9 @@ PyExplorer can't replace copies made by *other* programs.
   "photo (2).jpg".
 - **Folders of the same name are merged**, moved or copied: everything that was there stays, and files
   in both are asked about. A file never replaces a folder, nor a folder a file.
-- **What you see:** a big progress bar, the current file, current and average speed, time left,
-  ✓/✗ counts, a **speed plot**, Pause/Resume/Cancel, and the file list with a ✓ or ✗ per file.
+- **What you see:** a big progress bar, the current file, current and average speed, the time **elapsed** and the
+  time **remaining**, ✓/✗ counts, a **speed plot**, Pause/Resume/Cancel, and the file list with a ✓ or ✗ per file.
+  Nothing moves while files go by: a path that is too long loses its start (point at it to see all of it).
   *Show: Problems* lists just what needs attention. The file list can be hidden with the *Files* checkbox.
   Double-click a file to open its folder.
 - **A transfer log.** A new copy never wipes the earlier ones. Every transfer stays listed with its

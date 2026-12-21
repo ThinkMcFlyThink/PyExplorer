@@ -7,23 +7,36 @@ BreadcrumbBar - the address bar.
 * Click a "›" for a menu of the sub-folders at that level.
 * Click the empty space (or press Ctrl+L) to type a path. Local paths
   auto-complete; network URIs like sftp://me@server/var/www work too.
-* When the path is too long, the first parts fold into a "«" menu.
+* When the path is too long, the first parts fold into a "«" menu (point at the bar to see all of it).
 * You can drop files onto a part to copy/move them there.
+* A note can stand at the right end: the branch of a Git repository, with a menu of its own (set_note).
 """
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
-from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QFont, QFontMetrics, QPainter
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QCompleter, QFileSystemModel, QLineEdit, QMenu, QSizePolicy, QStackedWidget,
-                               QWidget)
+                               QToolTip, QWidget)
 
 from ..core import gestures
 from ..core.events import Topics
+from . import symbols
 from .drag import DropSession, has_files
+from .elided_label import fit
+from .safe_text import plain_tip
 
 SEP = "›"
+
+
+class Note(NamedTuple):
+    """What stands at the right end of the address bar."""
+    symbol: str                                       # a line icon (ui/symbols.py)
+    name: str                                         # shortened if it is long
+    extra: str = ""                                   # after it, always whole: "↑2 ↓1"
+    tip: str = ""
+    menu: Optional[Callable[[object], None]] = None   # a click: (where, on the screen)
 
 
 class _Crumbs(QWidget):
@@ -41,6 +54,8 @@ class _Crumbs(QWidget):
         self._hover: Optional[Tuple[str, int]] = None
         self._drop: Optional[DropSession] = None                  # files being dragged over the address bar
         self._first = 0
+        self._last_name = ""
+        self._note_name = ""                                      # the note's name, as it fits
 
     def sizeHint(self) -> QSize:
         # As tall as a text field (theme.metrics: text + 2 + 2x3 padding + 2x1 border),
@@ -52,7 +67,16 @@ class _Crumbs(QWidget):
         crumbs = self.bar.crumbs
         fm, bold_fm = QFontMetrics(self.font()), QFontMetrics(self._bold())
         pad, gap = 8, 4
-        avail = self.width() - 40                  # keep a free area that starts editing
+        note, note_hit = self.bar.note, None
+        if note is not None:
+            icon, extra = fm.height(), fm.horizontalAdvance("  " + note.extra) if note.extra else 0
+            room = self.width() * 2 // 5 - icon - extra - 2 * pad      # (the path comes first)
+            if room >= fm.averageCharWidth() * 4:
+                self._note_name = fit(fm, note.name, room)
+                x2 = self.width() - 4.0
+                note_hit = ("note", 0, x2 - (icon + 2 + fm.horizontalAdvance(self._note_name) + extra + 2 * pad), x2)
+        # (keep a free area that starts editing)
+        avail = int(note_hit[2] if note_hit else self.width()) - 40
 
         def width_of(i: int) -> int:
             m = bold_fm if i == len(crumbs) - 1 else fm
@@ -64,6 +88,10 @@ class _Crumbs(QWidget):
                 sum(width_of(i) for i in range(first, len(crumbs))) + (overflow_w if first else 0) > avail:
             first += 1
         self._first = first
+        # One name longer than the whole bar: it gives up its middle (the tooltip has all of the path).
+        last = len(crumbs) - 1
+        spare = avail - (overflow_w if first else 0) - fm.horizontalAdvance(SEP) - 2 * gap - 2 * pad
+        self._last_name = fit(bold_fm, crumbs[last][0], max(40, spare)) if crumbs else ""
         hits = []
         x = 4.0
         if first:
@@ -71,12 +99,14 @@ class _Crumbs(QWidget):
             x += overflow_w
         for i in range(first, len(crumbs)):
             m = bold_fm if i == len(crumbs) - 1 else fm
-            w = m.horizontalAdvance(crumbs[i][0]) + 2 * pad
+            w = m.horizontalAdvance(self._last_name if i == last else crumbs[i][0]) + 2 * pad
             hits.append(("crumb", i, x, x + w))
             x += w
             sw = fm.horizontalAdvance(SEP) + 2 * gap
             hits.append(("sep", i, x, x + sw))
             x += sw
+        if note_hit:
+            hits.append(note_hit)
         self._hits = hits
 
     def _bold(self) -> QFont:
@@ -89,7 +119,6 @@ class _Crumbs(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         pal = self.ctx.theme.palette
-        from PySide6.QtGui import QColor
         p.setPen(QColor(pal["border"]))
         p.setBrush(QColor(pal["entry"]))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)    # (= text fields' radius)
@@ -109,12 +138,37 @@ class _Crumbs(QWidget):
                 last = i == len(crumbs) - 1
                 p.setFont(self._bold() if last else self.font())
                 p.setPen(QColor(pal["fg"]))
-                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, crumbs[i][0])
+                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._last_name if last else crumbs[i][0])
+            elif kind == "note":
+                note, dim = self.bar.note, QColor(pal["fg_dim"])
+                side = QFontMetrics(self.font()).height()
+                symbols.draw(p, QRectF(x1 + 8, (h - side) / 2, side, side).adjusted(1, 1, -1, -1), note.symbol, dim)
+                p.setFont(self.font())
+                p.setPen(dim)
+                p.drawText(rect.adjusted(8 + side + 2, 0, 0, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                           self._note_name + ("  " + note.extra if note.extra else ""))
             else:
                 p.setFont(self.font())
                 p.setPen(QColor(pal["fg_dim"]))
                 p.drawText(rect, Qt.AlignmentFlag.AlignCenter, SEP)
         p.end()
+
+    # -- what the pointer is on -----------------------------------------------------
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            hit = self._hit(event.pos().x())
+            if hit and hit[0] == "note":
+                text = self.bar.note.tip
+            else:                                  # (the whole path, if some of it doesn't show)
+                crumbs = self.bar.crumbs
+                whole = not self._first and (not crumbs or self._last_name == crumbs[-1][0])
+                text = "" if whole else self.bar.shown_path()
+            if text:
+                QToolTip.showText(event.globalPos(), plain_tip(text), self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(event)
 
     # -- mouse ---------------------------------------------------------------------
     def _hit(self, x: float):
@@ -149,14 +203,21 @@ class _Crumbs(QWidget):
             self.bar.on_navigate(crumbs[i][1], middle)
         elif kind == "sep":
             self.bar.subfolder_menu(crumbs[i][1], global_pos)
+        elif kind == "note":
+            if self.bar.note.menu is not None and not middle:
+                self.bar.note.menu(global_pos)
         elif kind == "overflow":
             menu = QMenu(self)
             for label, path in crumbs[:self._first]:
-                menu.addAction(label).triggered.connect(lambda _=False, p=path: self.bar.on_navigate(p, False))
+                menu.addAction(fit(menu.fontMetrics(), label, 420)).triggered.connect(
+                    lambda _=False, p=path: self.bar.on_navigate(p, False))
             menu.exec(global_pos)
 
     def contextMenuEvent(self, event) -> None:
         hit = self._hit(event.pos().x())
+        if hit and hit[0] == "note" and self.bar.note.menu is not None:
+            self.bar.note.menu(event.globalPos())
+            return
         path = self.bar.crumbs[hit[1]][1] if hit and hit[0] == "crumb" else self.bar.path
         menu = QMenu(self)
         menu.addAction("Open in new tab").triggered.connect(lambda: self.bar.on_navigate(path, True))
@@ -232,6 +293,7 @@ class BreadcrumbBar(QStackedWidget):
         self.on_navigate = on_navigate
         self.path = ""
         self.crumbs: List[Tuple[str, str]] = []
+        self.note: Optional[Note] = None
         self.crumb_widget = _Crumbs(self)
         self.edit = _PathEdit(self)
         self.addWidget(self.crumb_widget)
@@ -256,6 +318,19 @@ class BreadcrumbBar(QStackedWidget):
             self.crumbs = [(path, path)]
         self.crumb_widget.update()
 
+    def set_note(self, note: Optional[Note]) -> None:
+        """What stands at the right end (None: nothing)."""
+        if (note is None) != (self.note is None) or (note and note[:4] != self.note[:4]):
+            self.crumb_widget.update()
+        self.note = note
+
+    def shown_path(self) -> str:
+        """The path as people write it (and as it is edited)."""
+        try:
+            return self.ctx.vfs.resolve(self.path).display(self.path)
+        except OSError:
+            return self.path
+
     def subfolder_menu(self, folder: str, global_pos) -> None:
         """List the folder's sub-folders in the background, then pop up a menu."""
         def show(entries) -> None:
@@ -264,7 +339,7 @@ class BreadcrumbBar(QStackedWidget):
             if not dirs:
                 menu.addAction("(no sub-folders)").setEnabled(False)
             for e in dirs[:80]:
-                act = menu.addAction(self.ctx.icons.folder_for(e.path), e.name)
+                act = menu.addAction(self.ctx.icons.folder_for(e.path), fit(menu.fontMetrics(), e.name, 420))
                 act.triggered.connect(lambda _=False, p=e.path: self.on_navigate(p, False))
             if len(dirs) > 80:
                 menu.addAction(f"… {len(dirs) - 80} more").setEnabled(False)
@@ -274,10 +349,7 @@ class BreadcrumbBar(QStackedWidget):
 
     # -- edit mode -------------------------------------------------------------------
     def start_edit(self) -> None:
-        try:
-            text = self.ctx.vfs.resolve(self.path).display(self.path)
-        except OSError:
-            text = self.path
+        text = self.shown_path()
         if text.startswith("computer://"):
             text = ""
         self.edit.setText(text)

@@ -111,7 +111,7 @@ recorded = []
 class FakeProc:
     def __init__(self, args, **kw):
         recorded.append((args, kw))
-        self.stdin = io.BytesIO()
+        self.stdin = self.typed = io.BytesIO()
         self.stdin.close = lambda: None
 
 
@@ -121,7 +121,7 @@ try:
     proc = ar._start_7z(["x", "-y", "--", "a.7z"], "s3cret pw")
     args, kw = recorded[-1]
     if POSIX:
-        check(not any("s3cret" in a for a in args) and proc.stdin.getvalue() == b"s3cret pw\n"
+        check(not any("s3cret" in a for a in args) and proc.typed.getvalue() == b"s3cret pw\n"
               and kw["stdin"] == subprocess.PIPE and kw["start_new_session"],
               "7-Zip gets the password through its input, never on its command line (ps shows those)")
     ar._start_7z(["a", "--", "new.7z", "x"], "pw", create=True)
@@ -688,14 +688,13 @@ check(len(font.table("name")) <= 16 * 1024 * 1024, "a WOFF font's table unpacks 
 
 # ======================================================================================
 print("8. other commands")
-from explorer.services import desktop_apps, platform_ops  # noqa: E402
+from explorer.services import desktop_apps, platform_ops, trash  # noqa: E402
 
 ran = []
-saved = (platform_ops.IS_MAC, platform_ops.IS_WINDOWS, platform_ops._send2trash, platform_ops.subprocess.run)
-platform_ops.IS_MAC, platform_ops.IS_WINDOWS, platform_ops._send2trash = True, False, None
-platform_ops.subprocess.run = lambda args, **kw: ran.append(args)
-platform_ops.move_to_trash('/Users/me/x" & (do shell script "touch /tmp/pwned") & "')
-platform_ops.IS_MAC, platform_ops.IS_WINDOWS, platform_ops._send2trash, platform_ops.subprocess.run = saved
+saved = (trash._send2trash, trash.subprocess.run)
+trash._send2trash, trash.subprocess.run = None, lambda args, **kw: ran.append(args)
+trash.MacTrash(home=tempfile.mkdtemp(prefix="pyx-mac-")).put('/Users/me/x" & (do shell script "touch /tmp/pwned") & "')
+trash._send2trash, trash.subprocess.run = saved
 script = " ".join(a for a in ran[-1] if a not in ("osascript", "-e") and not a.startswith("/Users"))
 check("touch" not in script and ran[-1][-1].endswith('"'), "macOS trash: the path is an argument, never script text")
 

@@ -54,7 +54,7 @@ right-click menu does the same without the mouse.
 
 ## Utilities: in a window or a tab
 
-Search, Rename, History, Activity, Settings, Disk usage and Duplicates open in **a window of their own** by
+Search, Rename, History, Activity, Settings, Disk usage, Duplicates and Checksums open in **a window of their own** by
 default, like Transfers and Compress. Each has a button to move it into the main window **as a
 tab** ("Open as tab") and back ("Open in a window"), and *Settings → Behaviour → Utilities open
 in* chooses where each one starts. As tabs they sit in the tab bar beside folder tabs, can be

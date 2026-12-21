@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from ..services.network_drives import NetDrive, clean_remote
+from .elided_label import breakable
 
 
 class NetworkDriveDialog(QDialog):
@@ -94,7 +95,7 @@ class NetworkDriveDialog(QDialog):
             self.remote.setText(path.replace("/", "\\"))
 
     def _say(self, text: str) -> None:
-        self.message.setText(text)
+        self.message.setText(breakable(text))
         self.message.setVisible(bool(text))
 
     def _go(self) -> None:

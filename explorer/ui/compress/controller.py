@@ -15,14 +15,13 @@ import os
 import time
 from typing import List, Optional
 
-
 from ...core.events import Topics
-from ...core.formatting import human_size, plural
+from ...core.formatting import human_size, plural, time_left, time_taken
 from ...core.paths import name_of
 from ...core.tasks import Cancelled
 from ...services import archives
 from ..utility.hosted import PanelHost, PanelTab
-from .panel import CompressPanel, _speed
+from .panel import CompressPanel
 
 
 class CompressRecord:
@@ -87,17 +86,27 @@ class CompressRecord:
             return f"{human_size(self.total_bytes)} → {human_size(self.packed_size())}"
         return human_size(self.total_bytes) if self.total_bytes else ""
 
+    def speed_text(self) -> str:
+        """As " · 82 MB/s · 1 min 04 s so far, about 40 s left"."""
+        took = (self.ended or time.time()) - self.started
+        if took <= 0.5 or not self.done_bytes:
+            return ""
+        speed = self.done_bytes / took
+        text = f" · {human_size(speed)}/s · {time_taken(took)}"
+        if self.running and self.total_bytes:
+            text += f" so far, {time_left((self.total_bytes - self.done_bytes) / speed)} left"
+        return text
+
     def detail_text(self) -> str:
         label = archives.FORMATS.get(self.options.fmt, ("", "", False))[0]
         extra = " · password" if self.options.password else ""
         if self.options.split_mb:
             extra += f" · {self.options.split_mb} MB parts"
         if self.running:
-            now = f"Now: {self.current} · " if self.current else ""
-            return f"{now}{human_size(self.done_bytes)} of {human_size(self.total_bytes)} · {_speed(self)}"
+            return f"{human_size(self.done_bytes)} of {human_size(self.total_bytes)}{self.speed_text()}"
         if self.state == "done":
             parts = len(self.created)
-            return f"{label}{extra}" + (f" · {parts} parts" if parts > 1 else "") + f" · {_speed(self)}".rstrip(" ·")
+            return f"{label}{extra}" + (f" · {parts} parts" if parts > 1 else "") + self.speed_text()
         return self.message or label
 
 

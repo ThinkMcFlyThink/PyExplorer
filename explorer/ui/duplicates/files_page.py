@@ -9,7 +9,6 @@ worked out but not carried out while changes are switched off (a test build); Ex
 from __future__ import annotations
 
 import csv
-import os
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -23,11 +22,13 @@ from ...core.formatting import human_size, plural
 from ...services import duplicates as dup
 from ...services.hashing import FASTEST_NAME
 from ..columns import SORT_ROLE, manage_columns
+from ..elided_label import ElidedLabel, path_columns, reserve
 from .common import colours, guarded, long_date
 
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
 COPY_ROLE = Qt.ItemDataRole.UserRole + 2
 SHOWN_GROUPS = 5000                      # groups listed (biggest saving first)
+PICTURE = QSize(260, 200)                # the preview of the selected file, at most
 COLUMNS = ["Name", "Folder", "Size", "Modified", "Note"]
 
 
@@ -87,15 +88,16 @@ class FilesPage(QWidget):
         prow = QHBoxLayout(strip)
         prow.setContentsMargins(12, 6, 12, 6)
         prow.setSpacing(14)
-        self.stage_labels = [QLabel("", strip) for _ in range(3)]
-        for label in self.stage_labels:
-            prow.addWidget(label)
+        self.stage_labels = [ElidedLabel("", strip, mode=Qt.TextElideMode.ElideRight) for _ in range(3)]
+        for label, share in zip(self.stage_labels, (5, 4, 5)):
+            prow.addWidget(label, share)
         self.bar = QProgressBar(strip, textVisible=False, minimum=0, maximum=1000)
         self.bar.setFixedWidth(160)
         prow.addWidget(self.bar)
-        self.eta = QLabel("", strip, objectName="Dim")
-        prow.addWidget(self.eta, 1)
+        self.eta = ElidedLabel("", strip, objectName="Dim")
+        prow.addWidget(self.eta, 4)
         self.pause_btn = QPushButton("Pause", strip)
+        reserve(self.pause_btn, "Pause", "Resume")
         self.pause_btn.setCheckable(True)
         self.pause_btn.toggled.connect(self._paused)
         self.stop_btn = QPushButton("Stop", strip)
@@ -108,9 +110,8 @@ class FilesPage(QWidget):
         # -- summary and ticks ------------------------------------------------------------------------
         trow = QHBoxLayout()
         trow.setContentsMargins(12, 4, 12, 4)
-        self.summary = QLabel("", self)
-        trow.addWidget(self.summary)
-        trow.addStretch(1)
+        self.summary = ElidedLabel("", self, mode=Qt.TextElideMode.ElideRight)
+        trow.addWidget(self.summary, 3)
         trow.addWidget(QLabel("In each group, keep the", self, objectName="Dim"))
         self.keep = QComboBox(self)
         for key, label in dup.KEEP_RULES:
@@ -121,8 +122,8 @@ class FilesPage(QWidget):
         trow.addWidget(QLabel("and tick the rest", self, objectName="Dim"))
         trow.addSpacing(16)
         trow.addWidget(QLabel("Always keep copies in", self, objectName="Dim"))
-        self.keep_in = QLabel("", self)
-        trow.addWidget(self.keep_in)
+        self.keep_in = ElidedLabel("", self)
+        trow.addWidget(self.keep_in, 2)
         add = QPushButton("Add folder…", self)
         add.clicked.connect(self._add_keep_folder)
         clear = QPushButton("Clear", self)
@@ -147,25 +148,24 @@ class FilesPage(QWidget):
         self.tree.currentItemChanged.connect(lambda item, _p: self._preview(item))
         self.tree.itemDoubleClicked.connect(self._open_item)
         manage_columns(self.tree, ctx, "duplicates.files", widths={0: 280, 1: 360, 2: 80, 3: 140}, stretch=1)
+        path_columns(self.tree, (1,))
         side = QWidget(split)
-        side.setMinimumWidth(240)
+        side.setMinimumWidth(PICTURE.width() + 28)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(12, 10, 12, 10)
         self.picture = QLabel(side)
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.picture.setMinimumHeight(160)
+        self.picture.setFixedHeight(PICTURE.height())         # (whatever its shape: what is below stays put)
         sv.addWidget(self.picture)
-        self.preview_name = QLabel("", side)
+        self.preview_name = ElidedLabel("", side)
         bold = QFont(self.preview_name.font())
         bold.setBold(True)
         self.preview_name.setFont(bold)
-        self.preview_name.setWordWrap(True)
         sv.addWidget(self.preview_name)
         form = QFormLayout()
-        self.preview_rows: Dict[str, QLabel] = {}
+        self.preview_rows: Dict[str, ElidedLabel] = {}
         for key in ("Size", "Modified", "Identical", "Copies", "Kept"):
-            label = QLabel("", side)
-            label.setWordWrap(True)
+            label = ElidedLabel("", side)
             form.addRow(QLabel(key, side, objectName="Dim"), label)
             self.preview_rows[key] = label
         sv.addLayout(form)
@@ -272,7 +272,7 @@ class FilesPage(QWidget):
             extra.append(f"{p.skipped_cloud:,} cloud-only files skipped")
         if p.links:
             extra.append(f"{p.links:,} hard links")
-        self.eta.setText(" · ".join(extra + ([os.path.basename(p.current)] if p.current else [])))
+        self.eta.set_path(" · ".join(extra) + (" · " if extra and p.current else ""), p.current)
 
     # -- the groups --------------------------------------------------------------------------------------
     def show_result(self, result: Optional[dup.FilesResult]) -> None:
@@ -438,7 +438,7 @@ class FilesPage(QWidget):
             reader.setAutoTransform(True)
             size = reader.size()
             if size.isValid():
-                reader.setScaledSize(size.scaled(QSize(260, 200), Qt.AspectRatioMode.KeepAspectRatio))
+                reader.setScaledSize(size.scaled(PICTURE, Qt.AspectRatioMode.KeepAspectRatio))
             image = reader.read()
             self.picture.setPixmap(QPixmap.fromImage(image) if not image.isNull() else QPixmap())
         else:
@@ -450,7 +450,8 @@ class FilesPage(QWidget):
         self.preview_rows["Identical"].setText(f"✓ all {len(real)} copies ({FASTEST_NAME} checksum)")
         self.preview_rows["Copies"].setText(f"{len(real)} (+{len(g.copies) - len(real)} hard links)"
                                             if len(g.copies) > len(real) else str(len(real)))
-        self.preview_rows["Kept"].setText("\n".join(k.folder for k in kept) or "-")
+        self.preview_rows["Kept"].set_path("", kept[0].folder if kept else "-", f" (+{len(kept) - 1} more)" if kept[1:] else "")
+        self.preview_rows["Kept"].setToolTip("\n".join(k.folder for k in kept))
 
     def _open_item(self, item, _col=0) -> None:
         c = item.data(0, COPY_ROLE) if item is not None else None

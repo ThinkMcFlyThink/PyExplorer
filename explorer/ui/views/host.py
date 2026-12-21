@@ -15,6 +15,7 @@ from typing import List, Optional, Tuple
 
 from ...core.fileinfo import FileEntry
 from ...core.folder_model import filter_entries
+from ...core.grouping import NONE, arrange
 from ...core.sorting import key_func
 from .registry import view_class
 
@@ -22,6 +23,7 @@ from .registry import view_class
 class ViewHost:
     _message = ""                              # shown in place of the items while there are none
     _view_state: dict = {}                     # what the last view remembered: opened folders...
+    _folded: frozenset = frozenset()           # titles of the groups that are folded
 
     def ensure_view(self) -> None:
         """Create the view for the global view mode (or swap it if the mode changed), with the
@@ -55,6 +57,36 @@ class ViewHost:
         if had_focus:
             self.view.setFocus()
 
+    def group_by(self) -> str:
+        """How the items are grouped: a key of core/grouping.GROUPS, or "none"."""
+        return self.ctx.settings.get("view.group_by", NONE)
+
+    def show_entries(self, entries: List[FileEntry]) -> None:
+        """Hand the finished list to the view, under headings if it is to be grouped."""
+        by = self.group_by()
+        if by == NONE or not entries:
+            self.qmodel.set_entries(entries)
+            return
+        key, descending = self.sort_order()[:2]
+        tags = self.ctx.tags
+        self.qmodel.set_entries(*arrange(entries, by, key, bool(descending), self._folded, self.listing.pinned, tags.of,
+                                         [t.name for t in tags.all()]))
+
+    def on_view_heading(self, title: str) -> None:
+        """A heading's arrow: fold its group, or unfold it."""
+        self.fold_groups(self._folded ^ {title})
+
+    def fold_groups(self, titles) -> None:
+        self._folded = frozenset(titles)
+        self.show_entries(self.listing.visible)
+
+    def group_titles(self) -> List[str]:
+        return [self.qmodel.entry(self.qmodel.index(row, 0)).name for row in self.qmodel.headings]
+
+    def _on_group_changed(self, **_) -> None:
+        self._folded = frozenset()
+        self.show_entries(self.listing.visible)
+
     def _set_message(self, text: str) -> None:
         self._message = text
         self._show_message_if_empty()
@@ -80,6 +112,11 @@ class ViewHost:
     def on_view_focus(self) -> None:
         self.panel.set_active_panel()
 
+    def sort_order(self) -> tuple:
+        """(column, descending, folders first)"""
+        s = self.ctx.settings
+        return s.get("view.sort_key", "name"), s.get("view.sort_reverse"), s.get("view.folders_first")
+
     def load_children(self, path: str, callback) -> None:
         self.ctx.scanner.list_all(path, callback, lambda exc: callback([]))
 
@@ -89,9 +126,9 @@ class ViewHost:
 
     def prepare_children(self, entries: List[FileEntry]) -> List[FileEntry]:
         """Sort + filter a sub-folder's entries the same way as the main list (tree view)."""
-        return self.arranged(entries, *self._child_filter())
+        return self.arranged(entries, *self._child_filter(), self.listing.only)
 
-    def arranged(self, entries: List[FileEntry], query, show_hidden: bool) -> List[FileEntry]:
+    def arranged(self, entries: List[FileEntry], query, show_hidden: bool, only=None) -> List[FileEntry]:
         """Another folder's entries (all of one folder), sorted like the main list, the pinned ones first."""
         m = self.listing
         keyf = key_func(m.sort_key)
@@ -102,4 +139,4 @@ class ViewHost:
         files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
         pins = self.ctx.pins
         pinned = pins.names_in(entries[0].parent) if entries and pins is not None else frozenset()
-        return filter_entries(dirs, files, query, show_hidden, m.folders_first, m.reverse, pinned)
+        return filter_entries(dirs, files, query, show_hidden, m.folders_first, m.reverse, pinned, only)

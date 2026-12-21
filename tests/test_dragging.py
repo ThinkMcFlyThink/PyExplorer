@@ -523,7 +523,7 @@ import zipfile  # noqa: E402
 with zipfile.ZipFile(P("left", "z.zip"), "w") as z:
     z.writestr("a.txt", "a")
 cmds.duplicate([ctx.vfs.archive.join(f"archive://{P('left', 'z.zip')}!/", "a.txt")])
-check(len(here(P("left", "sub1"))) == 4 and said_texts, f"inside an archive: says why not ({said_texts[-1]})")
+check(spin(lambda: zipfile.ZipFile(P("left", "z.zip")).namelist() == ["a.txt", "a (2).txt"]), "inside an archive: there, too")
 
 from explorer.ui.context_menu import build_item_menu  # noqa: E402
 

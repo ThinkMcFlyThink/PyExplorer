@@ -28,11 +28,14 @@ class Topics:
     ZOOM_CHANGED = "view.zoom_changed"               # mode=str, level=int
     SHOW_HIDDEN_CHANGED = "view.show_hidden_changed"  # value=bool
     SORT_CHANGED = "view.sort_changed"               # key=str, reverse=bool
+    GROUP_CHANGED = "view.group_changed"             # (view.group_by: core/grouping.py)
     ACTIVE_LOCATION_CHANGED = "location.active_changed"  # path=str, tab=obj
     SELECTION_CHANGED = "selection.changed"          # tab=obj
     FOLDER_COLORS_CHANGED = "folders.colors_changed"  # path=str|None
     PODS_CHANGED = "folders.pods_changed"            # path=str (a Pod made, found, renamed or deleted)
     PINS_CHANGED = "folders.pins_changed"            # folders=[str] (items pinned to the top - core/pins.py)
+    TAGS_CHANGED = "files.tags_changed"              # paths=[str]|None (these items; None: the tags themselves - core/tags.py)
+    GIT_CHANGED = "git.changed"                      # root=str (news about that repository - services/git.py; "": all)
     CATEGORIES_CHANGED = "sidebar.categories_changed"
     CONNECTIONS_CHANGED = "network.connections_changed"
     FS_CHANGED = "fs.changed"                        # paths=list[str] (folders whose contents changed)

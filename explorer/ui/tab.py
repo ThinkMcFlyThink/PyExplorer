@@ -28,11 +28,17 @@ from ..core.events import Topics
 from ..core.fileinfo import FileEntry
 from ..core.folder_model import FolderModel, filter_entries
 from ..core.formatting import human_size, plural
+from ..core.grouping import NONE
 from ..core.history import History
 from ..core.platform_info import home
 from ..core.query import safe_compile
+from ..services.git import CHANGED
+from ..vfs.tagged import is_tag_path
+from ..vfs.trash import ROOT as TRASH
 from .breadcrumb import BreadcrumbBar
+from .git_marks import branch_note
 from .models.file_model import FileModel
+from .place_bar import PlaceBar, place_for
 from .views.host import ViewHost
 
 ASYNC_FILTER_THRESHOLD = 25_000
@@ -74,12 +80,13 @@ class BrowserTab(ViewHost, QWidget):
         if self.history.current is None:
             self.history.current = self.path
         s = ctx.settings
-        self.listing = FolderModel(s.get("view.sort_key"), s.get("view.sort_reverse"),
-                                   s.get("view.folders_first"), s.get("view.show_hidden"))
+        self.listing = FolderModel(*self.sort_order(), show_hidden=s.get("view.show_hidden"))
         self.qmodel = FileModel(ctx, self)
         self.qmodel.loader = self.load_children
         self.qmodel.prepare = self.prepare_children
         self.qmodel.rename_handler = lambda entry, name: ctx.commands.rename_to(self, entry.path, name)
+        self.qmodel.shows_git = "://" not in self.path
+        self.changes_only = False          # (Git) only what changed is shown: set_changes_only
         self.filter_text = ""
         self._leaving_filter = False       # the filter of the folder we left still applies to what is on show
         self.status_note = ""
@@ -106,17 +113,21 @@ class BrowserTab(ViewHost, QWidget):
             bus.subscribe(Topics.ZOOM_CHANGED, self._on_zoom_changed),
             bus.subscribe(Topics.SHOW_HIDDEN_CHANGED, self._on_hidden_changed),
             bus.subscribe(Topics.SORT_CHANGED, self._on_sort_changed),
+            bus.subscribe(Topics.GROUP_CHANGED, self._on_group_changed),
             bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting_changed),
             bus.subscribe(Topics.THEME_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.PODS_CHANGED, lambda **_: (self._refresh_look(), self.panel.refresh_tab_label(self))),
             bus.subscribe(Topics.PINS_CHANGED, self._on_pins_changed),
+            bus.subscribe(Topics.TAGS_CHANGED, self._on_tags_changed),
+            bus.subscribe(Topics.GIT_CHANGED, self._on_git_changed),
             bus.subscribe(Topics.CLIPBOARD_CHANGED, lambda **_: self._refresh_look()),
             bus.subscribe(Topics.DEVICES_CHANGED, self._on_devices_changed),
             bus.subscribe(Topics.DRIVE_USAGE_CHANGED, self._on_drive_usage),
             bus.subscribe(Topics.FORMAT_CHANGED, lambda **_: (self._refresh_look(), self._publish_selection())),
         ]
         self.breadcrumb.set_path(self.path)
+        self.place_bar.show_place(place_for(self))
         self.ensure_view()
         self._start_scan()
 
@@ -178,6 +189,9 @@ class BrowserTab(ViewHost, QWidget):
         self.filter_bar.hide()
         outer.addWidget(self.filter_bar)
 
+        self.place_bar = PlaceBar(self)                # (the trash: Restore, Empty the trash)
+        outer.addWidget(self.place_bar)
+
         self.view_slot = QVBoxLayout()
         self.view_slot.setContentsMargins(0, 0, 0, 0)
         outer.addLayout(self.view_slot, 1)
@@ -188,9 +202,28 @@ class BrowserTab(ViewHost, QWidget):
     def _update_columns(self) -> None:
         """The columns, in the order chosen (Settings, a header dragged, the header's right-click)."""
         from .views.details import OPTIONAL_COLUMNS
+        if self.path == TRASH:
+            self.qmodel.set_columns(["name", "origin", "deleted", "size", "type"])
+            return
+        if is_tag_path(self.path):              # (they are from all over the place)
+            self.qmodel.set_columns(["name", "badges", "location", "size", "type", "modified"])
+            return
         visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
         cols = ["name"] + [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS]
         self.qmodel.set_columns(cols)
+
+    def sort_order(self) -> tuple:
+        """(column, descending, folders first): one for every folder - and the trash's own."""
+        s = self.ctx.settings
+        if self.path == TRASH:
+            return (*s.get("view.trash_sort", ["deleted", True]), False)
+        return s.get("view.sort_key"), s.get("view.sort_reverse"), s.get("view.folders_first")
+
+    def group_by(self) -> str:
+        return NONE if self.path in ("computer://", "tag:///") else super().group_by()      # (the drives; the list of tags)
+
+    def _place_kind(self) -> str:
+        return "trash" if self.path == TRASH else "tag" if is_tag_path(self.path) else ""
 
     def focus_view(self) -> None:
         if self.view is not None:
@@ -211,6 +244,10 @@ class BrowserTab(ViewHost, QWidget):
         icons = self.ctx.icons
         if self.path.startswith("computer://"):
             return icons.special("computer")
+        if self.path == TRASH:
+            return icons.special("trash")
+        if is_tag_path(self.path):
+            return icons.tag(self.ctx.tags.colour(self.title))
         if self.ctx.pods is not None and self.ctx.pods.is_pod(self.path):
             return icons.folder_for(self.path)                 # a Pod: its own icon
         if self.path.startswith("archive://"):                # inside a zip / 7z...: the archive's icon
@@ -228,8 +265,8 @@ class BrowserTab(ViewHost, QWidget):
 
     @property
     def current_folder(self) -> Optional[str]:
-        """Where pasting / dropping / "new folder" go. None for Computer."""
-        if self.path.startswith("computer://"):
+        """Where pasting / dropping / "new folder" go. None for Computer, and for a tag."""
+        if self.path.startswith("computer://") or is_tag_path(self.path):
             return None
         return self.path
 
@@ -248,6 +285,8 @@ class BrowserTab(ViewHost, QWidget):
         text = plural(count, 'item')
         if self.filter_text:
             text += f" (filtered from {self.listing.total:,})"
+        elif self.changes_only:
+            text += f" changed (of {self.listing.total:,})"
         sel = self.selected_entries()
         if sel:
             size = sum(e.size for e in sel if not e.is_dir)
@@ -277,17 +316,30 @@ class BrowserTab(ViewHost, QWidget):
         else:
             self.history.current = path
         changed = path != self.path
-        was_computer = self.path.startswith("computer://")
+        was_computer, was_place = self.path.startswith("computer://"), self._place_kind()
         self.path = path
         if changed:
+            self._folded = frozenset()
+            self.qmodel.shows_git = "://" not in path
             if self.filter_text:
                 self._leave_filter()
+            if self.changes_only and self.ctx.git.repo_of(path) is None:
+                self.changes_only = False          # (what is on show keeps it until the new folder is read)
             self.qmodel.clear_children()
             if hasattr(self.view, "reset_tree"):
                 self.view.reset_tree()
             self._view_state = {}
             if self.view is not None and was_computer != path.startswith("computer://"):
                 self.view.apply_zoom()          # the Computer view's rows have room for usage bars
+            if was_place != self._place_kind():    # (the trash and tags have columns of their own)
+                self.qmodel.set_entries([])
+                self.listing.reset()
+                self._update_columns()
+                self.listing.set_sort(*self.sort_order())
+                if hasattr(self.view, "update_sort_indicator"):
+                    self.view.update_sort_indicator()
+            self.place_bar.show_place(place_for(self))
+            self.breadcrumb.set_note(branch_note(self))
         self.breadcrumb.set_path(path)
         self._select_after_load = select
         self._start_scan(new_folder=changed)
@@ -345,6 +397,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def load_children(self, path: str, callback) -> None:
         def arrived(entries) -> None:
+            self.ctx.git.look(path)                       # (a repository of its own, perhaps)
             callback(entries)
             wanted = self._select_after_load
             if wanted and not self._loading and self.view is not None and \
@@ -487,6 +540,8 @@ class BrowserTab(ViewHost, QWidget):
         elif place is not None and self.view is not None and not self.view.currentIndex().isValid():
             self.view.put_cursor(place)
         self.ctx.watcher.forget(self.path)
+        self.ctx.tagging.look(self.path, self.listing.all_entries)        # (tags other programs gave)
+        self.ctx.git.look(self.path, again=self._soft)
         self._publish_selection()
         if self._refresh_again:
             self._refresh_again = False
@@ -510,27 +565,35 @@ class BrowserTab(ViewHost, QWidget):
             self.ctx.runner.submit(filter_entries, *self.listing.snapshot(), pool="misc",
                                    on_done=lambda visible: self._filtered(visible, gen))
             return
-        self.qmodel.set_entries(self.listing.visible)
+        self.show_entries(self.listing.visible)
         self._pushed_gen = self.listing.generation
         self._show_message_if_empty()
         self._publish_selection()
 
     def _filtered(self, visible: List[FileEntry], gen: int) -> None:
         if self.listing.set_visible(visible, gen):
-            self.qmodel.set_entries(visible)
+            self.show_entries(visible)
             self._pushed_gen = gen
             self._show_message_if_empty()
             self._publish_selection()
 
     def _empty_message(self) -> str:
         """What to say when nothing is shown."""
+        if self.path == TRASH and self.listing.total == 0:
+            return "The trash is empty"
+        if is_tag_path(self.path) and self.listing.total == 0:
+            return "Nothing has this tag\n(right-click a file → Tags to give it one)"
         if self.listing.total == 0:
             return "This folder is empty"
         if self.filter_text.strip():
             return "No items match the filter"
+        if self.changes_only:
+            return "Nothing changed here since the last commit"
         return "Only hidden items here\n(press Ctrl+Shift+H to show them)"
 
     def _publish_selection(self) -> None:
+        if self.place_bar.kind:
+            self.place_bar.selection_changed(bool(self.selected_entries()))
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
 
     # ======================================================================
@@ -559,8 +622,50 @@ class BrowserTab(ViewHost, QWidget):
             for f in folders:
                 self.view.on_folder_changed(f)
 
-    def _on_sort_changed(self, key: str, reverse: bool, folders_first: bool) -> None:
-        self.listing.set_sort(key, reverse, folders_first)
+    def _on_tags_changed(self, paths=None, **_) -> None:
+        if is_tag_path(self.path):
+            self.refresh(soft=True, quiet=True)
+            self.panel.refresh_tab_label(self)
+            return
+        if "tag:" in self.filter_text.lower():                  # (what it shows may be another now)
+            self._on_filter_typed(self.filter_text)
+        if self.group_by() == "tags":
+            self.show_entries(self.listing.visible)
+        self._refresh_look()
+
+    def _on_git_changed(self, **_) -> None:
+        """What is known about a repository changed: the branch, the marks, and what "Changes only" shows."""
+        self.breadcrumb.set_note(branch_note(self))
+        if self.changes_only:
+            if self.ctx.git.repo_of(self.path) is None:
+                self.set_changes_only(False)
+                return
+            self.place_bar.show_place(place_for(self))
+            shown = None if self.listing.needs_filter or self.qmodel.loaded_folders() else self.listing.visible
+            self.listing.set_only(self._is_changed)
+            if shown is not None and self.listing.total <= ASYNC_FILTER_THRESHOLD and self.listing.visible == shown:
+                self._pushed_gen = self.listing.generation      # (the same files: nothing to disturb)
+            else:
+                self._push_to_view()
+                if not self._loading:
+                    self._set_message(self._empty_message())
+        self._refresh_look()
+
+    def _is_changed(self, entry: FileEntry) -> bool:
+        return self.ctx.git.mark(entry.name, entry.parent or "") in CHANGED
+
+    def set_changes_only(self, on: bool) -> None:
+        """Git: show only what changed since the last commit."""
+        self.changes_only = on
+        self.listing.set_only(self._is_changed if on else None)
+        self.place_bar.show_place(place_for(self))
+        self._push_to_view()
+        if not self._loading:
+            self._set_message(self._empty_message())
+        self.ctx.actions.sync_checks()
+
+    def _on_sort_changed(self, key: str = "", reverse: bool = False, folders_first: bool = True) -> None:
+        self.listing.set_sort(*self.sort_order())
         self._push_to_view()
 
     def _on_setting_changed(self, key: str, value=None) -> None:
@@ -608,6 +713,8 @@ class BrowserTab(ViewHost, QWidget):
         if self._leaving_filter:
             self._leaving_filter = False
             self.listing.set_query(None)
+        if not self.changes_only and self.listing.only is not None:
+            self.listing.set_only(None)
         self.listing.reset(entries)
 
     def toggle_filter(self) -> None:
@@ -656,7 +763,14 @@ class BrowserTab(ViewHost, QWidget):
         self.show_filter(text)
 
     def on_view_sort(self, column: str) -> None:
-        self.ctx.commands.set_sort(column)
+        if self.path == TRASH:                  # (an order of its own)
+            now, reverse = self.sort_order()[:2]
+            self.ctx.settings.set("view.trash_sort", [column, not reverse if column == now else column == "deleted"])
+            self._on_sort_changed()
+            if hasattr(self.view, "update_sort_indicator"):
+                self.view.update_sort_indicator()
+        else:
+            self.ctx.commands.set_sort(column)
 
     # ======================================================================
     # Session state

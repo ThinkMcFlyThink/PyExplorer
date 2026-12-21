@@ -142,7 +142,7 @@ for name in symbols.names():
     if not any(img.pixelColor(x, y).alpha() for x in range(32) for y in range(32)):
         blank.append(name)
 check(not blank, f"all {len(symbols.names())} line icons draw something" + (f" (blank: {blank})" if blank else ""))
-no_icon = [a.id for a in ctx.actions.all() if a.qaction.icon().isNull() and not a.id.startswith(("theme.", "sort."))]
+no_icon = [a.id for a in ctx.actions.all() if a.qaction.icon().isNull() and not a.id.startswith(("theme.", "sort.", "group."))]
 check(not no_icon, "every command has an icon" + (f" (missing: {no_icon})" if no_icon else ""))
 check(all(symbols.exists(p.icon) for p in schema.PAGES), "every Settings page's icon exists")
 check(not ctx.actions.qaction("window.split").isIconVisibleInMenu() and

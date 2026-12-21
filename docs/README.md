@@ -6,9 +6,13 @@
 
 | | |
 |---|---|
-| [Views, columns and zoom](views.md) | Icons, List, Details, Tree and Columns; sorting, the filter, pins and badges |
+| [Views, columns and zoom](views.md) | Icons, List, Details, Tree and Columns; sorting, groups, the filter, pins and badges |
 | [Tabs, panels and windows](panels-and-tabs.md) | Split view, layouts, vertical tabs, utilities in windows or tabs |
 | [Working with files](files.md) | Copy, rename, delete, dragging, Open with |
+| [The trash](trash.md) | See what you deleted, and put it back |
+| [Tags](tags.md) | Names with a colour on any file, and finding it by them |
+| [Permissions and owner](permissions.md) | Who may read, change and run a file |
+| [Git](git.md) | The branch in the address bar, and marks on changed files |
 | [Sidebar and drives](drives.md) | Categories, drives, USB sticks, mounting, how full they are |
 | [Terminal](terminal.md) | Your shell, following the folder you are in |
 | [Info panel](info-panel.md) | What is inside videos, photos, books, archives and more |
@@ -24,7 +28,8 @@
 | [Disk usage](disk-usage.md) | What takes up the space, with a treemap |
 | [Duplicates](duplicates.md) | Copies of folders and files, and how to merge them |
 | [Sync](sync.md) | Keep folders the same: two-way, mirror or update |
-| [Archives](archives.md) | Browse, extract and compress zip, 7z, tar and more |
+| [Checksums](checksums.md) | Lists of checksums for whole folders, made and verified |
+| [Archives](archives.md) | Browse, change, extract and compress zip, 7z, tar and more |
 | [Pods](pods.md) | Folders of links |
 
 ## Network and cloud

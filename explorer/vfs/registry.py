@@ -26,6 +26,8 @@ from .ftp import FTPFileSystem
 from .local import LocalFileSystem
 from .sftp import CredentialsProvider, SFTPFileSystem
 from .smb import SMBFileSystem
+from .tagged import PREFIX as TAG_PREFIX, TaggedFileSystem
+from .trash import PREFIX as TRASH_PREFIX, TrashFileSystem
 
 
 def scheme_of(path: str) -> str:
@@ -41,6 +43,8 @@ class VfsRegistry:
         self.computer = ComputerFileSystem(connections)
         self.archive = ArchiveFileSystem(self.local)        # archive:// - a zip, 7z, tar... as a folder
         self.merged = MergedFileSystem()                    # merged:// - a merge of folder copies, previewed
+        self.trash = TrashFileSystem(self.local)            # trash:/// - what is in the trash, of every drive
+        self.tagged = TaggedFileSystem(self.resolve, self.connected)      # tag:///Work - everything that has a tag
         self._factories: Dict[str, Callable] = {
             "sftp": SFTPFileSystem, "ftp": FTPFileSystem, "ftps": FTPFileSystem, "smb": SMBFileSystem,
         }
@@ -66,6 +70,14 @@ class VfsRegistry:
     def is_remote(self, path: str) -> bool:
         return scheme_of(path) in self._factories
 
+    def connected(self, path: str) -> bool:
+        """Can ``path`` be asked about without connecting to a server first?"""
+        if not self.is_remote(path):
+            return True
+        protocol, user, host, port, _ = split_uri(path)
+        with self._lock:
+            return make_prefix(protocol, user, host, port or DEFAULT_PORTS.get(protocol, 0)) in self._remote
+
     def resolve(self, path: str) -> FileSystem:
         scheme = scheme_of(path)
         if not scheme or (len(scheme) == 1):     # "C://" is not a scheme
@@ -76,6 +88,10 @@ class VfsRegistry:
             return self.archive
         if path.startswith(MERGED_PREFIX):
             return self.merged
+        if path.startswith(TRASH_PREFIX):
+            return self.trash
+        if path.startswith(TAG_PREFIX):
+            return self.tagged
         factory = self._factories.get(scheme)
         if factory is None:
             raise OSError(f"Unsupported location type: {scheme}://")

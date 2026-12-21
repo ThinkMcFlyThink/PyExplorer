@@ -8,10 +8,27 @@ Archives open like folders, and you see what extracting does before it happens.
 it: the address bar shows it as a step (`Downloads › photos.zip › 2024`), and Up leads back
 out. Typing `/home/me/photos.zip/2024` in the address bar works too. Inside you can open
 files (an app gets a temporary copy), copy or drag things out (to another folder, the
-desktop, an email…) and search. Archives are read-only here: to change one, extract it.
-Other formats 7-Zip reads (ISO, CAB, DMG, WIM, DEB…) and zip-based files (APK, EPUB, DOCX…)
+desktop, an email…) and search. Other formats 7-Zip reads (ISO, CAB, DMG, WIM, DEB…) and zip-based files (APK, EPUB, DOCX…)
 open with *Open as folder* in the right-click menu. *Settings → Archives* can make a
 double-click open archives in their app instead.
+
+**Change them like folders.** Drop files into an open zip, tar or 7z, or paste them, and they
+are in it, in the folder you dropped them on. Delete, rename, new folder, and moving things about inside work as in
+any folder, and so does moving files in or out with cut and paste. The bar above the files has
+*Add files…* and *Extract…*, and says so if an archive can't be changed.
+
+<p align="center"><img src="images/archive-edit.png" alt="Inside a zip archive, with the bar to add and extract files"></p>
+
+- What was in the archive already is taken over as it is, not packed again, so adding a photo to a big
+  zip is quick. (A compressed tar, such as `.tar.gz`, has to be packed again as a whole.)
+- **The old archive is safe until the new one is whole.** The change is written to a new file beside it; every
+  file added is read back and compared; only then does the new archive take the old one's place, in one step. A
+  cancel, a full drive or a power cut leaves the old one as it was. It needs room for both for a moment.
+- If a name is taken in the archive, you are asked: replace, skip or keep both.
+- An archive with a password keeps it: what you add is encrypted too (with 7-Zip).
+- **There is no trash inside an archive:** deleting from it asks first, and can't be undone. A file opened from
+  an archive is a copy; to change it in there, save it somewhere and drop it back in.
+- RAR, ISO and the others can only be read.
 
 **Extract.** Right-click an archive:
 - *Extract here*: an archive with one folder at its top goes right next to it; one with
@@ -50,4 +67,4 @@ archives use **7-Zip** when it is installed (free: 7-zip.org on Windows, the `7z
 
 ---
 
-← [Sync](sync.md) · [All pages](README.md) · [Pods](pods.md) →
+← [Checksums](checksums.md) · [All pages](README.md) · [Pods](pods.md) →

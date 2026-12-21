@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterator, List, Optional, Tuple
 
-from . import gestures
+from . import gestures, grouping
 
 KINDS = ("bool", "int", "choice", "text", "font", "monofont", "theme", "paths", "columns", "action")
 
@@ -149,10 +149,19 @@ PAGES: List[Page] = [
               apply="apply_sort"),
             S("view.sort_reverse", "Descending", "Z to A, biggest first, newest first.", apply="apply_sort"),
             S("view.folders_first", "Folders first", "Folders above files, whatever the order.", apply="apply_sort"),
+            S("view.group_by", "Group by", "Under headings like Today and Last week. A click on a heading selects what is "
+              "under it, its arrow folds it.", kind="choice", apply="apply_group",
+              options=(("none", "No groups"),) + tuple((key, way.label) for key, way in grouping.GROUPS.items()),
+              keywords="groups headings sections date type"),
         )),
         G("Files", (
             S("view.show_hidden", "Show hidden files", "Files and folders whose names start with a dot (or are "
               "marked hidden). Ctrl+Shift+H.", apply="apply_show_hidden", keywords="dotfiles"),
+        )),
+        G("Git", (
+            S("git.enabled", "Branch and changed files", "In a folder that is in a Git repository: the branch at the end of "
+              "the address bar, and a mark on files that are modified, new, ignored or in conflict. Needs Git installed; "
+              "not on network drives.", keywords="repository version control badges vcs status"),
         )),
         G("Formats", (
             S("view.date_format", "Dates", "Pick one, or type your own pattern (strftime codes such as %d %m %Y).",
@@ -192,6 +201,7 @@ PAGES: List[Page] = [
             S("utilities.activity", "Activity (Ctrl+Shift+J)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.usage", "Disk usage", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.duplicates", "Duplicates", "", kind="choice", options=_WINDOW_OR_TAB),
+            S("utilities.checksums", "Checksums", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.sync", "Sync", "", kind="choice", options=(("panels", "In place of the panels"),
                                                                   ("window", "A window of its own")),
               keywords="synchronise synchronize folders mirror backup"),
@@ -244,6 +254,14 @@ PAGES: List[Page] = [
                   "and the Computer view. Point at a drive to see the numbers.", keywords="usage capacity free space"),
             )),
          )),
+    Page("tags", "Tags", "tag", "Names with a colour for any file or folder. Right-click an item → Tags to give it one; "
+         "type tag:work in the filter or in Search to find them.", groups=(
+            G("Files", (
+                S("tags.in_files", "Keep tags in the files themselves", "As Dolphin and Finder do it: they see the same "
+                  "tags, and a tag goes along when another program moves the file. Off: only in PyExplorer's own list.",
+                  platforms=("linux", "mac"), keywords="extended attributes xattr"),
+            )),
+         ), custom="tags", keywords="labels colours colors finder dolphin"),
     Page("terminal", "Terminal", "terminal", "The terminal at the bottom of the window (F4).", groups=(
         G("Terminal", (
             S("terminal.sync_cd", "Follow the current folder", "The terminal changes to each folder you open."),
@@ -373,7 +391,7 @@ PAGES: List[Page] = [
 # Settings that are deliberately NOT on any page: remembered state, not preferences.
 INTERNAL = {
     "lists",                                     # each utility list's columns (ui/columns.py)
-    "view.zoom", "view.columns", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
+    "view.zoom", "view.columns", "view.trash_sort", "checksums.algorithm", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
     "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",
     "terminal.colors",            # (Settings -> Terminal -> Colours: ui/settings/terminal_colours.py)

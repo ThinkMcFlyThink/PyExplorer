@@ -21,6 +21,8 @@ explorer/
     search_spec.py         what a search asks for (locations, name, contents, filters)
     rename_rules.py        the Rename tab's rules + conflict checks (pure functions)
     folder_model.py        sorted + filtered list for a tab sorting.py   natural sort keys
+    grouping.py            items under headings (View → Group by): one function for each way to group
+    tags.py                the tags, and which item has which (tags.json)
     transfer_model.py      transfers + per-file states + the saved transfer log (no I/O)
     file_history.py        the History tab's record of renames/moves/copies/deletes, saved within a budget
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
@@ -31,7 +33,8 @@ explorer/
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
-    archive.py             archive:///path/x.zip!/inside - a zip, 7z, tar... as a read-only folder
+    archive.py             archive:///path/x.zip!/inside - a zip, 7z, tar... as a folder
+    trash.py  tagged.py    trash:/// and tag:///Work - the trash, and everything that has a tag, as folders
     merged.py              merged://… - a merge of folder copies (Duplicates), browsable before it is done
     local.py  computer.py  sftp.py  ftp.py   registry.py (path -> FileSystem)
     smb.py                 SMB/Samba shares (smb://)     smb_shares.py  lists a server's shares
@@ -48,6 +51,12 @@ explorer/
     content_search.py      text inside files (memory-mapped regex; chunked for network files)
     bulk_rename.py         safe batch renaming (swaps, chains, case-only) + undo
     archives.py            zip / tar / 7-Zip: list, read, plan + extract (safely), create
+    archive_edit.py        changing one: the new archive is written beside the old, checked, then takes its place
+    trash.py               the trash of each system: put in, list, restore, erase
+    permissions.py         bits, owner and Windows' rules: reading, changing, as the administrator, putting back
+    file_tags.py           tags in the files themselves, as Dolphin and Finder keep them; tagging.py keeps both the same
+    checksums.py           lists of checksums (.sha256, .md5, .sfv): made, read and verified
+    git.py                 the branch and the changed files, from `git status` - with a repository's own programs off
     disk_usage.py          Disk usage: totals per folder, types, largest files - from a search index
                            (from_index, shared with Search) or its own parallel scan
     duplicates.py          Duplicates: matching folders (votes that climb to parents), duplicate files in
@@ -66,7 +75,7 @@ explorer/
     drive_usage.py         how full each drive is: statvfs, rclone mounts, `rclone about` for cloud folders
     safe_replace.py        a new version takes an old file's place: beside it first, then in one step
     old_versions.py        where a replaced or removed file goes: the trash, a folder of your choice, nowhere
-    fileops.py             new folders, deleting, the trash, and undoing what the History tab lists
+    fileops.py             new folders, deleting, restoring, and undoing what the History tab lists
     watcher.py             auto-refresh                   terminal.py (shell back-ends), platform_ops.py
     cloud_providers.py     finds OneDrive/Dropbox/... folders; keep-on-device / free-up-space
     devices.py             drives, mounts, phones, cloud storage -> Drives / Network / Cloud
@@ -88,8 +97,11 @@ explorer/
     tab_container.py       tab bar (top; down a side, turned or as a list) + "+" and split buttons + pages
     columns.py             every list's columns: drag a header to move, right-click to tick and drag into order,
                            remembered per list (manage_columns); the file views' through views/details.py
-    badges.py              pin / cloud / link marks: on the icons, or in the Badges column
-    elided_label.py        labels that shorten their text instead of widening their bar
+    badges.py              pin / cloud / link / Git / tag marks: on the icons, or in the Badges column
+    elided_label.py        text that never moves the layout: paths lose their start, and the tooltip has all of it
+    place_bar.py           the bar above the files in places with commands of their own (trash, archive, tag, Git)
+    git_marks.py           the branch in the address bar, what the marks mean, when git is asked again
+    properties.py          Properties: General, and Permissions (Linux / macOS / SFTP, and Windows)
     archive_ops.py         what menus do with archives: browse, extract (here / to / dialog), compress
     extract_dialog.py      the Extract dialog and its preview     archive_mime.py  files from archives for other apps
     compress/              the Compress panel: panel.py, controller.py (the archives made, and the tab)
@@ -101,11 +113,11 @@ explorer/
     symbols.py             PyExplorer's line icons: one small drawing function per icon
     eject_button.py        the ⏏ button on mounted drives' rows (sidebar, Computer view)
     settings/              the Settings tab: tab.py (pages + search), editors.py (one per kind),
-                           keyboard.py, toolbar_page.py, logins.py, terminal_colours.py (the parts that
-                           are more than rows)
+                           keyboard.py, toolbar_page.py, logins.py, terminal_colours.py, tags_page.py (the parts
+                           that are more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
     utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
-                           activity_tab.py, usage_tab.py (Disk usage), window.py (any of them in a window of its own),
+                           activity_tab.py, usage_tab.py (Disk usage), checksums_tab.py, window.py (any of them in a window of its own),
                            reading.py (those that read folders first: start page, progress, cancel), hosted.py (one
                            panel for the whole app, in a window or a tab: Transfers, Compress) + the registry of them all
     duplicates/            the Duplicates utility: tab.py, folders_page.py, files_page.py, merge_page.py (cards,
@@ -136,6 +148,11 @@ tests/                     python tests/test_core.py · python tests/test_gui.py
 5. Views never load files. The tab gives them a finished list through the shared
    `FileModel`, which is why view modes can be swapped instantly.
 
+**The layout never moves by itself.** Text that changes while you look at it (the file being copied, a path, a count)
+is shown with `ElidedLabel` or `PathLabel` from `ui/elided_label.py`, never with a plain `QLabel`, which would widen its
+row. Buttons whose text changes get room for the longest one with `reserve(...)`. `tests/test_fixed_layout.py` opens
+every window with short and with very long paths and checks that nothing moves.
+
 **How a double-click becomes a folder listing:** view → `tab.on_view_activate`
 → `tab.navigate` → `ctx.scanner.scan` (a worker thread streams batches) →
 `tab._on_batch` → `FolderModel.add` (sort + filter) → `FileModel.set_entries` → the
@@ -157,6 +174,9 @@ the terminal repaint only what changed.
 |---|---|
 | A new view mode | Subclass one in `ui/views/` (or combine `ViewBehaviour` with any Qt item view) and add it to `VIEW_TYPES` in `ui/views/registry.py`. It appears in the toolbar's view switch, the menus and Settings, and gets a Ctrl+<number> shortcut automatically. |
 | A new location type (WebDAV, S3, zip…) | Implement `vfs/base.FileSystem` and call `ctx.vfs.register_scheme("webdav", YourClass)`. Copy/paste, search and the views work with it automatically. |
+| A place with buttons of its own (like the trash) | Return a `Place` with its `PlaceButton`s from `place_for` in `ui/place_bar.py`. The bar above the files shows it. |
+| A new way to group | One function in `core/grouping.py` that gives an item a (place, title), and a line in `GROUPS`. It appears in the menus, the toolbar and Settings. |
+| A new badge | A `Badge` in `badges_for` in `ui/badges.py` for the column, and a `with_..._badge` in `ui/icons.py` for the icons. |
 | A new command + shortcut | Add a method to `commands.py`, then one `reg.add(...)` line in `actions.register_all` (with a line icon). Add the id to `ui/menubar.py` to show it in a menu. It can be put on the toolbar and given other keys in Settings automatically. |
 | A new setting | Add it to `DEFAULTS` in `core/settings.py`, plus one `Setting(...)` line in `core/settings_schema.py` to show it in the Settings tab (pick its `kind`; name an `apply` command if it must take effect at once). `tests/test_settings.py` checks that every setting is listed. |
 | A new gesture | One function decorated with `@gesture(id, trigger, group, label, help)` in `core/gestures.py`. It gets the trigger's details and returns True when it handled the event. Its switch on the Settings page and its default (off) come from that list. The triggers are a double-click on empty space in a view, Enter in the address bar, and a double-click on a tab. A new trigger is one `gestures.run(ctx, TRIGGER, ...)` call where the interface sees the event. `tests/test_gestures.py` tests each gesture switched off and on. |
@@ -210,6 +230,14 @@ python tests/bench_transfers.py A B  # (not a test) how fast it copies small fil
 python tests/test_dragging.py      # real drags with the mouse in every view, the drop rules, focus and selection, Duplicate
 python tests/test_safe_replace.py  # replacing, merging, links: what was there is never lost; with a local SFTP server
 python tests/test_history.py       # History: recording, undo of every kind, never overwriting, size budget
+python tests/test_trash.py         # the trash: Linux' specification, a simulated Recycle Bin, restoring, hostile notes, UI
+python tests/test_permissions.py   # permissions: bits, owner, whole trees, links, Windows' rules (simulated), undo, UI
+python tests/test_tags.py          # tags: in the list, in the files, following renames and moves, searching, UI
+python tests/test_checksums.py     # checksum lists: against sha256sum and md5sum, every result, hostile lists, UI
+python tests/test_archive_edit.py  # changing zip, tar and 7z: nothing lost, damaged archives, cancel, passwords, UI
+python tests/test_groups.py        # groups: which item goes where, headings in every view, keyboard, dragging
+python tests/test_git.py           # Git: changes of every kind, repositories that try to run programs, how often it asks, UI
+python tests/test_fixed_layout.py  # every window with short and with very long paths: nothing may move
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
 python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
 python tests/test_gui.py           # the real interface, no screen needed; views draw as Qt would, terminal repaints

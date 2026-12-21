@@ -557,6 +557,102 @@ class PodBadgeEngine(_BadgeEngine):
             p.drawEllipse(QPointF(pod.left() + pod.width() * f, pod.center().y()), r, r)
 
 
+class TagIconEngine(_PaintedEngine):
+    """A tag: a dot in its colour."""
+
+    def __init__(self, colour: str) -> None:
+        super().__init__(colour)
+        self.colour = colour
+
+    def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
+        d = min(r.width(), r.height()) * 0.62
+        box = QRectF(r.center().x() - d / 2, r.center().y() - d / 2, d, d)
+        p.setPen(QPen(QColor(shade(self.colour, 0.75)), max(1.0, d * 0.08)))
+        p.setBrush(QColor(shade(self.colour, 0.7) if dim else self.colour))
+        p.drawEllipse(box)
+
+
+class TagDotsEngine(_BadgeEngine):
+    """An icon with the dots of its tags down its left edge, from the top: at most three."""
+
+    def __init__(self, base: QIcon, colours: tuple, ring: str) -> None:
+        super().__init__(base, colours, ring)
+        self.colours, self.ring = colours, ring
+
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        d = max(4.0, min(13.0, side * 0.24))
+        p.setPen(Qt.PenStyle.NoPen)
+        for n, colour in enumerate(self.colours):
+            dot = QRectF(rect.left(), rect.top() + n * d * 1.05, d, d)
+            p.setBrush(QColor(self.ring))
+            p.drawEllipse(dot.adjusted(-1, -1, 1, 1))
+            p.setBrush(self.tint(colour, mode))
+            p.drawEllipse(dot)
+
+
+# Git's marks (services/git.py): the palette's colour for each.
+GIT_COLOURS = {"modified": "ansi_yellow", "new": "ok", "conflict": "error", "ignored": "fg_dim"}
+
+
+def paint_git_mark(p: QPainter, box: QRectF, mark: str, ink: QColor, paper: QColor) -> None:
+    """A disc with a sign in it: modified a dot, new a plus, conflict an exclamation mark. Ignored files are no
+    news, and there can be many: only a thin ring with a stroke through it."""
+    r, c = box.width() / 2, box.center()
+    if mark == "ignored":
+        p.setPen(QPen(ink, max(1.0, r * 0.2)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        r *= 0.78
+        p.drawEllipse(c, r, r)
+        p.drawLine(QPointF(c.x() - r * 0.7, c.y() + r * 0.7), QPointF(c.x() + r * 0.7, c.y() - r * 0.7))
+        return
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(ink)
+    p.drawEllipse(c, r, r)
+    if mark == "modified":
+        p.setBrush(paper)
+        p.drawEllipse(c, r * 0.36, r * 0.36)
+        return
+    pen = QPen(paper, max(1.2, r * 0.32))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    if mark == "new":
+        p.drawLine(QPointF(c.x() - r * 0.5, c.y()), QPointF(c.x() + r * 0.5, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - r * 0.5), QPointF(c.x(), c.y() + r * 0.5))
+    else:
+        p.drawLine(QPointF(c.x(), c.y() - r * 0.52), QPointF(c.x(), c.y() + r * 0.1))
+        p.drawPoint(QPointF(c.x(), c.y() + r * 0.55))
+
+
+class GitIconEngine(_PaintedEngine):
+    """Git's mark by itself, for the Badges column."""
+
+    def __init__(self, mark: str, ink: str, paper: str) -> None:
+        super().__init__(mark, ink, paper)
+        self.mark, self.ink, self.paper = mark, ink, paper
+
+    def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
+        d = min(r.width(), r.height()) * 0.84
+        paint_git_mark(p, QRectF(r.center().x() - d / 2, r.center().y() - d / 2, d, d), self.mark,
+                       QColor(shade(self.ink, 0.7) if dim else self.ink), QColor(self.paper))
+
+
+class GitBadgeEngine(_BadgeEngine):
+    """An icon with Git's mark in its bottom-left corner - or beside the cloud that is there already."""
+
+    def __init__(self, base: QIcon, mark: str, ink: str, paper: str, beside: bool) -> None:
+        super().__init__(base, mark, ink, paper, beside)
+        self.mark, self.ink, self.paper, self.beside = mark, ink, paper, beside
+
+    def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
+        b = max(8.0, min(22.0, side * 0.38))
+        inset = side * 0.09 if side >= 40 else 0                 # (a big page is narrower than its square)
+        box = QRectF(rect.left() + (b * 1.05 if self.beside else inset), rect.bottom() + 1 - b, b, b)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self.paper))
+        p.drawEllipse(box.adjusted(-1, -1, 1, 1))
+        paint_git_mark(p, box, self.mark, self.tint(self.ink, mode), QColor(self.paper))
+
+
 class SymbolBadgeEngine(_BadgeEngine):
     """An icon with a small line symbol on a tile in its bottom-right corner: the arrow of a link
     (like a shortcut's arrow on Windows) - e.g. every item in a Pod."""
@@ -628,6 +724,31 @@ class IconProvider:
         """``base`` with a link arrow in its corner: a link to an item kept elsewhere."""
         pal = self.ctx.theme.palette
         return self._with_badge(SymbolBadgeEngine, base, "link-arrow", pal.get("accent", "#3d8fe0"), pal.get("bg", "#ffffff"))
+
+    def with_tag_dots(self, base: QIcon, colours: tuple) -> QIcon:
+        """``base`` with the dots of its tags (core/tags.py)."""
+        return self._with_badge(TagDotsEngine, base, colours[:3], self.ctx.theme.palette.get("bg", "#ffffff"))
+
+    def _git_colours(self, mark: str) -> tuple:
+        pal = self.ctx.theme.palette
+        return pal.get(GIT_COLOURS[mark], "#888888"), pal.get("bg", "#ffffff")
+
+    def git(self, mark: str) -> QIcon:
+        """Git's mark of a changed file (services/git.py)."""
+        icon = self._special.get("git:" + mark)
+        if icon is None:
+            icon = self._special["git:" + mark] = QIcon(GitIconEngine(mark, *self._git_colours(mark)))
+        return icon
+
+    def with_git_mark(self, base: QIcon, mark: str, beside: bool = False) -> QIcon:
+        """``base`` with that mark in its corner. ``beside``: a cloud is there already."""
+        return self._with_badge(GitBadgeEngine, base, mark, *self._git_colours(mark), beside)
+
+    def tag(self, colour: str) -> QIcon:
+        icon = self._special.get("tag:" + colour)
+        if icon is None:
+            icon = self._special["tag:" + colour] = QIcon(TagIconEngine(colour))
+        return icon
 
     def app_icon(self) -> QIcon:
         """PyExplorer's own icon for windows and the taskbar: the folder, as plain pictures.

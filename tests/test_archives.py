@@ -251,7 +251,7 @@ for name, call in (("mkdir", lambda: fs.mkdir(fs.join(docs, "x"))), ("write", la
         call()
         check(False, f"{name} refused")
     except OSError as exc:
-        check("read-only" in str(exc).lower() or "can't be changed" in str(exc), f"{name}: refused (read-only)")
+        check("extract it first" in str(exc), f"{name}, file by file: refused (changes are made all at once: test_archive_edit.py)")
 weird = os.path.join(work, "odd!folder")
 os.makedirs(weird)
 shutil.copy(zpath, os.path.join(weird, "x.zip"))
@@ -321,17 +321,18 @@ unsub = ctx.bus.subscribe(Topics.STATUS_MESSAGE, lambda text, **_: messages.appe
 real_ask = dialogs.ask_string
 dialogs.ask_string = lambda *a, **k: "x"
 ctx.commands.new_folder(tab)
-ctx.commands.paste(tab.path)
 dialogs.ask_string = real_ask
-check(len([m for m in messages if "read-only" in m]) == 2 and not os.path.exists(os.path.join(zip_here, "x")),
-      "new folder and paste inside an archive are refused, with a reason")
+check(spin(lambda: fs.exists(fs.join(tab.path, "x")) and not tab._loading and tab.listing.total == 2),
+      "a new folder inside an archive (more in tests/test_archive_edit.py)")
+ctx.commands.open_rename([fs.join(tab.path, "x"), fs.join(tab.path, "main.py")])
+check(any("extract it first" in m for m in messages), "what can't be done in one is refused, with a reason")
 from explorer.ui.context_menu import build_background_menu, build_item_menu  # noqa: E402
 inside = [e for e in tab.listing.visible]
 labels = [a.text() for a in build_item_menu(ctx, tab, inside).actions()]
-check("Extract…" in labels and "Rename" not in labels and "Cut" not in labels,
-      "right-click inside an archive: Extract…, no Rename / Cut / Delete")
+check({"Extract…", "Cut", "Delete from the archive"} <= set(labels) and "Move to trash" not in labels,
+      f"right-click inside an archive: Extract…, Cut, Delete from the archive {labels}")
 labels = [a.text() for a in build_background_menu(ctx, tab).actions()]
-check("Extract everything…" in labels and not any("Paste" in t for t in labels), "...and on the background")
+check({"Extract everything…", "Paste", "Add files…"} <= set(labels), "...and on the background")
 mime = tab.qmodel.mimeData([tab.qmodel.index(0, 0)])
 check("text/plain" not in mime.formats() and mime.hasUrls(),
       "dragged files carry links, not their paths as text (mail apps attach)")

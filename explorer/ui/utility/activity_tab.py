@@ -32,6 +32,7 @@ from ...core.events import Topics
 from ...core.formatting import human_time, time_taken
 from ...core.tasks import Job
 from ..columns import SORT_ROLE, manage_columns
+from ..elided_label import path_columns
 from .base import UtilityTab
 
 JOB_ROLE = Qt.ItemDataRole.UserRole           # the job's id
@@ -138,6 +139,7 @@ class ActivityTab(UtilityTab):
         manage_columns(self.tree, self.ctx, "activity", fixed=2, stretch=COL_NOW,
                        widths={COL_MARK: 28, COL_TITLE: 260, COL_PROGRESS: 200, COL_NOW: 320,
                                COL_STARTED: 120, COL_STATUS: 150})
+        path_columns(self.tree, (COL_NOW,))
         body.addWidget(self.tree, 1)
         QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tree, activated=self.cancel_selected)
 

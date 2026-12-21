@@ -19,7 +19,8 @@ mode is **global**: switching changes every tab.
 
 - **Address bar:** click a folder in it to go there, or a `›` for a menu of its sub-folders. Click the empty space
   or press Ctrl+L to type a path (local paths complete themselves) or an address such as `sftp://user@host/path`.
-  Files can be dropped on any folder in it.
+  Files can be dropped on any folder in it. A path that is too long folds its first folders into a `«`; point at the
+  bar to see all of it. In a Git repository, the [branch](git.md) is at its right end.
 - **Filter:** just start typing in a folder (or press Ctrl+I) to show only the names that match. It understands the
   [search syntax](search.md#name-search-syntax).
 - **Back, forward, up:** Alt+Left, Alt+Right, Alt+Up, and the side buttons of a mouse.
@@ -43,6 +44,20 @@ is resized.
 Every list in PyExplorer works this way (Disk usage, Duplicates, History, Activity, Rename, Transfers, Compress and
 Extract too), and each remembers its own columns, their order, widths and sort.
 
+## Groups
+
+*View → Group by* (also in a folder's right-click menu and the toolbar's *Sort* menu) puts headings between the files:
+*Today*, *Yesterday*, *Last week* by date, or by name, type, size or [tag](tags.md).
+
+<p align="center"><img src="images/groups.png" alt="A folder grouped by date, with headings like Today and Last week"></p>
+
+- It works in every view, for every folder.
+- The order inside a group is the folder's own sorting, and the groups follow it: sorted by date with the newest first,
+  the newest group is on top.
+- **Click** a heading to select what is under it. Its **arrow**, or a double-click, folds the group away. *Fold all
+  groups* and *Unfold all groups* are in the same menu.
+- The keyboard goes past the headings, and a drop on one means the folder on show.
+
 ## Selecting with a box
 
 Press on empty space and drag: everything the shaded box touches is selected. In Details and Tree, anywhere beside an
@@ -63,7 +78,7 @@ selected folder's contents in a column on its right, as in macOS Finder.
 - As many columns as fit are shown on the left; the address bar always shows the whole way.
 - Files can be dropped on folders in any column.
 
-## Pinning items to the top and badges
+## Pinning items to the top
 
 Right-click files or folders → **Pin to top** (or *Edit → Pin to top / unpin*, which you can
 give a shortcut in *Settings → Keyboard*). Pinned items come first in their folder whatever the
@@ -80,9 +95,12 @@ sort order, like a small group of their own:
 
 Pins are saved in `pins.json` (see [Where settings live](settings.md#where-settings-live)).
 
+## Badges
+
 **Badges** are the small marks an item can carry: the pin, its cloud state (OneDrive, Dropbox…:
-faded when it is only online, a dot when it is always kept on this device) and a link arrow
-(links, like everything in a Pod). In Details and Tree they have a **Badges** column of their
+faded when it is only online, a dot when it is always kept on this device), a link arrow
+(links, like everything in a Pod), what [Git](git.md) says about it, and a dot for each of its
+[tags](tags.md). In Details and Tree they have a **Badges** column of their
 own (after Name), so the icons stay clean; point at one to see what it means. Hide that column
 (right-click the column header) - or use Icons, List or Columns - and the badges go back on the
 icons, each in its own corner.

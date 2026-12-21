@@ -16,6 +16,7 @@ from ...services.old_versions import FOLDER, NOWHERE
 from ...services.sync.model import MIRROR, NEWEST, TWO_WAY, SyncSetup
 from .. import dialogs
 from ..columns import manage_columns
+from ..elided_label import path_columns
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -62,6 +63,7 @@ class SavedPage(QWidget):
         self.list.setRootIsDecorated(False)
         self.list.setHeaderLabels(["Name", "Folders", "How", "Last time"])
         manage_columns(self.list, ctx, "sync_saved", fixed=1, widths={0: 180, 1: 320, 2: 260, 3: 260}, stretch=1)
+        path_columns(self.list, (1,))
         self.list.itemActivated.connect(lambda item, _c: self._open(item))
         self.list.currentItemChanged.connect(lambda *_: self._update())
         v.addWidget(self.list, 1)

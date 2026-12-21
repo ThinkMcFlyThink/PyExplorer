@@ -16,7 +16,7 @@ from ...services.old_versions import BIN, FOLDER, NOWHERE, TRASH, OldVersions
 from ...services.sync.compare import DECIDE, Comparison
 from ...services.sync.model import LETTERS
 from ..columns import manage_columns
-from ..elided_label import ElidedLabel
+from ..elided_label import ElidedLabel, path_columns
 
 
 class ReviewDialog(QDialog):
@@ -30,7 +30,6 @@ class ReviewDialog(QDialog):
         self.table.setRootIsDecorated(False)
         self.table.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setHeaderLabels(["Folder", "New", "Replaced", "Renamed", "Deleted", "To copy"])
         right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         for i, (side, total) in enumerate(zip(found.sides, found.totals)):
@@ -43,6 +42,7 @@ class ReviewDialog(QDialog):
         for column in range(1, 6):
             self.table.headerItem().setTextAlignment(column, right)
         manage_columns(self.table, ctx, "sync_review", fixed=1, widths={0: 300, 1: 70, 2: 80, 3: 80, 4: 80, 5: 90}, stretch=0)
+        path_columns(self.table, (0,))
         row = self.table.sizeHintForRow(0)
         self.table.setFixedHeight(self.table.header().sizeHint().height() + row * found.count + 4)
         v.addWidget(self.table)

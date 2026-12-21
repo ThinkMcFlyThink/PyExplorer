@@ -46,7 +46,7 @@ _QT_STYLE = {"icons": Qt.ToolButtonStyle.ToolButtonIconOnly,
              "text_beside": Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
              "text_under": Qt.ToolButtonStyle.ToolButtonTextUnderIcon}
 # Actions that make no sense as buttons (dozens of themes; sort keys live in "@sort").
-HIDDEN_PREFIXES = ("theme.", "sort.")
+HIDDEN_PREFIXES = ("theme.", "sort.", "group.")
 
 
 def items(settings) -> List[str]:
@@ -90,6 +90,10 @@ def _sort_button(bar: "MainToolbar") -> QWidget:
             menu.addAction(a(f"sort.{key}"))
         menu.addSeparator()
         menu.addAction(a("view.sort_desc"))
+        from ..core.grouping import GROUPS, NONE
+        group = menu.addMenu("Group by")
+        for key in (NONE, *GROUPS):
+            group.addAction(a(f"group.{key}"))
         menu.addAction(a("view.folders_first"))
     return _menu_button(bar, "Sort", bar.ctx.icons.symbol("sort", "view-sort"), "Sort by name, size, type or date",
                         fill)

@@ -25,7 +25,6 @@ from PySide6.QtWidgets import QApplication
 
 from ...core import transfer_model as tm
 from ...core.events import Topics
-from ...core.formatting import human_size, plural
 from ..taskbar import create_taskbar_progress
 from ..utility.hosted import PanelHost, PanelTab
 from .panel import TransferPanel
@@ -72,7 +71,7 @@ class TransferUI(PanelHost):
             self.ctx.transfer_log.dirty = True
             if self._waiting.pop(transfer.id, None) is not None and transfer.failed:
                 self.show(transfer, activate=False)          # (what failed, and why)
-            self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=self.describe_end(transfer),
+            self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=transfer.outcome() + (" (see Transfers)" if transfer.failed else ""),
                                  level="info" if transfer.ok else "error")
             self._tick()
             if not self.ctx.transfer_log.active() and transfer.ok and \
@@ -94,23 +93,6 @@ class TransferUI(PanelHost):
             elif now - waiting[1] >= POPUP_AFTER:
                 del self._waiting[transfer_id]
                 self.show(waiting[0], activate=False)
-
-    @staticmethod
-    def describe_end(t: tm.Transfer) -> str:
-        c = t.counts()
-        good = sum(c.get(k, 0) for k in tm.GOOD)
-        text = f"{t.verb} {plural(good, 'file')} ({human_size(t.done_bytes)})"
-        if t.title:                                          # (a sync, a merge: it may have renamed and removed as well)
-            text = f"{t.verb} {t.title}: {t.did()}"
-        if t.done_bytes:
-            text += f" at {human_size(t.average_speed)}/s"
-        if t.state == tm.NO_SPACE:
-            return t.message.split(". ")[0] + (f" - {text}" if good else "")
-        if t.state == tm.CANCELLED:
-            return f"Cancelled - {text}"
-        if t.failed:
-            return f"{text} - {t.failed:,} failed (see Transfers)"
-        return text + (" - all verified" if t.verify and good else "")
 
     # ==================================================================
     # Progress everywhere (timer)

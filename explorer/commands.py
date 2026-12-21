@@ -26,7 +26,10 @@ from .core.settings import DEFAULTS
 from .services import platform_ops
 from .services.devices import DEVICE_PREFIX, is_unmounted_device
 from .services.drop_rules import DropRules
-from .services.platform_ops import has_trash
+from .services.trash import has_trash
+from .vfs.archive import is_archive_path
+from .vfs.tagged import is_tag_path, name_in as tag_name, uri_of as tag_uri
+from .vfs.trash import ROOT as TRASH, id_of, is_trash_path
 from .services.sync.model import MOST
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
@@ -39,6 +42,7 @@ class Commands:
         # Transfers whose items are selected where they arrive, once they have: id -> the tabs
         # showing the destination, with what was selected in each when it started.
         self._select_on_arrival: Dict[str, list] = {}
+        self._take_out: Dict[str, List[str]] = {}      # moved out of an archive: transfer -> what goes from it
         if getattr(ctx, "bus", None) is not None:
             ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_transfer_event)
 
@@ -85,6 +89,12 @@ class Commands:
         """False (with a message in the status bar) inside an archive or another read-only place."""
         from .ui.archive_ops import writable_or_explain
         return writable_or_explain(self.ctx, path)
+
+    def _changeable(self, path: Optional[str]) -> bool:
+        """_writable, or in an archive that can be changed (ui/archive_ops.py): the callers know what to do there."""
+        if path and is_archive_path(path):
+            return self.ctx.archive_ops.can_change(path, explain=True)
+        return self._writable(path)
 
     def _read_only(self, path: str) -> bool:
         try:
@@ -220,6 +230,9 @@ class Commands:
 
     def go_computer(self) -> None:
         self._tab_call("navigate", "computer://")
+
+    def open_trash(self) -> None:
+        self.open_location(TRASH)
 
     def refresh(self) -> None:
         tab = self.active_tab()
@@ -511,8 +524,24 @@ class Commands:
 
     def start_transfer(self, paths: List[str], dest: str, move: bool) -> None:
         """Every copy/move (paste, drop, to the other panel), with the transfer window.
-        Into a Pod: links to the originals instead (they stay where they are)."""
+        Into a Pod: links to the originals instead (they stay where they are). Moving something out of
+        the trash is restoring it, to another folder than it was in."""
         paths = outermost(paths)                    # (also what other apps put on the clipboard, or drop)
+        if move and any(is_trash_path(p) for p in paths):
+            self.restore_from_trash([p for p in paths if is_trash_path(p)], dest)
+            paths = [p for p in paths if not is_trash_path(p)]
+            if not paths:
+                return
+        if is_archive_path(dest):                   # into an archive: all of it in one go
+            self.ctx.archive_ops.add(paths, dest, move)
+            return
+        if move and any(is_archive_path(p) for p in paths):      # ...and out of one: gone from it once it has arrived
+            inside = [p for p in paths if is_archive_path(p)]
+            transfer = self.ctx.transfers.start(inside, dest, False)
+            self._take_out[transfer.id] = inside
+            paths = [p for p in paths if p not in inside]
+            if not paths:
+                return
         if self.ctx.pods is not None and self.ctx.pods.is_pod(dest):
             self.add_to_pod(dest, paths)
             return
@@ -534,6 +563,9 @@ class Commands:
     def _on_transfer_event(self, event: str = "", transfer=None, **_) -> None:
         if event != "finished" or transfer is None:
             return
+        inside = self._take_out.pop(transfer.id, None)
+        if inside and transfer.ok:
+            self.ctx.archive_ops.remove(inside, ask=False)
         watching = self._select_on_arrival.pop(transfer.id, None)
         if watching:
             from .core.transfer_model import SKIPPED
@@ -666,6 +698,22 @@ class Commands:
         paths = [p for p in paths if p and self.ctx.vfs.resolve(p).is_local] or [home()]
         self.area.active_panel.open_utility("duplicates", {"places": paths, "scan": True})
 
+    def open_checksums(self, paths: Optional[List[str]] = None) -> None:
+        """Checksums: a list of them for the selected items (or the current folder) - or, for a file that is such a
+        list, whether everything is still as it says."""
+        from .services.checksums import is_list
+        paths = self._selected_paths(paths)
+        if not paths:
+            tab = self.active_tab()
+            paths = [tab.current_folder] if tab is not None and tab.current_folder else [home()]
+        paths = [p for p in paths if not p.startswith(("computer://", "device://", "archive://", "merged://", "tag://"))]
+        if not paths:
+            self.status("Checksums can't be made of this", "error")
+            return
+        fs = self.ctx.vfs.resolve(paths[0])
+        check = len(paths) == 1 and is_list(fs.basename(paths[0])) and not fs.is_dir(paths[0])
+        self.area.active_panel.open_utility("checksums", {"list": paths[0], "scan": True} if check else {"paths": outermost(paths), "scan": True})
+
     def open_sync(self, paths: Optional[List[str]] = None, saved: str = "") -> None:
         """Sync: two or more folders side by side, and making them the same - the selected folders, or
         (one selected, or none) with the folders open in the panels. Opened again without any, it is as it was."""
@@ -678,7 +726,7 @@ class Commands:
         if len(picked) < 2:                               # the other one: what another panel shows
             others = [f for f in here if not any(is_inside(f, p) or is_inside(p, f) for p in picked)]
             picked = picked + others if picked else list(dict.fromkeys(here))
-        picked = [p for p in picked if not p.startswith(("computer://", "archive://", "merged://"))][:MOST]
+        picked = [p for p in picked if not p.startswith(("computer://", "archive://", "merged://", "trash://"))][:MOST]
         state = {"saved": saved} if saved else {"folders": picked, "scan": paths is not None and len(picked) > 1}
         if open_now is None:
             self.area.active_panel.open_utility("sync", state)
@@ -766,10 +814,12 @@ class Commands:
                         if not err:
                             self.ctx.folder_colors.rename(items[n]["dst"], items[n]["src"])
                             self.ctx.pins.rename(items[n]["dst"], items[n]["src"])
+                    self.ctx.tagging.follow(rec.kind, [{"src": items[n]["dst"], "dst": items[n]["src"]}
+                                                       for n, err in results.items() if not err])
                 totals["ok"] += len(ok)
                 totals["failed"].extend(err for err in results.values() if err)
                 next_one()
-            self.ctx.fileops.undo(rec.kind, items, on_done=finished)
+            self.ctx.fileops.undo(rec.kind, items, on_done=finished, when=rec.time)
         next_one()
 
     def update_search_index(self) -> None:
@@ -836,6 +886,7 @@ class Commands:
         self.apply_view_mode()
         self.apply_show_hidden()
         self.apply_sort()
+        self.apply_group()
         self.apply_chrome()
 
     def set_zoom(self, level: int) -> None:
@@ -861,11 +912,37 @@ class Commands:
         self.ctx.settings.set("view.show_hidden", not self.ctx.settings.get("view.show_hidden", False))
         self.apply_show_hidden()
 
+    def toggle_changes_only(self) -> None:
+        """Git: only what changed since the last commit, or everything again."""
+        tab = self.active_tab()
+        if not hasattr(tab, "set_changes_only"):
+            return
+        repo = self.ctx.git.repo_of(tab.path)
+        if tab.changes_only or (repo is not None and not repo.problem):
+            tab.set_changes_only(not tab.changes_only)
+        else:
+            self.status("Git had no answer for this folder" if repo is not None else "This folder isn't in a Git repository")
+        self.ctx.actions.sync_checks()
+
     def _publish_sort(self) -> None:
         s = self.ctx.settings
         self.ctx.bus.publish(Topics.SORT_CHANGED, key=s.get("view.sort_key"), reverse=s.get("view.sort_reverse"),
                              folders_first=s.get("view.folders_first"))
         self.ctx.actions.sync_checks()
+
+    def set_group(self, by: str) -> None:
+        """View → Group by (core/grouping.py)."""
+        self.ctx.settings.set("view.group_by", by)
+        self.apply_group()
+
+    def apply_group(self) -> None:
+        self.ctx.bus.publish(Topics.GROUP_CHANGED)
+        self.ctx.actions.sync_checks()
+
+    def fold_groups(self, folded: bool) -> None:
+        tab = self.active_tab()
+        if tab is not None and hasattr(tab, "fold_groups"):
+            tab.fold_groups(tab.group_titles() if folded else ())
 
     def set_sort(self, key: str, toggle: bool = True) -> None:
         s = self.ctx.settings
@@ -925,6 +1002,9 @@ class Commands:
         Network files are handed over as a real path or a stream when possible,
         so the app can start right away (see services/remote_open.py)."""
         fs = self.ctx.vfs.resolve(path)
+        real = fs.real_path(path)
+        if real and not fs.is_local:                          # (in the trash: a file of this computer all the same)
+            path, fs = real, self.ctx.vfs.local
         if fs.is_local and app is None:
             if self.ctx.desktop_apps is not None and not self.ctx.desktop_apps.handles(self.mime_types(fs.basename(path))):
                 self._open_or_ask(path)
@@ -1033,7 +1113,7 @@ class Commands:
 
     def cut(self, paths: Optional[List[str]] = None) -> None:
         paths = self._selected_items(paths)
-        if paths and not self._writable(paths[0]):
+        if paths and not is_trash_path(paths[0]) and not self._changeable(paths[0]):
             return
         if paths:
             self.ctx.clipboard.set(paths, cut=True)
@@ -1058,8 +1138,11 @@ class Commands:
 
     def _clipboard_files(self):
         paths, cut = system_clipboard.get_files()
+        ours = self.ctx.clipboard.get()
         if not paths:
-            paths, cut = self.ctx.clipboard.get()
+            return ours
+        if not cut and is_archive_path(paths[0]) and list(ours[0]) == paths:
+            cut = ours[1]                       # (other programs are told "copied": they only get copies of what is in it)
         return paths, cut
 
     def can_paste(self) -> bool:
@@ -1071,7 +1154,7 @@ class Commands:
         if not dest:
             self.status("Can't paste here", "error")
             return
-        if not self._writable(dest):
+        if not self._changeable(dest):
             return
         paths, cut = self._clipboard_files()
         if not paths:
@@ -1097,11 +1180,15 @@ class Commands:
             if len(sel) != 1:
                 return
             entry = sel[0]
-        if not self._writable(entry.path):
+        if not self._changeable(entry.path):
             return
         tab.view.begin_rename(entry.path)
 
     def rename_to(self, tab, old: str, new_name: str) -> None:
+        if is_archive_path(old):
+            self.ctx.archive_ops.rename(old, new_name)
+            return
+
         def done(new_path: str) -> None:
             self.ctx.folder_colors.rename(old, new_path)
             self.ctx.pins.rename(old, new_path)
@@ -1123,8 +1210,79 @@ class Commands:
         what = self.ctx.vfs.resolve(paths[0]).basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
         self.status(f"{what} pinned to the top" if pinned else f"{what} unpinned")
 
+    # -- tags (core/tags.py, services/tagging.py) --------------------------------------------
+    def _taggable(self, paths: Optional[List[str]] = None) -> List[str]:
+        return [p for p in self._selected_paths(paths)
+                if not p.startswith(("computer://", "device://", "tag://", "archive://", "merged://")) and not is_trash_path(p)]
+
+    def set_tag(self, paths: Optional[List[str]], name: str, on: bool = True) -> None:
+        paths = self._taggable(paths)
+        if paths:
+            (self.ctx.tagging.put if on else self.ctx.tagging.take)(paths, name)
+
+    def clear_tags(self, paths: Optional[List[str]] = None) -> None:
+        self.ctx.tagging.take(self._taggable(paths))
+
+    def new_tag(self, paths: Optional[List[str]] = None) -> None:
+        """Make one - and give it to ``paths``."""
+        name = dialogs.ask_string(self._window(), "New tag", "Name:", "")
+        if name is None or not name.strip():
+            return
+        try:
+            name = self.ctx.tags.define(name)
+        except ValueError as exc:
+            self.status(str(exc), "error")
+            return
+        if paths:
+            self.set_tag(paths, name)
+
+    def rename_tag(self, name: str) -> None:
+        new = dialogs.ask_string(self._window(), "Rename tag", "Every file that has it gets the new one.\n\nName:", name)
+        if new and new.strip() and new.strip() != name:
+            try:
+                self.ctx.tagging.rename(name, new)
+            except ValueError as exc:
+                self.status(str(exc), "error")
+                return
+            for tab in self.all_tabs():
+                if tab.path == tag_uri(name):
+                    tab.navigate(tag_uri(" ".join(new.split())))
+
+    def choose_tag_colour(self, name: str) -> None:
+        colour = QColorDialog.getColor(QColor(self.ctx.tags.colour(name)), self._window(), f"Colour of “{name}”") if name else None
+        if colour is not None and colour.isValid():
+            self.ctx.tags.define(name, colour.name())
+
+    def delete_tag(self, name: str) -> None:
+        count = self.ctx.tags.count(name) if name else 0
+        if name and (not count or dialogs.confirm(
+                self._window(), "Delete tag", f"Delete the tag “{name}”?\n\nIt is taken off the {plural(count, 'item')} that "
+                f"{'has' if count == 1 else 'have'} it. The files themselves stay as they are.", "Delete tag")):
+            for tab in list(self.all_tabs()):
+                if tab.path == tag_uri(name):
+                    tab.navigate(home())
+            self.ctx.tagging.delete(name)
+
+    def open_tag(self, name: str, new_tab: bool = False) -> None:
+        if name:
+            self.open_location(tag_uri(name), new_tab)
+
+    def find_tags_in(self, folder: str = "") -> None:
+        """Files that other programs (Dolphin, Finder) have tagged are known once their folder was opened; this looks
+        through a whole tree at once."""
+        from PySide6.QtWidgets import QFileDialog
+        folder = folder or QFileDialog.getExistingDirectory(self._window(), "Look for tagged files in", home())
+        if folder:
+            self.ctx.tagging.find_in(folder, lambda n: self.status(f"{plural(n, 'tagged item')} found in {folder}"))
+
     def delete(self, paths: Optional[List[str]] = None, permanent: bool = False) -> None:
         paths = self._selected_items(paths)
+        if paths and is_trash_path(paths[0]):         # it is there already: this is for good
+            self._erase_from_trash(paths)
+            return
+        if paths and is_archive_path(paths[0]):
+            self.ctx.archive_ops.remove(paths)
+            return
         if not paths or not self._writable(paths[0]):
             return
         pods = [p for p in paths if self.ctx.pods is not None and self.ctx.pods.is_pod(p)]
@@ -1146,13 +1304,96 @@ class Commands:
                 return
         self.ctx.fileops.delete(paths, permanent)
 
+    # -- the trash (services/trash.py; shown by vfs/trash.py) -------------------------------
+    def _with_trash_items(self, paths: Optional[List[str]], then: Callable[[list], None]) -> None:
+        """``then(the TrashItems of these paths)``, or of everything in it (None). Only whole things can be
+        restored or deleted, not something inside a folder that is in the trash."""
+        from .services import trash
+        wanted = None if paths is None else {id_of(p) for p in paths if self.ctx.vfs.resolve(p).parent(p) == TRASH}
+        if wanted is not None and not wanted:
+            self.status("It is in a folder that is in the trash: restore or delete the whole folder, or copy it out", "error")
+            return
+        self.ctx.runner.submit(lambda: [i for i in trash.items() if wanted is None or i.id in wanted], pool="misc",
+                               on_done=then, on_error=lambda exc: self.status(f"The trash can't be read: {exc}", "error"))
+
+    def restore_from_trash(self, paths: Optional[List[str]] = None, to: str = "") -> None:
+        """Put things back where they were, or into the folder ``to``."""
+        paths = paths if paths is not None else [p for p in self._selected_paths() if is_trash_path(p)]
+        if not paths:
+            self.status("Select what to restore in the trash first")
+            return
+        local = self.ctx.vfs.local
+        if to and not self.ctx.vfs.resolve(to).is_local:
+            self.status("Things in the trash can only be moved to a folder on this computer: copy them instead", "error")
+            return
+
+        def ask(item, dest: str):                          # (worker thread)
+            theirs = FileEntry(item.name, item.id, "", item.is_dir, item.size, item.mtime)
+            return self.ctx.dispatcher.call_and_wait(dialogs.ask_conflict, self._window(), theirs, local.stat(dest))
+
+        def done(back) -> None:
+            if not back:
+                return
+            self.ctx.history.restored([item.id for item, _path in back], [item.origin for item, _path in back])
+            item, path = back[0]
+            self.status(f"Restored {item.name if len(back) == 1 else plural(len(back), 'item')} to {os.path.dirname(path)}"
+                        if len({os.path.dirname(p) for _i, p in back}) == 1 else f"Restored {plural(len(back), 'item')}")
+            for folder in {os.path.dirname(p) for _i, p in back}:
+                self._select_arrived(self._tabs_showing(folder), folder, [p for _i, p in back if os.path.dirname(p) == folder])
+
+        def found(items) -> None:
+            lost = [i for i in items if not i.origin] if not to else []
+            if lost:
+                self._restore_to_a_folder(lost)
+                items = [i for i in items if i.origin]
+            if items:
+                self.ctx.fileops.restore(items, to, ask, done)
+        self._with_trash_items(paths, found)
+
+    def _restore_to_a_folder(self, items) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        what = f"“{items[0].name}” was" if len(items) == 1 else f"{plural(len(items), 'item')} were"
+        folder = QFileDialog.getExistingDirectory(self._window(), f"It isn't known where {what}. Restore to", home())
+        if folder:
+            self.ctx.fileops.restore(items, folder, None, lambda back: self.ctx.history.restored([i.id for i, _p in back]))
+
+    def restore_to(self, paths: Optional[List[str]] = None) -> None:
+        """Restore…: to a folder you choose."""
+        from PySide6.QtWidgets import QFileDialog
+        paths = paths if paths is not None else [p for p in self._selected_paths() if is_trash_path(p)]
+        folder = QFileDialog.getExistingDirectory(self._window(), "Restore to", home()) if paths else ""
+        if folder:
+            self.restore_from_trash(paths, folder)
+
+    def _erase_from_trash(self, paths: Optional[List[str]]) -> None:
+        def found(items) -> None:
+            if not items:
+                self.status("The trash is empty")
+                return
+            what = f"“{items[0].name}”" if len(items) == 1 else f"the {len(items):,} items in the trash" if paths is None \
+                else f"these {len(items):,} items"
+            if dialogs.confirm(self._window(), "Empty the trash" if paths is None else "Delete permanently",
+                               f"Permanently delete {what}?\nThis cannot be undone.", "Delete", danger=True):
+                ids, origins = [i.id for i in items], [i.origin for i in items]
+
+                def done(count: int) -> None:
+                    self.ctx.history.gone_from_trash(ids, origins)
+                    self.status(f"Deleted {plural(count, 'item')} from the trash")
+                self.ctx.fileops.erase(items, done)
+        self._with_trash_items(paths, found)
+
+    def empty_trash(self) -> None:
+        self._erase_from_trash(None)
+
     def new_folder(self, tab=None) -> None:
         tab = tab or self.active_tab()
         folder = tab.current_folder if tab else None
-        if not folder or not self._writable(folder):
+        if not folder or not self._changeable(folder):
             return
         name = dialogs.ask_string(self._window(), "New folder", "Folder name:", "New folder")
-        if name and name.strip():
+        if name and name.strip() and is_archive_path(folder):
+            self.ctx.archive_ops.make(folder, name, True)
+        elif name and name.strip():
             self.ctx.fileops.make_folder(folder, name.strip(),
                                          on_done=lambda p: setattr(tab, "_select_after_load", [p]),
                                          on_error=lambda exc: self.status(f"Cannot create folder: {exc}", "error"))
@@ -1160,10 +1401,12 @@ class Commands:
     def new_file(self, tab=None) -> None:
         tab = tab or self.active_tab()
         folder = tab.current_folder if tab else None
-        if not folder or not self._writable(folder):
+        if not folder or not self._changeable(folder):
             return
         name = dialogs.ask_string(self._window(), "New file", "File name:", "New file.txt", select_stem=True)
-        if name and name.strip():
+        if name and name.strip() and is_archive_path(folder):
+            self.ctx.archive_ops.make(folder, name, False)
+        elif name and name.strip():
             self.ctx.fileops.make_file(folder, name.strip(),
                                        on_done=lambda p: setattr(tab, "_select_after_load", [p]),
                                        on_error=lambda exc: self.status(f"Cannot create file: {exc}", "error"))
@@ -1184,7 +1427,13 @@ class Commands:
     def drop_files(self, paths: List[str], dest: str, op: str = "auto") -> None:
         """Drag & drop. op: copy | move | auto (move on the same disk, copy otherwise). The rules are
         in services/drop_rules.py: what the cursor and the hint said while dragging is what is done."""
-        if not self._writable(dest):
+        if is_trash_path(dest):
+            self.delete(paths)
+            return
+        if is_tag_path(dest):
+            self.set_tag(paths, tag_name(dest))
+            return
+        if not self._changeable(dest):
             return
         rules = DropRules(self.ctx.vfs, paths, self.ctx.pods.is_pod if self.ctx.pods is not None else lambda _p: False)
         plan = rules.plan(dest, op)
@@ -1206,7 +1455,7 @@ class Commands:
                 return
             by_folder.setdefault(folder, []).append(path)
         for folder in by_folder:
-            if not self._writable(folder):
+            if not self._changeable(folder):
                 return
             if self.ctx.pods is not None and self.ctx.pods.is_pod(folder):
                 self.status("A Pod holds links, one to each item: there is nothing to duplicate in it", "error")
@@ -1221,27 +1470,30 @@ class Commands:
         if not target:
             self.status("Open split view (F3) and a folder on the other side first", "error")
             return
-        if not self._writable(target):
+        if not self._changeable(target):
             return
-        if paths and move and self._read_only(paths[0]):
-            move = False                         # out of an archive: copy
+        if paths and move and self._read_only(paths[0]) and not (
+                is_trash_path(paths[0]) or is_archive_path(paths[0]) and self.ctx.archive_ops.can_change(paths[0])):
+            move = False                         # out of an archive that can only be read: copy
         if paths:
             self.start_transfer(paths, target, move=move)
 
-    def properties(self, entries: Optional[List[FileEntry]] = None) -> None:
+    def properties(self, entries: Optional[List[FileEntry]] = None, page: str = "") -> None:
+        """``page``: "permissions" to start there."""
+        from .ui.properties import PropertiesDialog
         entries = entries if entries is not None else self._selection()
         if not entries:
             tab = self.active_tab()
             if tab:
-                self.properties_of_path(tab.path)
+                self.properties_of_path(tab.path, page)
             return
-        dialogs.PropertiesDialog(self._window(), self.ctx, entries).show()
+        PropertiesDialog(self._window(), self.ctx, entries, page).show()
 
-    def properties_of_path(self, path: str) -> None:
-        if path.startswith("computer://"):
+    def properties_of_path(self, path: str, page: str = "") -> None:
+        if path.startswith("computer://") or path == TRASH:
             return
         self.ctx.runner.submit(lambda: self.ctx.vfs.resolve(path).stat(path), pool="misc",
-                               on_done=lambda e: self.properties([e]),
+                               on_done=lambda e: self.properties([e], page),
                                on_error=lambda exc: self.status(str(exc), "error"))
 
     def reveal_in_system(self, path: str) -> None:

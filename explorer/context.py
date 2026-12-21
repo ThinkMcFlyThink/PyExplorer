@@ -27,6 +27,9 @@ class AppContext:
         self.folder_colors: Any = None   # core.folder_colors.FolderColors
         self.pins: Any = None            # core.pins.Pins (items pinned to the top of their folder)
         self.pods: Any = None            # core.pods.Pods (folders of links)
+        self.tags: Any = None            # core.tags.Tags (the tags, and what has them)
+        self.tagging: Any = None         # services.tagging.Tagging (gives and takes them, also in the files)
+        self.git: Any = None             # services.git.Git (the branch, and what changed, of the folders on show)
         self.categories: Any = None      # core.categories.Categories
         self.connections: Any = None     # core.connections.Connections
         self.credentials: Any = None     # services.credential_store.CredentialStore (saved logins)

@@ -55,7 +55,16 @@ class FileSystem:
         except OSError:
             return False
 
+    def changed_at(self, path: str) -> object:
+        """For a folder that ``can_watch``: something that is different once what is in it has changed. OSError if
+        it can't be told."""
+        raise OSError("Not known")
+
     # -- path helpers (pure string work, safe on any thread) ----------------
+    def real_path(self, path: str) -> Optional[str]:
+        """The same thing as a file of this computer, if it is one (the trash shows such files by another name)."""
+        return path if self.is_local else None
+
     def join(self, folder: str, name: str) -> str:
         raise NotImplementedError
 
@@ -94,6 +103,24 @@ class FileSystem:
 
     def copy_access(self, src: str, dst: str) -> None:
         """Give ``dst`` the owner and permissions of ``src`` (both here), as far as possible."""
+
+    def why_closed(self, path: str) -> str:
+        """Why nothing can be put into this folder; "" if it can. (An archive takes files, but all at once: the
+        commands that do it are in ui/archive_ops.py.)"""
+        return "Nothing in here can be changed" if self.read_only else ""
+
+    has_access = False     # True: read_access / set_mode / set_owner work here (services/permissions.py)
+
+    def read_access(self, path: str) -> Tuple[int, int, int]:
+        """(mode, user number, group number) - of what it leads to, for a link."""
+        raise OSError("Permissions aren't known here")
+
+    def set_mode(self, path: str, mode: int) -> None:
+        raise OSError("Permissions can't be changed here")
+
+    def set_owner(self, path: str, uid: int, gid: int) -> None:
+        """-1: that one stays."""
+        raise OSError("The owner can't be changed here")
 
     def remove_file(self, path: str) -> None:
         raise NotImplementedError

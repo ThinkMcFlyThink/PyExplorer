@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import heapq
 from operator import attrgetter
-from typing import AbstractSet, Iterable, List, Optional, Sequence
+from typing import AbstractSet, Callable, Iterable, List, Optional, Sequence
 
 from .fileinfo import FileEntry
 from .query import Query
@@ -29,9 +29,13 @@ _SK = attrgetter("sk")
 
 def filter_entries(dirs: Sequence[FileEntry], files: Sequence[FileEntry], query: Optional[Query],
                    show_hidden: bool, folders_first: bool, reverse: bool,
-                   pinned: AbstractSet[str] = frozenset()) -> List[FileEntry]:
+                   pinned: AbstractSet[str] = frozenset(),
+                   only: Optional[Callable[[FileEntry], bool]] = None) -> List[FileEntry]:
     """Pure function: combine + filter, pinned names first. Safe to call from a worker
-    thread because it only reads the lists it is given."""
+    thread because it only reads the lists it is given. ``only``: just the items it says yes to -
+    hidden ones too, as that is what was asked for (Git's "Changes only")."""
+    if only is not None:
+        dirs, files, show_hidden = [e for e in dirs if only(e)], [e for e in files if only(e)], True
     def keep(seq: Sequence[FileEntry]) -> List[FileEntry]:
         if show_hidden and (query is None or query.is_empty):
             return list(seq)
@@ -59,6 +63,7 @@ class FolderModel:
         self.show_hidden = show_hidden
         self.query: Optional[Query] = None
         self.pinned: AbstractSet[str] = frozenset()     # names pinned to the top (core/pins.py)
+        self.only: Optional[Callable[[FileEntry], bool]] = None      # see filter_entries
         self._dirs: List[FileEntry] = []
         self._files: List[FileEntry] = []
         self._visible: Optional[List[FileEntry]] = None
@@ -113,6 +118,10 @@ class FolderModel:
             self.pinned = names
             self._changed()
 
+    def set_only(self, only: Optional[Callable[[FileEntry], bool]]) -> None:
+        self.only = only
+        self._changed()
+
     # -- results -------------------------------------------------------------
     @property
     def total(self) -> int:
@@ -125,7 +134,7 @@ class FolderModel:
     def snapshot(self):
         """Everything ``filter_entries`` needs, for running it in a thread."""
         return (list(self._dirs), list(self._files), self.query, self.show_hidden,
-                self.folders_first, self.reverse, self.pinned)
+                self.folders_first, self.reverse, self.pinned, self.only)
 
     def set_visible(self, visible: List[FileEntry], generation: int) -> bool:
         """Install a result computed in a thread. Ignored if the model changed since."""

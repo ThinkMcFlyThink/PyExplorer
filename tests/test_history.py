@@ -3,6 +3,7 @@ and FileOperations recording + undo. No GUI. Run:  python tests/test_history.py"
 import os, sys, time, tempfile, json
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp()
+os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()                         # keep the real trash clean
 from explorer.core.file_history import FileHistory, Record, SAVE_BUDGET_ITEMS, MAX_AGE_DAYS
 from explorer.core.storage import JsonStore
 from explorer.core.tasks import UIDispatcher, TaskRunner, JobManager
@@ -10,7 +11,7 @@ from explorer.core.events import EventBus
 from explorer.core.connections import Connections
 from explorer.vfs.registry import VfsRegistry
 from explorer.vfs.sftp import CredentialsProvider
-from explorer.services import fileops as fileops_mod
+from explorer.services import trash as trash_mod
 from explorer.core.transfer_model import TransferLog
 from explorer.services.fileops import FileOperations
 from explorer.services.transfer_engine import TransferEngine
@@ -27,7 +28,9 @@ r1 = h.record("rename", [{"src": "/a/x", "dst": "/a/y"}])
 assert h.record("move", []) is None, "empty actions are not recorded"
 r2 = h.record("trash", [{"src": "/a/z", "dst": None}])
 assert [r.id for r in h.records()] == [r2.id, r1.id], "newest first"
-assert r1.pending() == [0] and r2.pending() == [], "trash can't be undone"
+assert r1.pending() == [0] and r2.pending() == [0], "a trip to the trash can be undone"
+assert h.record("delete", [{"src": "/a/q", "dst": None}]).pending() == [], "deleting for good can't"
+h._records.pop()
 h.mark_undone(r1.id, [0])
 assert r1.undone and not r1.pending() and r1.undone_at
 assert changes, "changes are announced"
@@ -75,7 +78,8 @@ print("FileHistory OK")
 
 # ---------------------------------------------------------------- FileOperations + undo
 trashed = []
-fileops_mod.move_to_trash = lambda p: (trashed.append(p), os.rename(p, p + ".TRASHED"))   # keep the real trash clean
+real_put = trash_mod.put
+trash_mod.put = lambda p: (trashed.append(p), real_put(p))[1]              # (into a trash of the test's own: XDG_DATA_HOME)
 
 disp = UIDispatcher(lambda ms, fn: None)
 runner = TaskRunner(disp)
@@ -217,12 +221,19 @@ write(P("note.txt"), "typed something")
 assert undo(rec_file)[0], "a file that has content now is not removed"
 assert undo(rec_folder) == {0: None} and not os.path.exists(P("Fresh"))
 
-# -- delete / trash are recorded, never undoable
+# -- delete / trash are recorded; what is in the trash can be brought back (more in tests/test_trash.py)
 write(P("d", "gone.txt")); write(P("d", "trash.txt"))
 run(lambda cb: ops.delete([P("d", "gone.txt")], permanent=True, on_done=cb))
 assert latest().kind == "delete" and latest().items[0]["src"] == P("d", "gone.txt") and latest().pending() == []
 run(lambda cb: ops.delete([P("d", "trash.txt")], permanent=False, on_done=cb))
-assert latest().kind == "trash" and "trash" not in latest().items[0] and latest().pending() == []
+rec = latest()
+assert rec.kind == "trash" and "trash" not in rec.items[0] and rec.pending() == [0] and not os.path.exists(P("d", "trash.txt"))
+assert undo(rec) == {0: None} and os.path.exists(P("d", "trash.txt")) and rec.undone
+write(P("d", "gone.txt"))                    # (there is something of that name again: never over it)
+rec = hist.record("trash", [{"src": P("d", "gone.txt"), "dst": None, "bin": trash_mod.put(P("d", "gone.txt"))}])
+write(P("d", "gone.txt"), "a newer one")
+assert "already back" in undo(rec)[0] or "again" in undo(rec)[0]
+assert open(P("d", "gone.txt")).read() == "a newer one" and rec.pending() == [0]
 
 # -- failures are not recorded as done
 before = len(hist)

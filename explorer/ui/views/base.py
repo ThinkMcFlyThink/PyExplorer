@@ -9,7 +9,10 @@ interface, so views can be reused or swapped freely:
     host.on_view_selection_changed()            host.on_view_zoom(delta)
     host.on_view_type(text)                     host.on_view_focus()
     host.on_view_sort(column_id)                host.current_folder  (str | None)
-    host.go_back() / host.go_forward()
+    host.go_back() / host.go_forward()          host.on_view_heading(title)      (fold or unfold a group)
+
+A folder can be shown in groups (core/grouping.py). Their headings are rows of the model, but stand for no file:
+``entry_at`` says None for them, so everything that asks "which item is this" treats them as empty space.
 """
 from __future__ import annotations
 
@@ -24,8 +27,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLineEdi
 
 from ...core import gestures
 from ...core.fileinfo import FileEntry
+from ...core.grouping import is_heading
 from ...core.paths import outermost
-from .. import eject_button
+from .. import eject_button, symbols
 from ..drag import DropHint, DropSession, drag_picture, has_files
 from ..models.file_model import paths_to_mime
 
@@ -85,7 +89,7 @@ class FileDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         view = self.parent()
         fixed = getattr(view, "fixed_item_size", None)
-        size = fixed() if fixed is not None else None
+        size = fixed(index) if fixed is not None else None
         if size is not None:
             return size
         size = super().sizeHint(option, index)
@@ -114,6 +118,12 @@ class FileDelegate(QStyledItemDelegate):
         from ..icon_cache import IconCache
         self._pixmaps = IconCache(32 * 1024 * 1024, min_cost=1024)
 
+    def initStyleOption(self, option, index) -> None:           # noqa: N802
+        super().initStyleOption(option, index)
+        model = index.model()
+        if index.column() and getattr(model, "columns", None) and model.columns[index.column()] in ("location", "origin"):
+            option.textElideMode = Qt.TextElideMode.ElideLeft    # (a path: its end says which folder it is)
+
     def reset_caches(self) -> None:
         """The theme, font or zoom changed: work the layouts and colours out again."""
         self._geometry.clear()
@@ -121,9 +131,44 @@ class FileDelegate(QStyledItemDelegate):
         self._pixmaps.clear()
         self._colours_for = None
 
+    def draw_heading(self, view, painter, rect: QRect, heading: FileEntry, hovered: bool = False) -> None:
+        """A group's heading: an arrow (folded or not), its title, how many there are, and a line to the edge."""
+        palette = view.ctx.theme.palette
+        dim, line = QColor(palette.get("fg_dim", "#888888")), QColor(palette.get("line_soft", palette.get("border", "#444444")))
+        accent = QColor(palette.get("accent", "#3d8ee8"))
+        font = QFont(view.font())
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle, side = rect.center().y() + 1, 10
+        symbols.draw(painter, QRectF(rect.left() + 7, middle - side / 2 - 0.5, side, side),
+                     "chevron-right" if heading.extra["folded"] else "chevron-down", accent if hovered else dim)
+        painter.setFont(font)
+        painter.setPen(accent)
+        x = rect.left() + view.heading_arrow_room()
+        count = f"{heading.extra['count']:,}"
+        title = fm.elidedText(heading.name, Qt.TextElideMode.ElideRight, max(20, rect.right() - x - fm.horizontalAdvance(count) - 20))
+        box = QRect(x, rect.top(), rect.right() - x, rect.height())
+        painter.drawText(box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), title)
+        x += fm.horizontalAdvance(title) + 8
+        painter.setFont(view.font())
+        painter.setPen(dim)
+        painter.drawText(QRect(x, rect.top(), rect.right() - x, rect.height()), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), count)
+        x += view.fontMetrics().horizontalAdvance(count) + 10
+        painter.setPen(QPen(line, 1))
+        if x < rect.right() - 8:
+            painter.drawLine(QPointF(x, middle - 0.5), QPointF(rect.right() - 8, middle - 0.5))
+        painter.restore()
+
     def paint(self, painter, option, index) -> None:
         # Hot path (every visible cell, every frame): plain-number flag tests, one model call.
         view = self._view
+        if index.internalId() == 0 and index.model().headings and index.row() in index.model().heading_rows:
+            if index.column() == 0:
+                self.draw_heading(view, painter, option.rect, index.model().entry(index), index.row() == view._hover_item)
+            return
         state = option.state.value
         if self._full_row and index.row() == view._hover_row and not state & _SELECTED_I:
             painter.fillRect(option.rect, self._palette(view)[5])           # Details: the whole row lights up
@@ -168,7 +213,7 @@ class FileDelegate(QStyledItemDelegate):
                 make_option):
         """Where a cell's icon and text go (relative to the cell), as Qt's style lays it out -
         asked of the style once per cell size, then remembered."""
-        key = (rect.width(), rect.height(), has_icon, column == "size", decoration, line)
+        key = (rect.width(), rect.height(), has_icon, column in ("size", "location", "origin") and column, decoration, line)
         layout = self._geometry.get(key)
         if layout is None:
             opt = QStyleOptionViewItem(make_option())
@@ -604,6 +649,7 @@ class ViewBehaviour:
         self.selectionModel().selectionChanged.connect(self._selection_changed)
         self.configure_model(model)
         self.apply_zoom()
+        self.prepare_headings()              # (it may have some already)
 
     def _selection_changed(self, *_) -> None:
         if self._band_end is not None:
@@ -637,7 +683,72 @@ class ViewBehaviour:
         model.thumbnail_size = 0
 
     def entry_at(self, index: QModelIndex) -> Optional[FileEntry]:
-        return self.model().entry(index.siblingAtColumn(0)) if index.isValid() else None
+        """The item at ``index``. None for a group's heading."""
+        if not index.isValid() or self.heading_at(index) is not None:
+            return None
+        return self.model().entry(index.siblingAtColumn(0))
+
+    # ======================================================================
+    # Groups
+    # ======================================================================
+    def heading_at(self, index: QModelIndex) -> Optional[FileEntry]:
+        model = self.model()
+        if model is None or not model.headings or not index.isValid() or index.internalId() != 0 or index.row() not in model.heading_rows:
+            return None
+        return model.entry(index.siblingAtColumn(0))
+
+    def prepare_headings(self) -> None:
+        """Hook: the rows are others now. Make room for the headings as this view draws them."""
+
+    def group_rows(self, heading_row: int) -> Tuple[int, int]:
+        """(first, last) row of the items under a heading; last < first when it is folded."""
+        model = self.model()
+        later = [r for r in model.headings if r > heading_row]
+        return heading_row + 1, (later[0] if later else model.rowCount()) - 1
+
+    def _press_heading(self, index: QModelIndex, event) -> None:
+        """A click on a heading: its arrow folds the group, the rest of it selects what is in it."""
+        heading = self.heading_at(index)
+        if event.button() != Qt.MouseButton.LeftButton:
+            self._menu_for = ""                      # (right button: the menu of the folder)
+            self.clearSelection()
+            return
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if event.position().x() < self.visualRect(index).left() + self.heading_arrow_room():
+            self.host.on_view_heading(heading.name)
+            return
+        first, last = self.group_rows(index.row())
+        if last >= first:
+            model, flags = self.model(), SEL.Select if event.modifiers() & Qt.KeyboardModifier.ControlModifier else SEL.ClearAndSelect
+            self.selectionModel().select(QItemSelection(model.index(first, 0), model.index(last, 0)), flags | SEL.Rows)
+            self.selectionModel().setCurrentIndex(model.index(first, 0), SEL.NoUpdate)
+
+    def heading_arrow_room(self) -> int:
+        return 24
+
+    def moveCursor(self, action, modifiers):              # noqa: N802
+        """The arrow keys step over headings."""
+        index = super().moveCursor(action, modifiers)
+        if self.heading_at(index) is None:
+            return index
+        CA = QAbstractItemView.CursorAction
+        model, row = self.model(), index.row()
+        step = -1 if action in (CA.MoveUp, CA.MoveLeft, CA.MovePrevious, CA.MovePageUp, CA.MoveEnd) else 1
+        other = self._beyond_heading(row, step)
+        if other is None:                                 # (the first heading of all, going up: stay)
+            current = self.currentIndex()
+            other = current.row() if current.isValid() and self.heading_at(current) is None else self._beyond_heading(row, -step)
+        return model.index(other, 0) if other is not None else index
+
+    def _beyond_heading(self, row: int, step: int) -> Optional[int]:
+        """The next row that is an item, from the heading in ``row`` up or down."""
+        model = self.model()
+        row += step
+        while 0 <= row < model.rowCount():
+            if row not in model.heading_rows:
+                return row
+            row += step
+        return None
 
     # ======================================================================
     # Selection helpers (used by the tab and commands)
@@ -660,7 +771,8 @@ class ViewBehaviour:
         if len(spans) == 1:                               # the usual case: one block of rows
             gid, top, bottom = spans[0]
             entries = model.group_entries(gid)
-            return list(entries[top:bottom + 1]) if entries else []
+            found = list(entries[top:bottom + 1]) if entries else []
+            return [e for e in found if not is_heading(e)] if model.headings and gid == 0 else found
         rows: dict = {}
         for gid, top, bottom in spans:                    # several blocks (Ctrl+click): may overlap
             rows.setdefault(gid, set()).update(range(top, bottom + 1))
@@ -668,7 +780,7 @@ class ViewBehaviour:
         for gid in sorted(rows):
             entries = model.group_entries(gid) or []
             n = len(entries)
-            out.extend(entries[r] for r in sorted(rows[gid]) if r < n)
+            out.extend(entries[r] for r in sorted(rows[gid]) if r < n and (gid or r not in model.heading_rows))
         return out
 
     def current_path(self) -> Optional[str]:
@@ -683,9 +795,12 @@ class ViewBehaviour:
     def put_cursor(self, row: int) -> None:
         """Move the keyboard's place to ``row``, or the last one - without selecting it. After files
         were moved away or deleted, the arrow keys go on from there, not from the top."""
-        count = self.model().rowCount()
+        model, count = self.model(), self.model().rowCount()
         if count:
-            self.selectionModel().setCurrentIndex(self.model().index(min(row, count - 1), 0), SEL.NoUpdate)
+            row = min(row, count - 1)
+            if row in model.heading_rows:
+                row = self._beyond_heading(row, 1) or self._beyond_heading(row, -1) or row
+            self.selectionModel().setCurrentIndex(model.index(row, 0), SEL.NoUpdate)
 
     def select_paths(self, paths, cursor: Optional[str] = None, scroll: bool = True) -> None:
         model = self.model()
@@ -718,7 +833,8 @@ class ViewBehaviour:
         self.select_paths([e.path for e in model.top_entries() if e.path not in selected], scroll=False)
 
     def top_path(self) -> Optional[str]:
-        e = self.entry_at(self.indexAt(QPoint(8, 8)))
+        index = self.indexAt(QPoint(8, 8))
+        e = self.heading_at(index) or self.entry_at(index)
         return e.path if e else None
 
     def scroll_to_path(self, path: str) -> None:
@@ -745,6 +861,7 @@ class ViewBehaviour:
 
     def _restore_state(self) -> None:
         saved, self._saved = self._saved, None
+        self.prepare_headings()
         if not saved:
             return
         self.restore_extra_state(saved)
@@ -902,10 +1019,14 @@ class ViewBehaviour:
         font, metrics, decoration = self.font(), self.fontMetrics(), self.iconSize().width()
         base_state = _ENABLED_I | (_ACTIVE_I if self.isActiveWindow() else 0)
         hover = self._hover_item
+        headings = model.heading_rows
         for row, rect in self.visible_items(clip):
             if not rect.intersects(clip):
                 continue
             index = model.index(row, 0)
+            if row in headings:
+                delegate.draw_heading(self, painter, rect, model.entry(index), row == hover)
+                continue
             state = base_state | (_SELECTED_I if selection.isSelected(index) else 0) | (_MOUSE_OVER_I if row == hover else 0)
             if delegate.draw_cell(self, painter, rect, index, model, state, font, metrics, decoration,
                                   lambda rect=rect: self.cell_option(rect)):
@@ -1008,6 +1129,12 @@ class ViewBehaviour:
         if self._eject_at(pos):
             event.accept()                       # a quick second click on the button: not "open"
             return
+        heading = self.heading_at(self.indexAt(pos))
+        if heading is not None:
+            if event.button() == Qt.MouseButton.LeftButton and pos.x() >= self.visualRect(self.indexAt(pos)).left() + self.heading_arrow_room():
+                self.host.on_view_heading(heading.name)
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and not self.indexAt(pos).isValid() \
                 and gestures.run(self.ctx, gestures.EMPTY_DOUBLE_CLICK, host=self.host):
             event.accept()                       # e.g. "double-click empty space to go up" (Settings -> Gestures)
@@ -1016,6 +1143,13 @@ class ViewBehaviour:
 
     def mousePressEvent(self, event) -> None:
         button = event.button()
+        at = self.indexAt(event.position().toPoint())
+        if button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton) and self.heading_at(at) is not None:
+            self._band_finish()
+            self._dragged = False
+            self._press_heading(at, event)
+            event.accept()
+            return
         if button == Qt.MouseButton.LeftButton:
             path = self._eject_at(event.position().toPoint())
             if path:

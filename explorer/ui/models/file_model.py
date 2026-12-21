@@ -17,17 +17,21 @@ Qt identifies a row by (row, column, internalId). We use internalId as a
 another group with its own id. ``_groups[gid]`` remembers each group's
 entries and where its parent sits. Groups are rebuilt lazily after every
 reset, so a 100,000-row folder costs no per-row Python objects at all.
+
+Headings ("Today", "Last week": core/grouping.py) are rows of the top level like the items
+under them, but stand for no file: ``headings`` says which rows they are.
 """
 from __future__ import annotations
 
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt, QUrl
+from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt
 from PySide6.QtGui import QColor
 
 from ...core import cloud
 from ...core.fileinfo import FileEntry
 from ...core.formatting import human_size, human_time
+from ...core.grouping import is_heading
 from ...core.paths import outermost
 
 ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1          # data(index, ENTRY_ROLE) -> FileEntry
@@ -35,7 +39,8 @@ PATH_ROLE = Qt.ItemDataRole.UserRole + 2
 INTERNAL_MIME = "application/x-pyexplorer-paths"
 
 COLUMN_TITLES = {"name": "Name", "badges": "Badges", "size": "Size", "type": "Type", "modified": "Modified",
-                 "status": "Status", "location": "Location", "match": "Matching line"}
+                 "status": "Status", "location": "Location", "match": "Matching line",
+                 "origin": "Original folder", "deleted": "Deleted", "tags": "Tags"}
 
 R = Qt.ItemDataRole
 
@@ -56,12 +61,13 @@ def paths_to_mime(paths: List[str]) -> QMimeData:
     No plain text, as with Explorer, Finder and Dolphin: an app that is offered text
     takes it, so an email client pasted the file's PATH into the message instead of
     attaching the file. (Windows: the URLs become CF_HDROP, the format mail apps attach.)"""
+    from ..system_clipboard import url_of
     if any(p.startswith("archive://") for p in paths):
         from ..archive_mime import ArchiveMime          # inside a zip: real files, made when an app asks
         return ArchiveMime(paths, INTERNAL_MIME)
     mime = QMimeData()
     mime.setData(INTERNAL_MIME, "\n".join(paths).encode("utf-8"))
-    mime.setUrls([QUrl(p) if "://" in p else QUrl.fromLocalFile(p) for p in paths])
+    mime.setUrls([url_of(p) for p in paths])
     return mime
 
 
@@ -84,11 +90,14 @@ class FileModel(QAbstractItemModel):
         self.columns: List[str] = ["name", "size", "type", "modified"]
         self.tree_enabled = False
         self.shows_columns = False        # set by the view: Details / Tree show columns (see badge_overlays)
+        self.shows_git = False            # set by a folder tab: marks on what Git says has changed
         self.thumbnail_size = 0           # >0: show image thumbnails at this size
         self.loader: Optional[Callable[[str, Callable[[List[FileEntry]], None]], None]] = None
         self.prepare: Callable[[List[FileEntry]], List[FileEntry]] = lambda entries: entries
         self.rename_handler: Optional[Callable[[FileEntry, str], None]] = None
         self._top: List[FileEntry] = []
+        self.headings: Sequence[int] = ()            # the rows of the top level that are headings
+        self.heading_rows: frozenset = frozenset()
         self._cloud_roots: Dict[str, object] = {}    # folder -> CloudRoot (or None), cached lookups
         self._children: Dict[str, List[FileEntry]] = {}   # raw loaded children, by folder path
         self._loading: set = set()
@@ -104,9 +113,10 @@ class FileModel(QAbstractItemModel):
         self._flag_cache: List[Optional[list]] = [None, None]    # [other columns, Name column]
         self._next_gid = 1
 
-    def set_entries(self, entries: List[FileEntry]) -> None:
+    def set_entries(self, entries: List[FileEntry], headings: Sequence[int] = ()) -> None:
         self.beginResetModel()
         self._top = entries
+        self.headings, self.heading_rows = headings, frozenset(headings)
         self._cloud_roots.clear()
         self._reset_lookups()
         self.endResetModel()
@@ -146,7 +156,8 @@ class FileModel(QAbstractItemModel):
         return not (self.shows_columns and "badges" in self.columns)
 
     def top_entries(self) -> List[FileEntry]:
-        return self._top
+        """The items of the top level, without any headings."""
+        return [e for i, e in enumerate(self._top) if i not in self.heading_rows] if self.headings else self._top
 
     def loaded_folders(self) -> List[str]:
         return list(self._children)
@@ -289,7 +300,7 @@ class FileModel(QAbstractItemModel):
         if path in self._children:
             # Already shown: simplest correct update is a reset (views keep their state, see views/base.py).
             self._children[path] = entries
-            self.set_entries(self._top)
+            self.set_entries(self._top, self.headings)
             return
         parent = self.index_for_path(path)
         if not parent.isValid():
@@ -330,6 +341,11 @@ class FileModel(QAbstractItemModel):
         reports_local = root.reports_local if root is not None else False
         return cloud.effective_state(entry.cloud, root is not None, reports_local), root
 
+    def git_mark(self, entry: FileEntry) -> str:
+        """What Git says about it (services/git.py), or ""."""
+        git = self.ctx.git if self.shows_git else None
+        return git.mark(entry.name, entry.parent or "") if git is not None else ""
+
     # ==================================================================
     # Cell contents
     # ==================================================================
@@ -359,6 +375,8 @@ class FileModel(QAbstractItemModel):
                 self._ink(entry, col))
 
     def _display(self, entry: FileEntry, col: str):
+        if entry.extra is not None and entry.extra.get("kind") == "group":
+            return f"{entry.name}  ({entry.extra['count']:,})" if col == "name" else ""
         if col == "name":
             return entry.name
         if col == "size":
@@ -374,6 +392,12 @@ class FileModel(QAbstractItemModel):
             return human_time(entry.mtime)
         if col == "location":
             return entry.parent
+        if col == "tags":
+            return ", ".join(self.ctx.tags.of(entry.path)) if self.ctx.tags is not None else ""
+        if col == "origin":                            # (in the trash: where it was, and when it went)
+            return (entry.extra or {}).get("origin") or "not known"
+        if col == "deleted":
+            return human_time((entry.extra or {}).get("deleted") or 0)
         if col == "match":                             # Search tab: the line that contains the text
             return (entry.extra or {}).get("snippet", "")
         if col == "status":
@@ -384,6 +408,12 @@ class FileModel(QAbstractItemModel):
                 return ""
             return f"{root.provider if root else 'Cloud'} · {cloud.SHORT_LABELS[state]}"
         return None
+
+    def _real_path(self, path: str) -> Optional[str]:
+        try:
+            return self.ctx.vfs.resolve(path).real_path(path)
+        except OSError:
+            return None
 
     def _ink(self, entry: FileEntry, col: str):
         """How a cell's text is drawn: a QColor of its own (a name in a merge preview, coloured by what
@@ -409,9 +439,10 @@ class FileModel(QAbstractItemModel):
         overlays = self.badge_overlays
         icon, key = None, None
         # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
-        if self.thumbnail_size and not entry.is_dir and "://" not in entry.path and \
+        real = entry.path if "://" not in entry.path else self._real_path(entry.path)
+        if self.thumbnail_size and not entry.is_dir and real and \
                 entry.ext in self.ctx.thumbnails.extensions and state != cloud.ONLINE:
-            icon = self.ctx.thumbnails.get(entry.path, entry.mtime, self.thumbnail_size, entry.size,
+            icon = self.ctx.thumbnails.get(real, entry.mtime, self.thumbnail_size, entry.size,
                                            lambda p=entry.path: self.refresh_path(p))
             key = ("thumb", entry.path, entry.mtime, self.thumbnail_size)
         if icon is None:
@@ -428,6 +459,13 @@ class FileModel(QAbstractItemModel):
             icon = self.ctx.icons.with_pin_badge(icon)      # pinned to the top: a pin in its corner
         if entry.is_link:
             icon = self.ctx.icons.with_link_badge(icon)     # a link (e.g. in a Pod): an arrow in its corner
+        mark = self.git_mark(entry)
+        if mark:
+            icon = self.ctx.icons.with_git_mark(icon, mark, beside=state != cloud.NONE)
+        tags = self.ctx.tags
+        names = tags.of(entry.path) if tags is not None else ()
+        if names:
+            icon = self.ctx.icons.with_tag_dots(icon, tuple(tags.colour(n) for n in names[:3]))
         return icon
 
     def data(self, index: QModelIndex, role: int = R.DisplayRole):
@@ -448,7 +486,7 @@ class FileModel(QAbstractItemModel):
         if role == _DISPLAY:
             return self._display(entry, col)
         if role == _DECORATION:
-            return self._decoration(entry) if col == "name" else None
+            return self._decoration(entry) if col == "name" and not is_heading(entry) else None
         if role == _FOREGROUND:
             ink = self._ink(entry, col)
             return ink if isinstance(ink, QColor) else (self._dim_color() if ink else None)
@@ -460,6 +498,8 @@ class FileModel(QAbstractItemModel):
             return entry
         if role == PATH_ROLE:
             return entry.path
+        if role == _TOOLTIP and is_heading(entry):
+            return f"{entry.name}: {entry.extra['count']:,}\nClick to select them, double-click to {'un' if entry.extra['folded'] else ''}fold"
         if role == _TOOLTIP and col == "badges":
             from ..badges import badges_for, tooltip
             return tooltip(badges_for(self.ctx, self, entry)) or None
@@ -474,6 +514,13 @@ class FileModel(QAbstractItemModel):
                 lines.append(f"{root.provider if root else 'Cloud'} — {cloud.LABELS[state].lower()}")
             if self.ctx.pins is not None and self.ctx.pins.contains(entry):
                 lines.append("Pinned to the top (right-click → Unpin)")
+            mark = self.git_mark(entry)
+            if mark:
+                from ..git_marks import tip
+                lines.append("Git: " + tip(self.ctx, entry, mark))
+            names = self.ctx.tags.of(entry.path) if self.ctx.tags is not None else ()
+            if names:
+                lines.append("Tags: " + ", ".join(names))
             if entry.parent == "computer://" and self.ctx.drive_usage:
                 usage = self.ctx.drive_usage.get(entry.path)
                 if usage is not None:
@@ -512,6 +559,8 @@ class FileModel(QAbstractItemModel):
 
     def _compute_flags(self, entry: FileEntry, name_col: bool):
         kind = entry.extra.get("kind") if entry.extra else None
+        if kind == "group":
+            return _FLAGS["heading"]
         if kind:     # drives, shares, "Computer": can't be renamed or dragged, but can be dropped on
             return _FLAGS["special_leaf" if (kind == "computer" or not self.tree_enabled) else "special"]
         if entry.is_dir:
@@ -562,6 +611,7 @@ def _make_flags() -> dict:
     edit = F.ItemIsEditable
     return {
         "root": drop,
+        "heading": F.ItemIsEnabled | never | drop,
         "special": base | drop,
         "special_leaf": base | drop | never,
         "dir": base | drag | drop,

@@ -254,6 +254,8 @@ def read_index(path: str, token=None) -> Index:
     kind = kind_of(os.path.basename(path))
     if not kind and zipfile.is_zipfile(path):
         kind = "zip"
+    if not key[1] and kind in ("zip", "tar"):
+        return Index(path, kind, format=kind.upper())            # (an empty file: nothing in it yet)
     try:
         index = {"zip": _index_zip, "tar": _index_tar, "7z": _index_7z, "stream": _index_stream}[kind](path, token)
     except KeyError:
@@ -383,6 +385,7 @@ def _start_7z(args: List[str], password: str = "", create: bool = False, **popen
             proc.stdin.close()
         except OSError:                         # it ended already (a broken archive): its error says why
             pass
+        proc.stdin = None                       # (all said: communicate() mustn't look for it)
     return proc
 
 

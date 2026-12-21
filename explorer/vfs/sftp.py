@@ -11,7 +11,7 @@ from __future__ import annotations
 import posixpath
 import stat as stat_mod
 import threading
-from typing import BinaryIO, Iterator, Optional
+from typing import BinaryIO, Iterator, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
 from ..core.paths import config_file
@@ -175,6 +175,25 @@ class SFTPFileSystem(RemoteFileSystem):
                 sftp.chmod(self.to_remote(dst), stat_mod.S_IMODE(sftp.stat(self.to_remote(src)).st_mode or 0o644))
         except OSError:
             pass
+
+    has_access = True
+
+    def read_access(self, path: str) -> Tuple[int, int, int]:
+        with self._lock:
+            attr = self._connect().stat(self.to_remote(path))
+        if attr.st_mode is None:
+            raise OSError("The server doesn't say")
+        return attr.st_mode, attr.st_uid if attr.st_uid is not None else -1, attr.st_gid if attr.st_gid is not None else -1
+
+    def set_mode(self, path: str, mode: int) -> None:
+        with self._lock:
+            self._connect().chmod(self.to_remote(path), mode)
+
+    def set_owner(self, path: str, uid: int, gid: int) -> None:
+        with self._lock:                         # (the server wants both)
+            sftp, remote = self._connect(), self.to_remote(path)
+            now = sftp.stat(remote)
+            sftp.chown(remote, uid if uid >= 0 else now.st_uid or 0, gid if gid >= 0 else now.st_gid or 0)
 
     def remove_file(self, path: str) -> None:
         with self._lock:

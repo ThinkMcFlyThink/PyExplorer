@@ -21,6 +21,7 @@ import shutil
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -74,7 +75,7 @@ def to_bin(path):
     shutil.move(path, os.path.join(bin_dir, f"{len(trashed)}-{os.path.basename(path)}"))
 
 
-old_versions.move_to_trash, old_versions.has_trash = to_bin, lambda path: True
+old_versions.trash = SimpleNamespace(put=to_bin, has_trash=lambda path: True)
 T0 = 1_750_000_000                                           # (a date for the files: long before now)
 rng = random.Random(5)
 
@@ -623,19 +624,18 @@ check(p.t.ok and p.files("B") == ["docs/four.txt", "docs/three.txt", "mine/3.txt
 
 print("where replaced and deleted files go")
 import ctypes  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
 
-from explorer.services import platform_ops  # noqa: E402
+from explorer.services import trash  # noqa: E402
 kinds_of_drive = {"C:\\": 3, "E:\\": 2, "Z:\\": 4}               # (as Windows says: built in, a stick, a network drive)
 ctypes.windll = SimpleNamespace(kernel32=SimpleNamespace(GetDriveTypeW=lambda root: kinds_of_drive.get(root, 1)))
 real_split, real_abs = os.path.splitdrive, os.path.abspath
-platform_ops.IS_WINDOWS, os.path.splitdrive, os.path.abspath = True, lambda path: (path[:2], path[2:]), lambda path: path
-answers = [platform_ops.has_trash(path) for path in ("C:\\Work", "E:\\Work", "Z:\\Work", "\\\\nas\\Work")]
-platform_ops.IS_WINDOWS, os.path.splitdrive, os.path.abspath = False, real_split, real_abs
+trash.IS_WINDOWS, os.path.splitdrive, os.path.abspath = True, lambda path: (path[:2], path[2:]), lambda path: path
+answers = [trash.has_trash(path) for path in ("C:\\Work", "E:\\Work", "Z:\\Work", "\\\\nas\\Work")]
+trash.IS_WINDOWS, os.path.splitdrive, os.path.abspath = False, real_split, real_abs
 del ctypes.windll
-check(answers == [True, False, False, False] and platform_ops.has_trash("/media/stick"),
+check(answers == [True, False, False, False] and trash.has_trash("/media/stick"),
       f"Windows has a Recycle Bin on built-in drives only (simulated) {answers}")
-old_versions.has_trash = lambda path: False                  # (a stick on Windows, a network drive)
+old_versions.trash.has_trash = lambda path: False                  # (a stick on Windows, a network drive)
 p = filled()
 p.put("A/one.txt", "changed", T0 + 500)
 p.remove("A/docs")
@@ -645,7 +645,7 @@ kept = sorted(os.path.relpath(os.path.join(d, f), bins).split(os.sep, 1)[1] for 
 check(p.t.ok and not trashed and kept == ["docs/four.txt", "docs/three.txt", "one.txt"], f"no trash there: a hidden folder by date {kept}")
 p.compare()
 check(not p.kinds(), "...which takes no part in the next sync")
-old_versions.has_trash = lambda path: True
+old_versions.trash.has_trash = lambda path: True
 p = filled(old="folder")
 p.setup.old_folder = tempfile.mkdtemp(prefix="pyx-sync-old-")
 p.put("A/one.txt", "changed", T0 + 500)
@@ -950,7 +950,7 @@ check(main.panel_area.covered_by is not None and main.panel_area.covered_by.tab 
 check(before == (p.files("A"), p.files("B")), "nothing has been changed so far")
 
 print("  ...doing it")
-old_versions.has_trash = lambda path: True
+old_versions.trash.has_trash = lambda path: True
 trashed.clear()
 click(left, "docs/three.txt")
 asked = []
@@ -971,9 +971,8 @@ t = ctx.transfer_log.transfers[-1]
 check(t.ok and t.kind == "sync" and p.alike() and t.file_count == 63, f"and makes them the same {t.message} {t.file_count}")
 check(not rows.items and tab.idle_label.text() == "The folders are the same" and tab.found.counts["same"] == 65,
       f"the list is up to date without reading the folders again {tab.found.counts}")
-from explorer.ui.transfers.controller import TransferUI  # noqa: E402
 from explorer.ui.transfers.panel import title_of  # noqa: E402
-check(title_of(t).startswith("Synchronised Work (A) ⇄ Work (B)") and "63 copied" in TransferUI.describe_end(t), f"{title_of(t)}; {TransferUI.describe_end(t)}")
+check(title_of(t).startswith("Synchronised Work (A) ⇄ Work (B)") and "63 copied" in t.outcome(), f"{title_of(t)}; {t.outcome()}")
 ctx.transfer_ui.show(t)
 settle()
 check(ctx.transfer_ui.panel.files.rowCount() == len(t.files) and ctx.transfer_ui.panel.open_btn.text() == "Open folder", "Transfers lists all of it")

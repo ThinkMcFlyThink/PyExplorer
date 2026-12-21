@@ -44,7 +44,7 @@ from ...core.paths import name_of
 from ...core.tasks import Cancelled
 from ...services.disk_usage import Node, Scan
 from ..columns import manage_columns, sort_spec, sorted_by
-from ..elided_label import ElidedLabel
+from ..elided_label import ElidedLabel, path_columns
 from ..icons import CATEGORY_COLORS
 from ..themes import mix
 from ..treemap import Block, Look, Treemap
@@ -414,6 +414,7 @@ class UsageTab(ReadingTab):
         self.largest.setRootIsDecorated(False)
         self.largest.setHeaderLabels(["File", "Size", "Folder"])
         manage_columns(self.largest, ctx, "usage.largest", widths={0: 200})
+        path_columns(self.largest, (2,))
         self.largest.itemClicked.connect(self._on_largest)
         self.largest.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.largest.customContextMenuRequested.connect(self._largest_menu)

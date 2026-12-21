@@ -185,6 +185,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("go.up", "Up", c.go_up, ["Alt+Up", "Backspace"], i("up", "go-up", SP.SP_ArrowUp), files_only=True)
     reg.add("go.home", "Home folder", c.go_home, "Alt+Home", i("home", "go-home", SP.SP_DirHomeIcon))
     reg.add("go.computer", "Computer / drives", c.go_computer, "", i("computer", "computer", SP.SP_ComputerIcon))
+    reg.add("go.trash", "Trash", c.open_trash, "", i("trash", "user-trash", SP.SP_TrashIcon))
     reg.add("go.location", "Edit location", c.edit_location, ["Ctrl+L", "Alt+D"], i("link"))
     reg.add("view.refresh", "Refresh", c.refresh, ["F5", "Ctrl+R"], i("refresh", "view-refresh", SP.SP_BrowserReload))
 
@@ -195,6 +196,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("file.new_pod", "New Pod…", lambda: c.new_pod(), "", i("pod", force=True))
     reg.add("file.properties", "Properties", lambda: c.properties(), "Alt+Return",
             i("info", "document-properties", SP.SP_FileDialogInfoView))
+    reg.add("file.permissions", "Permissions…", lambda: c.properties(page="permissions"), "", i("key", "dialog-password"))
     reg.add("file.open_with", "Open with…", lambda: c.open_with_selected(), "", i("external", "document-open"))
     if network_drives.available():                       # (Windows)
         reg.add("net.map_drive", "Map network drive…", c.map_network_drive, "", i("server", "network-server", SP.SP_DriveNetIcon))
@@ -211,6 +213,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
             files_only=True)
     reg.add("edit.delete", "Delete permanently", lambda: c.delete(permanent=True), "Shift+Delete",
             i("delete", "edit-delete", SP.SP_TrashIcon), files_only=True)
+    reg.add("edit.restore", "Restore from the trash", lambda: c.restore_from_trash(), "", i("undo", "edit-undo"), files_only=True)
+    reg.add("edit.empty_trash", "Empty the trash…", c.empty_trash, "", i("delete", "trash-empty", SP.SP_TrashIcon))
     reg.add("edit.select_all", "Select all", c.select_all, "Ctrl+A", i("select-all", "edit-select-all"),
             files_only=True)
     reg.add("edit.invert", "Invert selection", c.invert_selection, "Ctrl+Shift+I",
@@ -225,6 +229,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("tools.usage", "Disk usage…", lambda: c.open_disk_usage(), "", i("treemap", force=True))
     reg.add("tools.duplicates", "Duplicates…", lambda: c.open_duplicates(), "", i("duplicates", force=True))
     reg.add("tools.sync", "Synchronise folders…", lambda: c.open_sync(), "", i("sync", force=True))
+    reg.add("tools.checksums", "Checksums…", lambda: c.open_checksums(), "", i("checksum", force=True))
     reg.add("edit.pin", "Pin to top / unpin", lambda: c.set_pinned(), "", i("pin"), files_only=True)
     reg.add("file.extract", "Extract…", lambda: c.extract_selected(), "", i("extract"), files_only=True)
     reg.add("edit.copy_other", "Copy to other panel", lambda: c.transfer_to_other_panel(move=False), "Shift+F5",
@@ -242,6 +247,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     # (Ctrl+H is the History tab; hidden files moved to Ctrl+Shift+H / Alt+.)
     reg.add("view.hidden", "Show hidden files", c.toggle_hidden, ["Ctrl+Shift+H", "Alt+."], i("eye", "view-hidden"),
             check=lambda: s.get("view.show_hidden"))
+    reg.add("view.changes_only", "Changes only (Git)", c.toggle_changes_only, "", i("branch"),
+            check=lambda: bool(getattr(c.active_tab(), "changes_only", False)))
     reg.add("view.drive_usage", "Drive usage bars", c.toggle_drive_usage, "", i("drive"),
             check=lambda: s.get("appearance.drive_usage", True))
     reg.add("view.folders_first", "Folders first", c.toggle_folders_first, "", i("folder"),
@@ -250,6 +257,11 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     for key, label in (("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")):
         reg.add(f"sort.{key}", label, lambda k=key: c.set_sort(k, toggle=False),
                 check=lambda k=key: s.get("view.sort_key") == k)
+    from .core.grouping import GROUPS, NONE
+    for key, label in [(NONE, "No groups")] + [(key, way.label) for key, way in GROUPS.items()]:
+        reg.add(f"group.{key}", label, lambda k=key: c.set_group(k), check=lambda k=key: s.get("view.group_by") == k)
+    reg.add("groups.fold", "Fold all groups", lambda: c.fold_groups(True), "", i("chevron-right"))
+    reg.add("groups.unfold", "Unfold all groups", lambda: c.fold_groups(False), "", i("chevron-down"))
     for name in THEME_NAMES:
         reg.add(f"theme.{name}", display_name(name), lambda n=name: c.set_theme(n),
                 check=lambda n=name: ctx.theme.name == n)

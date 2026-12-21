@@ -108,8 +108,9 @@ def main(names: list) -> int:
             print(f"  {name}.png  {os.path.getsize(target) // 1024} KB")
 
         wanted = names or list(SHOTS)
-        # The ones that change files go last, one after the other.
-        writers = [n for n in wanted if n in ("transfers", "history", "pods", "activity", "sync")]
+        # The ones that change files go last, one after the other (and the trash after all that need the files).
+        writers = [n for n in ("transfers", "history", "pods", "sync", "checksums", "tags", "groups", "archive-edit", "git", "trash")
+                   if n in wanted]
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(take, [n for n in wanted if n not in writers]))
         for name in writers:
@@ -516,6 +517,153 @@ def sync(ctx, spin):
     spin(lambda: not tab._scanning)
     spin(timeout=0.8)
     ctx.commands.status("")
+    return ctx.main
+
+
+@shot
+def trash(ctx, spin):
+    from explorer.services import trash as bins
+    ctx.main.resize(1120, 520)
+    columns(ctx, name=270, origin=230, deleted=150)
+    gone = (("Downloads/setup.exe", 2), ("Downloads/podcast-episode-12.mp3", 20), ("Documents/Budget 2025.xlsx", 26),
+            ("Pictures/2023 Mountains", 50), ("Documents/Reading list.txt", 170), ("Downloads/fonts.zip", 400))
+    for rel, hours in reversed(gone):
+        note = bins.trash_bin().put(f"{HOME}/{rel}")
+        info = note.replace("/files/", "/info/") + ".trashinfo"
+        when = time.time() - hours * 3600
+        with open(info) as fh:
+            lines = [time.strftime("DeletionDate=%Y-%m-%dT%H:%M:%S", time.localtime(when)) if line.startswith("DeletionDate") else line
+                     for line in fh.read().splitlines()]
+        with open(info, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        os.utime(info, (when, when))
+    tab = go(ctx, spin, "trash:///", "details")
+    select(tab, "Budget 2025.xlsx")
+    return ctx.main
+
+
+@shot
+def tags(ctx, spin):
+    docs, work = f"{HOME}/Documents", "Work"
+    for name, colour in (("Work", "#3d8fe0"), ("Holiday", "#3fb950"), ("Urgent", "#e5534b")):
+        ctx.tags.define(name, colour)
+    ctx.tagging.put([f"{docs}/{n}" for n in ("Annual report 2025.docx", "Budget 2026.xlsx", "Presentation.pptx", "Meeting notes.md", "Invoices")], work)
+    ctx.tagging.put([f"{docs}/Budget 2026.xlsx", f"{docs}/Meeting notes.md"], "Urgent")
+    ctx.tagging.put([f"{docs}/Travel insurance.pdf", f"{HOME}/Pictures/2025 Islands"], "Holiday")
+    ctx.main.resize(1120, 560)
+    columns(ctx, ("name", "badges", "tags", "size", "modified"), name=280, badges=66, tags=170, modified=160)
+    tab = go(ctx, spin, docs, "details")
+    select(tab, "Budget 2026.xlsx")
+    bar = ctx.main.sidebar.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    return ctx.main
+
+
+@shot
+def groups(ctx, spin):
+    now = time.time()
+    folder = f"{HOME}/Documents/Inbox"
+    for name, size, days in (("Invoice 1042.pdf", 91, 0.01), ("Notes from the call.md", 3, 0.05), ("Photo of the meter.jpg", 2900, 1.0),
+                             ("Order confirmation.pdf", 64, 1.1), ("Rental agreement.pdf", 780, 8), ("Timetable.xlsx", 45, 9),
+                             ("Boiler manual.pdf", 5200, 200), ("Old address list.csv", 12, 800)):
+        path = os.path.join(folder, name)
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(os.urandom(size * 1024))
+        os.utime(path, (now - days * 86400,) * 2)
+    ctx.main.resize(1120, 600)
+    ctx.commands.set_sort("modified", toggle=False)
+    ctx.settings.set("view.sort_reverse", True)
+    ctx.commands.apply_sort()
+    tab = go(ctx, spin, folder, "details")
+    ctx.commands.set_group("modified")
+    select(tab, "Order confirmation.pdf")
+    return ctx.main
+
+
+@shot
+def permissions(ctx, spin):
+    from explorer.ui.properties import PropertiesDialog
+    path = f"{HOME}/Projects/weather-station/station/sensor.py"
+    dialog = PropertiesDialog(ctx.main, ctx, [ctx.vfs.local.stat(path)], page="permissions")
+    dialog.show()
+    spin(timeout=1.0)
+    return dialog
+
+
+@shot
+def git(ctx, spin):
+    """The small code project, two commits ahead of its server and one behind, with changes of every kind."""
+    p, hub = f"{HOME}/Projects/weather-station", "/tmp/hub.git"
+    who = ["-c", "user.name=Alex", "-c", "user.email=alex@example.com"]
+
+    def run(*args, where=p, ok=True):
+        subprocess.run(["git", "-C", where, *who, *args], check=ok, capture_output=True)
+
+    def put(rel, text):
+        os.makedirs(os.path.dirname(f"{p}/{rel}"), exist_ok=True)
+        with open(f"{p}/{rel}", "a") as fh:
+            fh.write(text)
+    put(".gitignore", "__pycache__/\n*.log\n")
+    put("config.ini", "[sensor]\nport = /dev/ttyUSB0\n")
+    run("add", ".")
+    run("commit", "-qm", "Settings in a file")
+    run("clone", "-q", "--bare", p, hub, where="/tmp")
+    run("remote", "add", "origin", hub)
+    run("clone", "-q", hub, "/tmp/other", where="/tmp")
+    with open("/tmp/other/config.ini", "w") as fh:
+        fh.write("[sensor]\nport = /dev/ttyACM0\n")
+    run("commit", "-qam", "Another port", where="/tmp/other")
+    run("push", "-q", where="/tmp/other")
+    run("fetch", "-q", "origin")
+    run("branch", "-q", "--set-upstream-to", "origin/main")
+    with open(f"{p}/config.ini", "w") as fh:
+        fh.write("[sensor]\nport = /dev/serial0\n")
+    run("commit", "-qam", "The port on the new board")
+    put("station/rain.py", '"""Rain."""\n')
+    run("add", ".")
+    run("commit", "-qm", "Measure the rain")
+    run("merge", "origin/main", ok=False)
+    put("README.md", "\n## Rain\n")
+    put("station/graph.py", "\n# rain as bars\n")
+    put("notes.md", "To do\n")
+    put("station.log", "started\n")
+    put("__pycache__/x.pyc", "x")
+    ctx.main.resize(1120, 520)
+    tab = go(ctx, spin, p, "details")
+    spin(lambda: tab.breadcrumb.note is not None)
+    select(tab, "README.md")
+    return ctx.main
+
+
+@shot
+def checksums(ctx, spin):
+    folder = f"{HOME}/Pictures/2024 Coast"
+    ctx.commands.open_checksums([folder])
+    w, tab = window(ctx, spin, (1080, 560))
+    spin(lambda: tab.files is not None and not tab._scanning and tab.save_btn.isEnabled())
+    tab.save_btn.click()
+    the_list = f"{folder}/2024 Coast.sha256"
+    spin(lambda: os.path.exists(the_list))
+    names = sorted(n for n in os.listdir(folder) if n.endswith(".jpg"))
+    with open(f"{folder}/{names[3]}", "r+b") as fh:
+        fh.seek(5000)
+        fh.write(b"changed")
+    os.remove(f"{folder}/{names[6]}")
+    with open(f"{folder}/Harbour at night.jpg", "wb") as fh:
+        fh.write(os.urandom(3_100_000))
+    w.close()
+    ctx.commands.open_checksums([the_list])
+    w, tab = window(ctx, spin, (1080, 560))
+    spin(lambda: tab.files is not None and not tab._scanning)
+    return w
+
+
+@shot
+def archive_edit(ctx, spin):
+    ctx.main.resize(1120, 480)
+    tab = go(ctx, spin, f"archive://{HOME}/Downloads/website-backup.zip!/website", "details")
+    select(tab, "index.html")
     return ctx.main
 
 

@@ -14,7 +14,10 @@ which saves and announces CATEGORIES_CHANGED, and then we rebuild.
 Live sections (categories with "auto": drives | network | cloud) also show
 what is plugged in, mounted or synced right now, from ctx.devices. Those rows
 are rebuilt on DEVICES_CHANGED; right-click one to hide it, or drag it into
-another category to keep a permanent shortcut.
+another category to keep a permanent shortcut. The trash is the last row of the
+drives' section: drop files on it to delete them. The tags something has are a
+section too (core/tags.py): click one to see everything that has it, drop files on
+it to give it to them.
 
 Drive rows (live ones, and the user's own drive/network/cloud shortcuts) get a
 thin bar under their name showing how full they are (ui/usage_bar.py, numbers
@@ -34,6 +37,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QMenu, QStyle, QS
 from ..core.events import Topics
 from ..core.categories import AUTO_SECTIONS
 from ..core.platform_info import user_dirs
+from ..services.devices import Device
+from ..vfs.tagged import is_tag_path, name_in, uri_of
+from ..vfs.trash import ROOT as TRASH
 from . import dialogs, eject_button, symbols
 from .drag import DropSession, has_files
 from .safe_text import plain_tip
@@ -46,6 +52,7 @@ USAGE_ROLE = Qt.ItemDataRole.UserRole + 1     # path to show a "how full" bar fo
 EJECT_ROLE = Qt.ItemDataRole.UserRole + 2     # path of a mounted drive we can unmount: the row gets a ⏏ button
 DRIVE_KINDS = {"drive", "removable", "network", "cloud", "optical"}
 HEADER_GAP = 8                                # air above each section header (after the first)
+TRASH_ROW = Device("Trash", TRASH, "trash", "drives", detail="What you deleted, until you empty it")
 
 
 class SidebarDelegate(QStyledItemDelegate):
@@ -177,11 +184,13 @@ class Sidebar(QTreeWidget):
                         bus.subscribe(Topics.FOLDER_COLORS_CHANGED, lambda **_: self.rebuild()),
                         bus.subscribe(Topics.PODS_CHANGED, lambda **_: self.rebuild()),
                         bus.subscribe(Topics.DEVICES_CHANGED, lambda **_: self.rebuild()),
+                        bus.subscribe(Topics.TAGS_CHANGED, self._on_tags_changed),
                         bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, self._highlight),
                         # a bar appeared or went: drive rows change height
                         bus.subscribe(Topics.DRIVE_USAGE_CHANGED, lambda **_: self.scheduleDelayedItemsLayout())]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
         self._rebuilding = False
+        self._tags_shown: list = []                  # (a new sidebar only when these change)
         self._middle_pressed = None                  # the row a middle-click started on
         self._eject_hover = None                     # path of the drive whose eject button is under the mouse
         self._eject_pressed = False                  # a click on an eject button: its release is ours too
@@ -200,6 +209,7 @@ class Sidebar(QTreeWidget):
     # -- building --------------------------------------------------------------
     def rebuild(self, **_) -> None:
         self._rebuilding = True
+        self._tags_shown = self._tags_in_use()
         scroll = self.verticalScrollBar().value()
         self.clear()
         bold = QFont(self.font())
@@ -207,8 +217,8 @@ class Sidebar(QTreeWidget):
         bold.setPointSizeF(max(6.0, bold.pointSizeF() * 0.9))
         for cat in self.ctx.categories.all():
             live = self.live_entries(cat)
-            if cat.get("auto") == "cloud" and not cat["items"] and not live:
-                continue                       # no cloud storage on this computer: don't show an empty header
+            if cat.get("auto") in ("cloud", "tags") and not cat["items"] and not live:
+                continue                       # no cloud storage on this computer, nothing tagged: no empty header
             top = QTreeWidgetItem([cat["name"].upper()])
             top.setData(0, KIND_ROLE, ("cat", cat["id"]))
             top.setFont(0, bold)
@@ -244,18 +254,33 @@ class Sidebar(QTreeWidget):
         if not section or self.ctx.devices is None:
             return []
         hidden = set(cat.get("hidden") or ())
+        if section == "tags":
+            return [Device(tag.name, uri_of(tag.name), "tag", "tags") for tag in self._tags_in_use() if uri_of(tag.name) not in hidden]
         own = {i["path"] for i in cat["items"]}         # the user's own shortcut wins over the live row
-        return [d for d in self.ctx.devices.devices
-                if d.section == section and d.path not in hidden and d.path not in own]
+        there = [d for d in self.ctx.devices.devices if d.section == section] + ([TRASH_ROW] if section == "drives" else [])
+        return [d for d in there if d.path not in hidden and d.path not in own]
+
+    def _tags_in_use(self) -> list:
+        tags = self.ctx.tags
+        return [t for t in tags.all() if tags.count(t.name)] if tags is not None else []
+
+    def _on_tags_changed(self, **_) -> None:
+        if self._tags_in_use() != self._tags_shown:
+            self.rebuild()
 
     def _live_row(self, cat_id: str, dev) -> QTreeWidgetItem:
         row = QTreeWidgetItem([dev.label])
         row.setData(0, KIND_ROLE, ("live", f"{cat_id}\n{dev.path}"))
         icons = self.ctx.icons
-        row.setIcon(0, icons.cloud_app(dev.cloud_root) if dev.section == "cloud" else icons.special(dev.kind))
-        tip = dev.path if not dev.detail else f"{dev.path}\n{dev.detail}"
+        row.setIcon(0, icons.cloud_app(dev.cloud_root) if dev.section == "cloud" else
+                    icons.tag(self.ctx.tags.colour(dev.label)) if dev.kind == "tag" else icons.special(dev.kind))
+        tip = dev.detail if dev is TRASH_ROW else dev.path if not dev.detail else f"{dev.path}\n{dev.detail}"
         row.setToolTip(0, tip)
-        if dev.mounted:
+        if dev.kind == "tag":
+            row.setToolTip(0, f"Everything tagged “{dev.label}”. Drop files here to tag them")
+        elif dev is TRASH_ROW:
+            pass
+        elif dev.mounted:
             row.setData(0, USAGE_ROLE, dev.path)
             if dev.can_unmount:
                 row.setData(0, EJECT_ROLE, dev.path)     # mounted: an eject button at the row's end
@@ -521,6 +546,8 @@ class Sidebar(QTreeWidget):
             menu.addAction("Open in new tab").triggered.connect(lambda: cmds.open_location(path, True))
             if path:
                 self._add_drive_actions(menu, path)          # a shortcut to a drive: Unmount too
+            if path == TRASH:
+                menu.addAction(self.ctx.actions.qaction("edit.empty_trash"))
             if path and self.ctx.vfs.is_remote(path):
                 menu.addSeparator()
                 menu.addAction("Edit connection…").triggered.connect(lambda: cmds.edit_connection_for(path))
@@ -542,6 +569,16 @@ class Sidebar(QTreeWidget):
             menu.addAction("Open").triggered.connect(lambda: cmds.open_location(path, False))
             menu.addAction("Open in new tab").triggered.connect(lambda: cmds.open_location(path, True))
             self._add_drive_actions(menu, path)
+            if path == TRASH:
+                menu.addSeparator()
+                menu.addAction(self.ctx.actions.qaction("edit.empty_trash"))
+            if is_tag_path(path):
+                name = name_in(path)
+                menu.addSeparator()
+                menu.addAction("Rename tag…").triggered.connect(lambda: cmds.rename_tag(name))
+                menu.addAction("Colour…").triggered.connect(lambda: cmds.choose_tag_colour(name))
+                menu.addAction("Delete tag…").triggered.connect(lambda: cmds.delete_tag(name))
+                menu.addAction("Edit the tags…").triggered.connect(lambda: cmds.open_settings("tags"))
             menu.addSeparator()
             keep = menu.addMenu("Keep a shortcut in")
             for cat in cats.all():
@@ -609,7 +646,8 @@ class Sidebar(QTreeWidget):
     # -- actions -----------------------------------------------------------------
     def _pin_live(self, path: str, cat_id: Optional[str]) -> None:
         """Copy a live entry into a category as a normal (permanent) shortcut."""
-        dev = self.ctx.commands.device(path)
+        dev = TRASH_ROW if path == TRASH else Device(name_in(path), path, "tag", "tags") if is_tag_path(path) else \
+            self.ctx.commands.device(path)
         if dev is None or cat_id is None:
             return
         cat = self.ctx.categories.find_category(cat_id)

@@ -10,12 +10,14 @@ Every record is one user action: a rename, a move, a copy, a new folder,
 a trip to the trash... Its ``items`` are the files/folders it touched:
 
     {"src": old path or None, "dst": new path or None, "dir": bool,
-     "undone": bool, "blocked": "why this one can't be undone" (optional)}
+     "undone": bool, "blocked": "why this one can't be undone" (optional),
+     "bin": where it is in the trash (optional; services/trash.py)}
 
 What can be undone (the work itself is FileOperations.undo):
     rename  -> rename back             move   -> move back
     copy    -> trash the copies        create -> trash the new item
-    trash / delete                     -> no (only listed)
+    trash   -> restore it              delete -> no (only listed)
+    access  -> the owner and the bits as they were ("access": [mode, uid, gid])
 
 Kept between sessions in history.json, within a size budget: the newest
 records are saved until SAVE_BUDGET_ITEMS paths are used, so a 100k-file
@@ -43,8 +45,9 @@ KINDS: Dict[str, tuple] = {
     "move": ("Moved", "Move back"),
     "copy": ("Copied", "Remove the copies"),
     "create": ("Created", "Remove"),
-    "trash": ("Moved to trash", ""),
+    "trash": ("Moved to trash", "Restore"),
     "delete": ("Deleted permanently", ""),
+    "access": ("Changed permissions", "Put back"),
 }
 
 
@@ -158,6 +161,31 @@ class FileHistory:
             return
         wanted = set(pairs)
         self.mark_undone(record_id, [i for i, it in enumerate(rec.items) if (it.get("src"), it.get("dst")) in wanted])
+
+    def restored(self, places: Iterable[str], origins: Iterable[str] = ()) -> None:
+        """These came out of the trash some other way than by undoing: nothing is left to undo there.
+        ``places``: where each was in it; ``origins``: for systems that don't say (the last to go by that path)."""
+        places, origins = set(places), set(origins)
+        for rec in reversed(self._records):
+            if rec.kind != "trash":
+                continue
+            hit = [i for i, it in enumerate(rec.items) if not it.get("undone") and
+                   (it.get("bin") in places if it.get("bin") else it.get("src") in origins)]
+            origins -= {rec.items[i].get("src") for i in hit}
+            self.mark_undone(rec.id, hit)
+
+    def gone_from_trash(self, places: Iterable[str], origins: Iterable[str] = ()) -> None:
+        """These were deleted from the trash: they can't be brought back any more."""
+        places, origins = set(places), set(origins)
+        changed = False
+        for rec in self._records:
+            for it in rec.items if rec.kind == "trash" else ():
+                if not it.get("undone") and not it.get("blocked") and \
+                        (it.get("bin") in places if it.get("bin") else it.get("src") in origins):
+                    it["blocked"] = "Deleted from the trash"
+                    changed = True
+        if changed:
+            self._changed()
 
     def remove(self, record_ids: Iterable[str]) -> None:
         ids = set(record_ids)
