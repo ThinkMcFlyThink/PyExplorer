@@ -238,6 +238,7 @@ python tests/test_archive_edit.py  # changing zip, tar and 7z: nothing lost, dam
 python tests/test_groups.py        # groups: which item goes where, headings in every view, keyboard, dragging
 python tests/test_git.py           # Git: changes of every kind, repositories that try to run programs, how often it asks, UI
 python tests/test_fixed_layout.py  # every window with short and with very long paths: nothing may move
+python tests/test_rows.py          # row heights at any font, the line under pinned items, List across or down
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
 python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
 python tests/test_gui.py           # the real interface, no screen needed; views draw as Qt would, terminal repaints

@@ -2,7 +2,7 @@
 Grid views built on QListView:
 
 * IconView - big icons (and image thumbnails) with the name underneath.
-* ListView - small icon + name, laid out in columns.
+* ListView - small icon + name, across and then down, or down and then across (Settings -> Views).
 
 Ctrl + mouse wheel changes the icon size (see base.ViewBehaviour).
 
@@ -186,11 +186,26 @@ class ListView(_GridBase):
     def __init__(self, ctx, host, zoom: int = 1, parent=None) -> None:
         super().__init__(ctx, host, zoom, parent)
         self.setViewMode(QListView.ViewMode.ListMode)
-        self.setFlow(QListView.Flow.LeftToRight)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.apply_zoom()
 
+    def apply_zoom(self) -> None:
+        self.apply_flow()
+        super().apply_zoom()
+
+    def apply_flow(self) -> None:
+        """view.list_flow: "across" (then down; it scrolls up and down) or "down" (then across; it scrolls sideways,
+        as Windows Explorer's List does). Under headings the items always go across: a group is a band of lines."""
+        down = self.ctx.settings.get("view.list_flow", "across") == "down" and not self._grouped
+        flow = QListView.Flow.TopToBottom if down else QListView.Flow.LeftToRight
+        if self.flow() != flow:
+            self.setFlow(flow)
+
+    def prepare_headings(self) -> None:
+        super().prepare_headings()
+        self.apply_flow()
+
     def cell_size(self) -> QSize:
-        line = QFontMetrics(self.font()).lineSpacing()
         width = int(self.ctx.settings.get("view.list_cell_width", 240))
-        return QSize(width, max(self.icon_px, line) + 8 + self.extra_row_space())
+        return QSize(width, self.row_height())

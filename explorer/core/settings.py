@@ -61,6 +61,7 @@ DEFAULTS: Dict[str, Any] = {
         "visible_columns": ["name", "badges", "size", "type", "modified"],   # "badges": pin, cloud, link marks
         "thumbnails": True,
         "list_cell_width": 240,
+        "list_flow": "across",    # List view: across (then down, scrolls up and down) | down (then across, scrolls sideways)
         "alternate_rows": True,   # striped rows in Details / Tree view
         "date_format": "relative",  # relative ("Today 14:03") or a strftime pattern, e.g. "%d/%m/%Y %H:%M"
         "size_units": "binary",   # binary (1 KB = 1024 B) | decimal (1 kB = 1000 B) | iec (1 KiB = 1024 B)

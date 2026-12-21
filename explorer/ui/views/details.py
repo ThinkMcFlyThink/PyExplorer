@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import List
 
 from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QPainter
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeView
 
 from ...core.events import Topics
@@ -201,8 +201,7 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
 
     def apply_zoom(self) -> None:
         super().apply_zoom()
-        line = QFontMetrics(self.font()).height()
-        self.verticalHeader().setDefaultSectionSize(max(self.icon_px + 6, line + 8) + self.extra_row_space())
+        self.verticalHeader().setDefaultSectionSize(self.row_height())
 
     # -- drawing ------------------------------------------------------------------------
     # The rows are drawn here, all in one go, rather than by Qt calling the delegate once per

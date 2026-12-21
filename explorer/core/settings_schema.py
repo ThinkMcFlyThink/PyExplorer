@@ -139,6 +139,10 @@ PAGES: List[Page] = [
               kind="columns", keywords="order arrange reorder"),
             S("view.alternate_rows", "Striped rows", "Every other row in the Details and Tree views is slightly "
               "darker, to help your eye follow a row.", keywords="alternating zebra"),
+            S("view.list_flow", "Items in List view", "Down, then across scrolls sideways, as Windows Explorer's List does. "
+              "In a folder shown in groups they always go across.", kind="choice",
+              options=(("across", "Across, then down (scrolls up and down)"), ("down", "Down, then across (scrolls sideways)")),
+              keywords="fill horizontally vertically direction order columns rows"),
             S("view.list_cell_width", "Column width in List view", "", kind="int", minimum=120, maximum=600, step=10,
               suffix=" px"),
             S("view.thumbnails", "Image thumbnails", "Pictures show a preview in the Icons view (large sizes)."),

@@ -221,9 +221,6 @@ class ColumnsView(ViewBehaviour, QListView):
     def column_width(self) -> int:
         return max(200, QFontMetrics(self.font()).averageCharWidth() * 28 + self.icon_px)
 
-    def row_height(self) -> int:
-        return max(self.icon_px + 6, QFontMetrics(self.font()).height() + 8)
-
     def paintEvent(self, event) -> None:
         if self.draws_items():
             self.paint_items(event)               # every visible row in one go (views/base.py)

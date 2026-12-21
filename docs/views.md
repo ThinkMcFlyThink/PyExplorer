@@ -6,7 +6,7 @@ mode is **global**: switching changes every tab.
 | View | Good for |
 |---|---|
 | **Icons** | Pictures: thumbnails, up to a large size |
-| **List** | Many names at once |
+| **List** | Many names at once: across and then down, or down and then across (*Settings → Views*) |
 | **Details** | Size, type, date and other columns |
 | **Tree** | Folders opened in place, like Konqueror and Dolphin |
 | **Columns** | The folders above the current one side by side, like the macOS Finder |
@@ -31,6 +31,12 @@ mode is **global**: switching changes every tab.
 ## Zoom
 
 Ctrl + mouse wheel, Ctrl +/−/0, or the slider in the status bar. Each view mode remembers its own size.
+Rows are as tall as the icon or the text needs, with a little air that grows with the font, the same in Details,
+Tree, List and Columns.
+
+**List view** fills **across, then down** (it scrolls up and down), or **down, then across** (it scrolls sideways,
+as Windows Explorer's List does): *Settings → Views → Items in List view*. In a folder shown in
+[groups](#groups), the items always go across.
 
 ## Sorting and columns
 

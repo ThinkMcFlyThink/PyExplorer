@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPen, QRegion,
                            QStaticText, QTextLayout, QTextOption, QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLineEdit, QListView, QStyle,
@@ -93,6 +93,8 @@ class FileDelegate(QStyledItemDelegate):
         if size is not None:
             return size
         size = super().sizeHint(option, index)
+        if getattr(view, "mode", "") == "tree":                  # (rows as tall as in Details: ViewBehaviour.row_height)
+            return QSize(size.width(), view.row_height())
         extra = view.extra_row_space() if hasattr(view, "extra_row_space") else 0
         return QSize(size.width(), size.height() + extra) if extra else size
 
@@ -445,7 +447,10 @@ class FileDelegate(QStyledItemDelegate):
         colour = QColor(view.ctx.theme.palette.get("accent", "#3d8ee8"))
         colour.setAlphaF(0.55)
         r = option.rect
-        painter.fillRect(r.left(), r.bottom(), r.width(), 1, colour)
+        left = r.left()
+        if view.mode == "tree" and index.column() == 0:        # (and under the row's arrow, left of its cell)
+            left = max(0, left - view.indentation())
+        painter.fillRect(left, r.bottom(), r.right() + 1 - left, 1, colour)
 
     # -- Computer view: drives ------------------------------------------------------
     def _paint_drive(self, view, painter, option, index) -> None:
@@ -891,12 +896,24 @@ class ViewBehaviour:
     def icon_px(self) -> int:
         return self.ZOOM_SIZES[self.zoom]
 
+    def changeEvent(self, event) -> None:                       # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and self.model() is not None:     # (built, and showing something)
+            self.apply_zoom()                                    # (row heights and cells follow the font)
+
     def set_zoom(self, level: int) -> None:
         self.zoom = max(0, min(len(self.ZOOM_SIZES) - 1, level))
         self.apply_zoom()
 
     def apply_zoom(self) -> None:
         self.setIconSize(QSize(self.icon_px, self.icon_px))
+
+    def row_height(self) -> int:
+        """A row of the views with one item per row (Details, Tree, List, Columns): the icon or a line of text,
+        whichever is taller, and air above and below that grows with the font - so an icon never touches the
+        row's edge (or the line under pinned items), at any font and size."""
+        line = QFontMetrics(self.font()).height()
+        return max(self.icon_px, line) + max(6, round(line * 0.4)) + self.extra_row_space()
 
     def extra_row_space(self) -> int:
         """Rows in the Computer view are a little taller: room for each drive's usage bar."""
