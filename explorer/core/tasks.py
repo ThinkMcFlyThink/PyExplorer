@@ -176,6 +176,7 @@ class TaskRunner:
     """
 
     POOL_SIZES = {"io": 8, "search": 4, "ops": 3, "thumb": 3, "misc": 4, "transfer": 4,
+                  "thumb_slow": 2,   # thumbnails made by other programs (video frames...): never ahead of pictures
                   "usage": 3,     # drive fill bars: kept apart, a stuck network mount may block one
                   "info": 2}      # the Info panel's details + previews (old work is cancelled, so 2 is plenty)
 

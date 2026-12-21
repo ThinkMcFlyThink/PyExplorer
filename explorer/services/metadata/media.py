@@ -3,7 +3,8 @@ Video and audio files: every stream, as much detail as ffprobe gives.
 
     ffprobe (part of FFmpeg)   containers, every video / audio / subtitle stream,
                                HDR10 / HLG / Dolby Vision, chapters, tags
-    ffmpeg                     a poster frame for videos, the cover of music files
+    ffmpeg                     a poster frame for videos, the cover of music files (and their
+                               thumbnails: video_thumbnail; music: audio_covers.py)
     mediainfo                  used instead of ffprobe when FFmpeg isn't installed
 
 All three are free and in every Linux distribution, Homebrew, winget and
@@ -320,6 +321,42 @@ def cover_art(path: str, token=None) -> Optional[bytes]:
     return tools.run([ffmpeg, "-nostdin", "-v", "error", *LOCAL_ONLY, "-i", path, "-an", "-map", "0:v:0", "-frames:v", "1",
                       "-vf", "scale='min(800,iw)':-2", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-"],
                      timeout=10, token=token) or None
+
+
+def video_thumbnail(path: str, pixels: int, token=None) -> Optional[bytes]:
+    """A video's thumbnail (PNG, at most ``pixels`` wide and high): the cover it carries - MP4 cover art,
+    an MKV's cover.jpg - or else a picture about 10% in, the clearest of a dozen frames there (so not the
+    black between two scenes). None without FFmpeg, or for a file with no pictures."""
+    ffmpeg, ffprobe = tools.which("ffmpeg"), tools.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        return None
+    out = tools.run([ffprobe, "-v", "error", *LOCAL_ONLY, "-print_format", "json", "-show_entries",
+                     "format=duration:stream=index,codec_type:stream_disposition=attached_pic", path], timeout=10, token=token)
+    probe = json.loads(out.decode("utf-8", "replace") or "{}")
+    videos = [s for s in probe.get("streams") or [] if s.get("codec_type") == "video"]
+    fit = f"scale=iw*sar:ih,setsar=1,scale={pixels}:{pixels}:force_original_aspect_ratio=decrease"
+    picture = [ffmpeg, "-nostdin", "-v", "error"]
+    still = ["-frames:v", "1", "-an", "-sn", "-f", "image2pipe", "-c:v", "png", "-"]
+    for cover in (s for s in videos if (s.get("disposition") or {}).get("attached_pic")):
+        data = tools.run([*picture, *LOCAL_ONLY, "-i", path, "-map", f"0:{cover['index']}", "-vf", fit, *still],
+                         timeout=10, token=token)
+        if data:
+            return data
+    moving = next((s for s in videos if not (s.get("disposition") or {}).get("attached_pic")), None)
+    if moving is None:
+        return None
+    try:
+        duration = float((probe.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        duration = 0.0
+    at = min(duration * 0.1, 120.0) if duration > 0 else 0.0
+    frame = lambda seconds: tools.run([*picture, "-ss", f"{seconds:.2f}", *LOCAL_ONLY, "-i", path,      # noqa: E731
+                                       "-map", f"0:{moving['index']}", "-vf", f"thumbnail=12,{fit}", *still],
+                                      timeout=15, token=token)
+    data = frame(at)
+    if not data and at > 0:                              # (a clip shorter than it says: its first frames)
+        data = frame(0)
+    return data or None
 
 
 class MediaProvider(InfoProvider):

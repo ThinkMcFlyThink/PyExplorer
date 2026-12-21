@@ -165,6 +165,7 @@ class _ColumnsMixin:
 class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
     ZOOM_SIZES = [16, 20, 24, 32, 48, 64]
     mode = "details"
+    ITEM_LEFT = 7                                # (a cell has 3 px of padding: ui/theme.py)
     full_row_hover = True
 
     def __init__(self, ctx, host, zoom: int = 1, parent=None) -> None:
@@ -188,7 +189,6 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
 
     def configure_model(self, model) -> None:
         model.set_tree_enabled(False)
-        model.thumbnail_size = 0
         model.shows_columns = True              # a Badges column, if shown, takes the badges off the icons
         self.connect_model(model.modelReset, self.apply_column_widths)
         self.apply_column_widths()
@@ -249,6 +249,8 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
             return
         span_left = min(x for _l, x, _w in columns)              # (columns can be in any order on screen)
         span_width = max(x + w for _l, x, w in columns) - span_left
+        # A heading goes across the whole row, wherever the part to repaint is (its arrow at the left edge).
+        heading_left, heading_width = -header.offset(), header.length()
         delegate = self.itemDelegate()
         palette = delegate._palette(self)
         hover_colour = palette[5]
@@ -261,7 +263,8 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         for row in range(first, last + 1):
             y, height = vertical.sectionViewportPosition(row), vertical.sectionSize(row)
             if row in headings:
-                delegate.draw_heading(self, painter, QRect(span_left, y, span_width, height), model.entry(model.index(row, 0)), row == hover_row)
+                delegate.draw_heading(self, painter, QRect(heading_left, y, heading_width, height),
+                                      model.entry(model.index(row, 0)), row == hover_row)
                 continue
             if alternate is not None and row % 2:
                 painter.fillRect(QRect(span_left, y, span_width, height), alternate)
@@ -291,9 +294,35 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         return index.siblingAtColumn(0) if index.isValid() else index
 
 
-class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
+class _ArrowsQtKeeps(QTreeView):
+    """QTreeView - except that in groups, the place where Qt keeps each row's arrow is plain row: the arrows
+    are drawn further right (TreeView.drawRow), and Qt's place is partly left of them. A press there would
+    open or close the folder, a move over it light up nothing: here they are what they are on the row."""
+
+    def _on_qt_arrow(self, event) -> bool:
+        return bool(self.group_indent) and self.arrow_at(event.position().toPoint(), moved=False).isValid()
+
+    def mousePressEvent(self, event) -> None:
+        (QAbstractItemView if self._on_qt_arrow(event) else QTreeView).mousePressEvent(self, event)
+
+    def mouseMoveEvent(self, event) -> None:
+        (QAbstractItemView if self._on_qt_arrow(event) else QTreeView).mouseMoveEvent(self, event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        (QAbstractItemView if self._on_qt_arrow(event) else QTreeView).mouseReleaseEvent(self, event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        (QAbstractItemView if self._on_qt_arrow(event) else QTreeView).mouseDoubleClickEvent(self, event)
+
+
+class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
+    """In groups, a heading is drawn from the row's left edge, and everything under it - arrows, icons and
+    names, at every depth - moves right until the arrows of the folders in it are under its title's first letter.
+    (Qt can't be told to indent its rows more: it still has them where they were. So the arrows are drawn
+    here, after the row, and clicks on them are taken here; Qt's own place for them is plain row.)"""
     ZOOM_SIZES = [16, 20, 24, 32, 48, 64]
     mode = "tree"
+    ITEM_LEFT = 5                                # an open folder's arrow (a closed one's is narrower, at 7 - 10 px)
 
     def __init__(self, ctx, host, zoom: int = 1, parent=None) -> None:
         QTreeView.__init__(self, parent)
@@ -310,6 +339,7 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
         self.setTreePosition(0)                  # the arrows go with Name (column 0), wherever it is shown
         self.setup_columns()
         self._expanded = set()
+        self._arrow_held = False                 # the left button went down on a moved arrow (its release is ours)
         self.expanded.connect(self._on_expanded)
         self.collapsed.connect(self._on_collapsed)
 
@@ -317,7 +347,6 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
         return self.header()
 
     def configure_model(self, model) -> None:
-        model.thumbnail_size = 0
         model.shows_columns = True
         model.set_tree_enabled(True)
         self.connect_model(model.modelReset, self.apply_column_widths)
@@ -331,6 +360,78 @@ class TreeView(_ColumnsMixin, ViewBehaviour, QTreeView):
     def prepare_headings(self) -> None:
         for row in self.model().headings:
             self.setFirstColumnSpanned(row, QModelIndex(), True)
+
+    # -- groups: headings at the left edge, the rows a little further in -------------
+    def heading_rect(self, rect: QRect) -> QRect:
+        """From the row's left edge: Qt starts a heading's cell where a folder's icon would be, right of its arrow."""
+        left = -self.horizontalOffset()
+        return QRect(left, rect.top(), rect.right() + 1 - left, rect.height())
+
+    def arrow_at(self, pos, moved: bool = True) -> QModelIndex:
+        """The folder whose arrow is at ``pos``: where it is drawn (``moved``), or where Qt keeps it, left
+        of that in groups. An invalid index when there is none."""
+        index = self.indexAt(pos)
+        if not index.isValid() or self.heading_at(index) is not None:
+            return QModelIndex()
+        index = index.siblingAtColumn(0)
+        if not self.model().hasChildren(index):
+            return QModelIndex()
+        cell, step = self.visualRect(index), self.indentation()
+        box = QRect(cell.left() - step + (self.group_indent if moved else 0), cell.top(), step, cell.height())
+        return index if box.contains(pos) else QModelIndex()
+
+    def drawBranches(self, painter, rect, index) -> None:    # noqa: N802
+        if not self.group_indent:
+            super().drawBranches(painter, rect, index)
+        # (in groups: drawn by drawRow, over the cell)
+
+    def drawRow(self, painter, option, index) -> None:       # noqa: N802
+        """In groups, the row's arrows further right. Drawn after the row: Qt draws them before
+        the cells, so the cell's background - selected, under the mouse - would cover them."""
+        super().drawRow(painter, option, index)
+        if not self.group_indent or self.heading_at(index) is not None:
+            return
+        header = self.header()
+        left = header.sectionViewportPosition(0)
+        cell = self.visualRect(index.siblingAtColumn(0))
+        painter.save()
+        painter.setClipRect(QRect(left, option.rect.top(), header.sectionSize(0), option.rect.height()),
+                            Qt.ClipOperation.IntersectClip)          # (never into the next column)
+        painter.translate(self.group_indent, 0)
+        QTreeView.drawBranches(self, painter, QRect(left, option.rect.top(), cell.left() - left, option.rect.height()), index)
+        painter.restore()
+
+    def mousePressEvent(self, event) -> None:
+        self._arrow_held = False
+        if self.group_indent and event.button() == Qt.MouseButton.LeftButton:
+            index = self.arrow_at(event.position().toPoint())
+            if index.isValid():                   # a moved arrow: opens or closes, and selects nothing
+                self._arrow_held = True
+                self.setExpanded(index, not self.isExpanded(index))
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self.group_indent and event.button() == Qt.MouseButton.LeftButton and \
+                self.arrow_at(event.position().toPoint()).isValid():
+            self._arrow_held = True               # as on Qt's own arrows: the second click does nothing
+            event.accept()                        # (and doesn't open the folder)
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._arrow_held:
+            event.accept()                        # (no drag from an arrow)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._arrow_held and event.button() == Qt.MouseButton.LeftButton:
+            self._arrow_held = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     # -- expanded folders ----------------------------------------------------------
     def _on_expanded(self, index) -> None:

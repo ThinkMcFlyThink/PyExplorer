@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterator, List, Optional, Tuple
 
-from . import gestures, grouping
+from . import gestures, grouping, thumbnail_kinds
 
 KINDS = ("bool", "int", "choice", "text", "font", "monofont", "theme", "paths", "columns", "action")
 
@@ -145,8 +145,19 @@ PAGES: List[Page] = [
               keywords="fill horizontally vertically direction order columns rows"),
             S("view.list_cell_width", "Column width in List view", "", kind="int", minimum=120, maximum=600, step=10,
               suffix=" px"),
-            S("view.thumbnails", "Image thumbnails", "Pictures show a preview in the Icons view (large sizes)."),
         )),
+        G("Thumbnails", (
+            S("view.thumbnails", "Thumbnails", "A picture of what is in the file instead of its type's icon: in the "
+              "Icons view, and in the other views when their icons are 32 px or larger (Ctrl + mouse wheel).",
+              keywords="preview cover"),
+            *(S(f"thumbnails.{kind.key}", kind.label, kind.help, keywords=kind.keywords)
+              for kind in thumbnail_kinds.KINDS),
+            S("thumbnails.keep_on_disk", "Keep them on disk", "So videos, books and big photos aren't read again "
+              "each time a folder opens. On Linux they go where other file managers keep theirs (~/.cache/thumbnails): "
+              "what one made, the others show at once.", keywords="cache"),
+        ), note="Free helper programs make more of them: FFmpeg (videos, and album art in Ogg and other formats), "
+                "7-Zip (CBR and CB7 comics), poppler-utils (PDFs, when Qt's PDF module is missing), and the "
+                "Python packages Pillow and pillow-heif (AVIF, HEIC, JPEG 2000, Photoshop)."),
         G("Sorting", (
             S("view.sort_key", "Sort by", "Or click a column header.", kind="choice",
               options=(("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")),

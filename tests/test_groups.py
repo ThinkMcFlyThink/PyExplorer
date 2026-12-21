@@ -61,8 +61,9 @@ check(titles([E("a")], "nonsense") == titles([E("a")], "none") == [] and arrange
 # ======================================================================
 print("in the views")
 from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QListView  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit, QListView  # noqa: E402
 
 app = QApplication([])
 from explorer.app import build_context  # noqa: E402
@@ -107,6 +108,8 @@ def row_of(title):
 
 def click(view, index, x=80, button=Qt.MouseButton.LeftButton, keys=Qt.KeyboardModifier.NoModifier, double=False):
     rect = view.visualRect(index)
+    if view.heading_at(index) is not None:
+        rect = view.heading_rect(rect)                  # (Tree: a heading starts at the row's left edge)
     pos = QPoint(rect.left() + x, rect.center().y())
     (QTest.mouseDClick if double else QTest.mouseClick)(view.viewport(), button, keys, pos)
 
@@ -184,6 +187,125 @@ check(isinstance(view, QListView) and not view.gridSize().isValid(), "(no grid w
 c.set_group("none")
 spin(timeout=0.1)
 check(view.gridSize().isValid() and [e.name for e in model.top_entries()] == plain and not model.headings, "No groups: the grid is back, and the folder as it was")
+check(view.group_indent == 0, "...and the items at the left edge again")
+
+print("a heading at the left edge; under its title's first letter, what is in it")
+L, NONE_ = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+
+def ink(view, index, width=120):
+    """[(from, to)] x of what is drawn in a row's left part (not its background): an arrow, an icon, a word..."""
+    rect = view.visualRect(index)
+    picture = view.viewport().grab(QRect(0, rect.top(), width, rect.height())).toImage()
+    ground = picture.pixel(width - 1, 1)
+    drawn = [any(abs((picture.pixel(x, y) & 0xff) - (ground & 0xff)) > 25 for y in range(picture.height())) for x in range(width)]
+    runs, start = [], None
+    for x, on in enumerate(drawn + [False]):
+        if on and start is None:
+            start = x
+        elif not on and start is not None:
+            runs.append((start, x - 1))
+            start = None
+    return runs
+
+
+c.set_group("type")
+for mode in ("details", "tree", "columns", "list", "icons"):
+    c.set_view_mode(mode)
+    spin(lambda: tab.view is not None and tab.view.mode == mode, 2)
+    spin(timeout=0.15)
+    view, model = tab.view, tab.qmodel
+    view.clearSelection()
+    view.scrollTo(model.index(0, 0))
+    app.processEvents()
+    heading = model.index(row_of("Folders"), 0)
+    arrow, title = ink(view, heading)[:2]
+    check(view.heading_rect(view.visualRect(heading)).left() == 0 and arrow[0] <= 6 and arrow[1] < title[0] - 3,
+          f"{mode}: a heading's arrow is at the left edge ({arrow}), its title right of it ({title[0]} px)")
+    if mode == "icons":
+        check(view.group_indent == 0, "icons: the items stay where they are (centred in their cells, right of the arrow already)")
+        continue
+    first = ink(view, model.index_for_path(os.path.join(ROOT, "folder 0")))[0]
+    what = "a folder's arrow" if mode == "tree" else "an icon"
+    check(abs(first[0] - title[0]) <= 2, f"{mode}: {what} starts under the title's first letter ({first[0]} px, the title {title[0]} px)")
+c.set_view_mode("tree")
+spin(lambda: tab.view.mode == "tree", 2)
+view, model = tab.view, tab.qmodel
+view.scrollTo(model.index(0, 0))
+app.processEvents()
+folder = model.index_for_path(os.path.join(ROOT, "folder 1"))
+cell, step = view.visualRect(folder), view.indentation()
+moved = QPoint(cell.left() - step // 2 + view.group_indent, cell.center().y())          # the middle of the arrow
+qt_place = QPoint(cell.left() - step + view.group_indent // 2, cell.center().y())       # where Qt keeps it, left of that
+check(view.arrow_at(moved) == folder and view.arrow_at(qt_place, moved=False) == folder and not view.arrow_at(qt_place).isValid(),
+      "Tree: the arrows are where they are drawn, not where Qt keeps them")
+empty = view.viewport().grab(QRect(0, cell.top(), cell.left() - step + view.group_indent, cell.height())).toImage()
+colours = lambda picture: len({picture.pixel(x, y) for x in range(picture.width()) for y in range(picture.height())})   # noqa: E731
+check(colours(empty) == 1, "...nothing is drawn left of them")
+QTest.mouseClick(view.viewport(), L, NONE_, moved)
+check(spin(lambda: view.isExpanded(folder), 1) and SEL() == [], "a click on the arrow opens the folder, and selects nothing")
+QTest.mouseClick(view.viewport(), L, NONE_, moved)
+check(not view.isExpanded(folder), "...a second click closes it")
+QTest.mouseClick(view.viewport(), L, NONE_, qt_place)
+check(not view.isExpanded(folder) and SEL() == ["folder 1"], "where Qt keeps the arrow, a click is a click on the row")
+view.clearSelection()
+QTest.mouseDClick(view.viewport(), L, NONE_, moved)
+spin(timeout=0.2)
+check(tab.path == ROOT and not view.isExpanded(folder), "a double click on the arrow doesn't open the folder")
+QTest.mouseClick(view.viewport(), L, NONE_, QPoint(cell.left() + 60, cell.center().y()))
+check(SEL() == ["folder 1"], "...and the next click is a click as ever")
+QTest.mouseDClick(view.viewport(), L, NONE_, qt_place)
+check(spin(lambda: tab.path == os.path.join(ROOT, "folder 1"), 2), "a double click where Qt keeps it opens the folder, as on the rest of the row")
+tab.go_back()
+spin(lambda: tab.path == ROOT and not tab._loading and "Folders" in tab.group_titles())
+view, model = tab.view, tab.qmodel
+heading = model.index(row_of("Folders"), 0)
+rect = view.heading_rect(view.visualRect(heading))
+QTest.mouseClick(view.viewport(), L, NONE_, QPoint(rect.left() + 8, rect.center().y()))
+check(spin(lambda: model.rowCount() == 35, 1), "the heading's own arrow, at the left edge, folds the group")
+c.fold_groups(False)
+spin(timeout=0.1)
+for mode in ("details", "tree"):
+    c.set_view_mode(mode)
+    spin(lambda: tab.view is not None and tab.view.mode == mode, 2)
+    view, model = tab.view, tab.qmodel
+    path = os.path.join(ROOT, "notes 0.txt")
+    view.select_paths([path])
+    view.begin_rename(path)
+    spin(timeout=0.1)
+    editor = view.viewport().findChild(QLineEdit)
+    shown = editor is not None and editor.isVisible()
+    left = editor.geometry().left() if shown else -1
+    if shown:
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
+    check(shown and left > view.visualRect(model.index_for_path(path)).left() + view.group_indent,
+          f"{mode}: renaming, the box is where the name is ({left} px)")
+pinned = os.path.join(ROOT, "notes 3.txt")
+c.set_pinned([pinned], True)
+spin(lambda: tab.group_titles()[0] == "Pinned", 1)
+view, model = tab.view, tab.qmodel
+view.clearSelection()
+view.scrollTo(model.index(0, 0))
+spin(timeout=0.1)
+rect = view.visualRect(model.index_for_path(pinned))
+picture = view.viewport().grab().toImage()
+accent = QColor(ctx.theme.palette["accent"])
+
+
+def towards_accent(x):
+    """Is the bottom of the pinned row, at x, clearly nearer the accent colour than the row above it?"""
+    def far(y):
+        colour = picture.pixelColor(x, y)
+        return abs(colour.red() - accent.red()) + abs(colour.green() - accent.green()) + abs(colour.blue() - accent.blue())
+    return far(rect.bottom()) + 40 < far(rect.bottom() - 3)
+
+
+gaps = [x for x in (1, 8, view.group_indent + 4, rect.left() + 30) if not towards_accent(x)]
+check(not gaps, "Tree in groups: the line under pinned items runs from the left edge" + (f" (missing at {gaps})" if gaps else ""))
+c.set_pinned([pinned], False)
+spin(lambda: tab.group_titles()[0] != "Pinned", 1)
+c.set_group("none")
+spin(timeout=0.1)
 
 print("together with the rest")
 c.set_view_mode("details")

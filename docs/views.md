@@ -5,7 +5,7 @@ mode is **global**: switching changes every tab.
 
 | View | Good for |
 |---|---|
-| **Icons** | Pictures: thumbnails, up to a large size |
+| **Icons** | Photos, videos, books and music: [thumbnails](#thumbnails), up to a large size |
 | **List** | Many names at once: across and then down, or down and then across (*Settings → Views*) |
 | **Details** | Size, type, date and other columns |
 | **Tree** | Folders opened in place, like Konqueror and Dolphin |
@@ -37,6 +37,26 @@ Tree, List and Columns.
 **List view** fills **across, then down** (it scrolls up and down), or **down, then across** (it scrolls sideways,
 as Windows Explorer's List does): *Settings → Views → Items in List view*. In a folder shown in
 [groups](#groups), the items always go across.
+
+## Thumbnails
+
+Files show a picture of what is in them instead of their type's icon: in the Icons view, and in List, Details, Tree
+and Columns once their icons are 32 px or bigger.
+
+| Kind | Shows |
+|---|---|
+| **Pictures** | The picture. AVIF, JPEG 2000 and Photoshop files need Pillow; HEIC needs pillow-heif too |
+| **Camera RAW** (CR2, CR3, NEF, ARW, DNG, RAF, ORF…) | The preview the camera stored inside, turned the way the camera was held |
+| **Videos** | The cover the video carries, or else a picture from 10% in, with a film strip down its sides. Needs FFmpeg |
+| **Music** | The album art inside the file (MP3, FLAC, M4A, Ogg, WAV; other formats with FFmpeg), or else the folder's cover.jpg or folder.jpg |
+| **Books and comics** | The cover of EPUB and Kindle books, the first page of comics (CBR and CB7 need 7-Zip) |
+| **Documents** | The first page of PDFs; the preview Word, Excel, PowerPoint, LibreOffice, Pages, Krita and others save in their files |
+| **Fonts** | “Aa” in the font |
+
+Each kind has a switch in *Settings → Views → Thumbnails*. Videos, books and big photos are kept on disk, so a folder
+opens with its thumbnails already there. On Linux they go in `~/.cache/thumbnails`, where GNOME's Files, Dolphin and
+Thunar keep theirs: a thumbnail one of them made shows here at once, and the other way round. A file that is only in
+the cloud (a OneDrive placeholder) never gets one, since reading it would download it.
 
 ## Sorting and columns
 

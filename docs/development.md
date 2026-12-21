@@ -41,7 +41,8 @@ explorer/
     automount.py           mounts /etc/fstab network shares when you open them (Linux)
   services/                background work (no Qt)
     metadata/              the Info panel's details: one provider per kind of file (registry.py, base.py,
-                           media.py, books.py, documents.py, archives.py, fonts.py, torrent.py, binary.py, text.py)
+                           media.py, books.py, documents.py, archives.py, fonts.py, torrent.py, binary.py, text.py);
+                           and what thumbnails show: covers, frames, saved previews, audio_covers.py, raw_previews.py
     scanner.py             streaming folder listing     walker.py   reads whole trees, several folders at a time
     lineup.py              several folders side by side, item by item, and which versions are the same
     hashing.py             checksums of files, all in one place; remembered while a file is unchanged
@@ -132,7 +133,9 @@ explorer/
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
     font_picker.py         drop-down of installed fonts (all, or monospace only), each shown in its own face
     themes.py              the 50 colour themes as data, + contrast rules (no Qt)
-    thumbnails.py  system_clipboard.py
+    thumbnails/            a picture of what is in each file: provider.py (made once, in the background), makers.py
+                           (one per kind), pictures.py (Qt, then Pillow), disk_cache.py (shared with other apps)
+    system_clipboard.py
     info_panel.py          the Info panel (Alt+P): draws what services/metadata finds; info_providers.py adds images + PDF
 tests/                     python tests/test_core.py · python tests/test_gui.py
 ```
@@ -187,6 +190,7 @@ the terminal repaint only what changed.
 | A new toolbar widget | A factory in `WIDGETS` in `ui/toolbar.py` (like the search box); it appears in *Settings → Toolbar*. |
 | A new Settings page | A `Page(...)` in `core/settings_schema.py`; for more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). |
 | Info for a new kind of file | Subclass `InfoProvider` in `services/metadata/base.py`: set `exts`, write `extract(src)` returning an `Info` of `Section`s (and optionally a preview: image bytes, a path, or a function run later). Add it to the list in `services/metadata/registry.py`. It runs in a worker thread and the panel draws whatever it returns. |
+| A new kind of thumbnail | A `Kind` in `core/thumbnail_kinds.py` (its switch in Settings) and a `Maker` in `ui/thumbnails/makers.py`: its extensions and `make(path, pixels, token)`, which returns the picture (bytes, a path or a QImage) or None. It is then made in the background, kept on disk and shown in every view. A new format of an existing kind is one more extension in its maker. |
 | A new theme | Add a spec (about a dozen colours) to `SPECS` in `ui/themes.py`. `tests/test_themes.py` checks its contrast. |
 | A new utility tab | Subclass `ui/utility/base.UtilityTab` (build the widgets, `get_state`/`restore`) and add it to `_REGISTRY` in `ui/utility/__init__.py`. The tab bar, styling, session and Ctrl+Shift+T then work for it. One that reads folders before it has something to show: `ui/utility/reading.ReadingTab`. |
 | Something that copies, renames and deletes many files | Work out a `Plan` and give it to `ctx.transfers.start_plan(...)` (`services/transfer_engine.py`). It is then checked, listed, paused and cancelled like any other transfer, deletes last and only if all went well, and replaces nothing that changed since you looked. |
@@ -240,6 +244,7 @@ python tests/test_git.py           # Git: changes of every kind, repositories th
 python tests/test_fixed_layout.py  # every window with short and with very long paths: nothing may move
 python tests/test_rows.py          # row heights at any font, the line under pinned items, List across or down
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
+python tests/test_thumbnails.py    # thumbnails: every kind made here, the disk cache shared with other apps, newest first
 python tests/test_security.py      # what a file, archive, server or other user could try: each one stopped
 python tests/test_gui.py           # the real interface, no screen needed; views draw as Qt would, terminal repaints
 python tests/test_gui.py --shots   # ...and save screenshots to tests/screenshots/

@@ -85,7 +85,7 @@ still works.
 
 | | |
 |---|---|
-| [**Views**](docs/views.md) | Icons, List, Details, Tree and Columns. Type to filter, group by date or type, pin items to the top |
+| [**Views**](docs/views.md) | Icons, List, Details, Tree and Columns, with thumbnails of photos, videos, books and music. Type to filter, group by date or type, pin items to the top |
 | [**Tabs and panels**](docs/panels-and-tabs.md) | Split the window any way you like. Tabs along the top, down a side or as a list |
 | [**Working with files**](docs/files.md) | Drag and drop that says what it will do, a clipboard shared with other file managers, [permissions and owner](docs/permissions.md) |
 | [**Trash**](docs/trash.md) | Open it like a folder, and put things back where they were |

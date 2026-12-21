@@ -73,6 +73,16 @@ def cache_dir() -> str:
     return os.path.join(base, "pyexplorer")
 
 
+def thumbnails_dir() -> str:
+    """Where thumbnails are kept. On Linux, the folder every file manager shares (the freedesktop.org
+    standard): what one made, the others show at once. Elsewhere, and in a test or portable setup
+    (PYEXPLORER_CONFIG_DIR), our own."""
+    if os.environ.get("PYEXPLORER_CONFIG_DIR") or _WINDOWS or sys.platform == "darwin":
+        return os.path.join(cache_dir(), "thumbnails")
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "thumbnails")
+
+
 def index_dir() -> str:
     """Where the search indexes are saved (they can always be rebuilt: a cache)."""
     return os.path.join(cache_dir(), "index")

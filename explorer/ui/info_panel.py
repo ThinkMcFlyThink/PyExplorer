@@ -23,8 +23,8 @@ import time
 from collections import OrderedDict
 from typing import List, Optional
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QImage, QImageReader, QPixmap
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -61,21 +61,9 @@ def decode_preview(spec, max_px: int, token=None) -> Optional[QImage]:
     if isinstance(spec, QImage):
         image = spec
     else:
-        buf = None
-        if isinstance(spec, (bytes, bytearray)):
-            buf = QBuffer()
-            buf.setData(QByteArray(bytes(spec)))
-            buf.open(QBuffer.OpenModeFlag.ReadOnly)
-            reader = QImageReader(buf)
-        else:
-            reader = QImageReader(str(spec))
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isValid() and (size.width() > max_px or size.height() > max_px):
-            reader.setScaledSize(size.scaled(QSize(max_px, max_px), Qt.AspectRatioMode.KeepAspectRatio))
-        image = reader.read()
-        del buf
-    if image.isNull():
+        from .thumbnails.pictures import read             # (Qt, then Pillow for AVIF, HEIC, JPEG 2000...)
+        image = read(spec if isinstance(spec, (bytes, bytearray)) else str(spec), max_px)
+    if image is None or image.isNull():
         return None
     if image.width() > max_px or image.height() > max_px:
         image = image.scaled(max_px, max_px, Qt.AspectRatioMode.KeepAspectRatio,

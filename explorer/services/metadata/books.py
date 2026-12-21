@@ -8,6 +8,8 @@ E-books and comics - with their covers.
     CBZ/CBR/CB7 comics: page count, ComicInfo.xml (series, issue, writer...), cover
 
 Only Python's standard library is needed (CBR/CB7 use 7-Zip or unrar if installed).
+
+epub_cover, mobi_cover and comic_cover read the cover alone, nothing else (thumbnails).
 """
 from __future__ import annotations
 
@@ -71,19 +73,67 @@ def _member(zf: zipfile.ZipFile, name: str) -> bytes:
 # ======================================================================================
 # EPUB
 # ======================================================================================
+def _package(zf: zipfile.ZipFile, names) -> tuple:
+    """(the root of the package file, its folder) - where an EPUB describes itself."""
+    container = tools.parse_xml(tools.read_member(zf, "META-INF/container.xml", 1024 * 1024))
+    opf_path = next((el.get("full-path") for el in container.iter() if _local(el.tag) == "rootfile"), None)
+    if not opf_path or opf_path not in names:
+        raise ValueError("Not a valid EPUB (no package file)")
+    return tools.parse_xml(tools.read_member(zf, opf_path, 16 * 1024 * 1024)), posixpath.dirname(opf_path)
+
+
+def _href(base: str, h: str) -> str:
+    from urllib.parse import unquote
+    return posixpath.normpath(posixpath.join(base, unquote(h.split("#")[0]))) if h else ""
+
+
+def _cover_path(zf: zipfile.ZipFile, names, manifest: Dict[str, dict], named: Dict[str, str], guide_cover: str) -> str:
+    """Which file in the book is its cover picture ("" if it has none): the one marked as the cover, the one
+    the metadata names, one called "cover" - or the first picture on the cover page."""
+    cover = next((m for m in manifest.values() if "cover-image" in m["props"].split()), None)
+    if cover is None and named.get("cover") in manifest:
+        cover = manifest[named["cover"]]
+    if cover is None:
+        cover = next((m for i, m in manifest.items() if m["type"].startswith("image/")
+                      and "cover" in (i + m["href"]).lower()), None)
+    cover_path = cover["href"] if cover else ""
+    if not cover_path and guide_cover in names:              # an XHTML cover page: its first image
+        page = _member(zf, guide_cover).decode("utf-8", "replace")
+        found = re.search(r'(?:src|xlink:href|href)="([^"]+\.(?:jpe?g|png|gif|webp))"', page, re.I)
+        if found:
+            cover_path = posixpath.normpath(posixpath.join(posixpath.dirname(guide_cover), found.group(1)))
+    return cover_path if cover_path in names else ""
+
+
+def epub_cover(fh) -> Optional[bytes]:
+    """The cover picture of an EPUB book (``fh``: the file, seekable), or None. Reads the package file
+    and the picture - not the book (thumbnails)."""
+    with zipfile.ZipFile(fh) as zf:
+        names = set(zf.namelist())
+        root, base = _package(zf, names)
+        manifest: Dict[str, dict] = {}
+        named: Dict[str, str] = {}
+        guide_cover = ""
+        for el in root.iter():
+            tag = _local(el.tag)
+            if tag == "meta" and el.get("name"):
+                named[el.get("name").lower()] = el.get("content", "")
+            elif tag == "item":
+                manifest[el.get("id", "")] = {"href": _href(base, el.get("href", "")), "type": el.get("media-type", ""),
+                                              "props": el.get("properties", "")}
+            elif tag == "reference" and el.get("type") == "cover":
+                guide_cover = _href(base, el.get("href", ""))
+        path = _cover_path(zf, names, manifest, named, guide_cover)
+        return (_member(zf, path) or None) if path else None
+
+
 def read_epub(src: Source) -> Info:
     with zipfile.ZipFile(src.seekable()) as zf:
         names = set(zf.namelist())
-        container = tools.parse_xml(tools.read_member(zf, "META-INF/container.xml", 1024 * 1024))
-        opf_path = next((el.get("full-path") for el in container.iter() if _local(el.tag) == "rootfile"), None)
-        if not opf_path or opf_path not in names:
-            raise ValueError("Not a valid EPUB (no package file)")
-        root = tools.parse_xml(tools.read_member(zf, opf_path, 16 * 1024 * 1024))
-        base = posixpath.dirname(opf_path)
+        root, base = _package(zf, names)
 
         def href(h: str) -> str:
-            from urllib.parse import unquote
-            return posixpath.normpath(posixpath.join(base, unquote(h.split("#")[0]))) if h else ""
+            return _href(base, h)
 
         meta: Dict[str, List[str]] = {}
         named: Dict[str, str] = {}             # <meta name="calibre:series" content="..."/>
@@ -217,19 +267,8 @@ def read_epub(src: Source) -> Info:
             info.section("Description", text=tools.clip(_text(html.unescape(description)), 1500))
 
         # the cover image
-        cover = next((m for m in manifest.values() if "cover-image" in m["props"].split()), None)
-        if cover is None and named.get("cover") in manifest:
-            cover = manifest[named["cover"]]
-        if cover is None:
-            cover = next((m for i, m in manifest.items() if m["type"].startswith("image/")
-                          and "cover" in (i + m["href"]).lower()), None)
-        cover_path = cover["href"] if cover else ""
-        if not cover_path and guide_cover in names:              # an XHTML cover page: its first image
-            page = _member(zf, guide_cover).decode("utf-8", "replace")
-            found = re.search(r'(?:src|xlink:href|href)="([^"]+\.(?:jpe?g|png|gif|webp))"', page, re.I)
-            if found:
-                cover_path = posixpath.normpath(posixpath.join(posixpath.dirname(guide_cover), found.group(1)))
-        if cover_path in names:
+        cover_path = _cover_path(zf, names, manifest, named, guide_cover)
+        if cover_path:
             info.preview = _member(zf, cover_path) or None
     return info
 
@@ -256,28 +295,16 @@ def read_mobi(src: Source) -> Info:
         cover_index = None
         first_image = None
         if rec0[16:20] == b"MOBI":
-            header_len = struct.unpack(">I", rec0[20:24])[0]
             version = struct.unpack(">I", rec0[36:40])[0]
             info.kind = "Kindle book (AZW3 / KF8)" if version >= 8 or src.entry.ext == "azw3" else "Kindle book (MOBI)"
             name_off, name_len = struct.unpack(">II", rec0[84:92])
             fields["Title"] = [rec0[name_off:name_off + name_len].decode("utf-8", "replace")]
             first_image = struct.unpack(">I", rec0[108:112])[0]
-            exth_flags = struct.unpack(">I", rec0[128:132])[0]
-            if exth_flags & 0x40:
-                pos = 16 + header_len
-                if rec0[pos:pos + 4] == b"EXTH":
-                    n_records = struct.unpack(">I", rec0[pos + 8:pos + 12])[0]
-                    pos += 12
-                    for _ in range(min(n_records, 4096)):          # (the count comes from the file)
-                        rtype, rlen = struct.unpack(">II", rec0[pos:pos + 8])
-                        if rlen < 8:                               # a record holds its own 8-byte head:
-                            break                                  # less would never move on
-                        value = rec0[pos + 8:pos + rlen]
-                        if rtype == 201 and len(value) == 4:
-                            cover_index = struct.unpack(">I", value)[0]
-                        elif rtype in EXTH_FIELDS:
-                            fields.setdefault(EXTH_FIELDS[rtype], []).append(value.decode("utf-8", "replace"))
-                        pos += rlen
+            for rtype, value in _exth(rec0):
+                if rtype == 201 and len(value) == 4:
+                    cover_index = struct.unpack(">I", value)[0]
+                elif rtype in EXTH_FIELDS:
+                    fields.setdefault(EXTH_FIELDS[rtype], []).append(value.decode("utf-8", "replace"))
         title = (fields.get("Title") or [""])[-1]
         s.add("Title", title)
         authors = fields.get("Author", [])
@@ -300,9 +327,73 @@ def read_mobi(src: Source) -> Info:
             idx = first_image + cover_index
             if idx + 1 < count and offsets[idx + 1] <= len(data):
                 img = data[offsets[idx]:offsets[idx + 1]]
-                if img[:3] == b"\xff\xd8\xff" or img[:8] == b"\x89PNG\r\n\x1a\n" or img[:3] == b"GIF":
+                if _is_picture(img):
                     info.preview = img
+            elif src.local:                                     # (past what was read: fetched when shown)
+                path = src.path
+                info.preview = lambda token=None: _mobi_cover_of(path)
         return info
+
+
+def _is_picture(data: bytes) -> bool:
+    return data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"GIF"
+
+
+def _exth(rec0: bytes):
+    """The (type, value) records of a Kindle book's EXTH header - its metadata - from its first record."""
+    if rec0[16:20] != b"MOBI" or len(rec0) < 132 or not struct.unpack(">I", rec0[128:132])[0] & 0x40:
+        return
+    pos = 16 + struct.unpack(">I", rec0[20:24])[0]
+    if rec0[pos:pos + 4] != b"EXTH":
+        return
+    n_records = struct.unpack(">I", rec0[pos + 8:pos + 12])[0]
+    pos += 12
+    for _ in range(min(n_records, 4096)):                  # (the count comes from the file)
+        if pos + 8 > len(rec0):
+            return
+        rtype, rlen = struct.unpack(">II", rec0[pos:pos + 8])
+        if rlen < 8:                                       # a record holds its own 8-byte head:
+            return                                         # less would never move on
+        yield rtype, rec0[pos + 8:pos + rlen]
+        pos += rlen
+
+
+def mobi_cover(fh) -> Optional[bytes]:
+    """The cover picture of a Kindle book (``fh``: the file, seekable), or None. Reads the record list, the
+    first record and the picture - wherever it is in the book (thumbnails, and books bigger than the
+    Info panel reads)."""
+    head = fh.read(78)
+    if len(head) < 78 or head[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
+        return None
+    count = struct.unpack(">H", head[76:78])[0]
+    table = fh.read(count * 8)
+    offsets = [struct.unpack(">I", table[i * 8:i * 8 + 4])[0] for i in range(len(table) // 8)]
+    if len(offsets) < 2:
+        return None
+    fh.seek(offsets[0])
+    rec0 = fh.read(min(offsets[1] - offsets[0], 1024 * 1024)) if offsets[1] > offsets[0] else b""
+    if rec0[16:20] != b"MOBI" or len(rec0) < 112:
+        return None
+    first_image = struct.unpack(">I", rec0[108:112])[0]
+    cover = next((struct.unpack(">I", v)[0] for t, v in _exth(rec0) if t == 201 and len(v) == 4), None)
+    index = first_image + cover if first_image != 0xFFFFFFFF and cover is not None else len(offsets)
+    if index >= len(offsets):
+        return None
+    start = offsets[index]
+    if index + 1 < len(offsets):
+        end = offsets[index + 1]
+    else:                                                # (the last record: it runs to the end of the file)
+        end = fh.seek(0, 2)
+    if not 0 < end - start <= 16 * 1024 * 1024:
+        return None
+    fh.seek(start)
+    img = fh.read(end - start)
+    return img if _is_picture(img) else None
+
+
+def _mobi_cover_of(path: str) -> Optional[bytes]:
+    with open(path, "rb") as fh:
+        return mobi_cover(fh)
 
 
 # ======================================================================================
@@ -378,6 +469,37 @@ def _extract(archive: str, member: str, token) -> bytes:
     if seven_zip():
         return tools.run([seven_zip(), "e", "-so", "-bd", "--", archive, member], timeout=15, token=token)
     return tools.run([tools.which("unrar"), "p", "-inul", "--", archive, member], timeout=15, token=token)
+
+
+def comic_cover(path: str, ext: str, token=None) -> Optional[bytes]:
+    """The first page of a comic book (a file of this computer), or None: CBZ and CBT read here, CBR and CB7
+    with 7-Zip or unrar (thumbnails)."""
+    with open(path, "rb") as fh:
+        magic = fh.read(262)
+        if ext == "cbz" or (ext != "cbr" and magic[:4] == b"PK\x03\x04"):    # (some .cb7 files are really ZIPs)
+            fh.seek(0)
+            with zipfile.ZipFile(fh) as zf:
+                pages = sorted((n for n in zf.namelist() if n.lower().endswith(IMAGE_EXTS) and "__macosx" not in n.lower()),
+                               key=natural_key)
+                return (_member(zf, pages[0]) or None) if pages else None
+        if ext == "cbt" or magic[257:262] == b"ustar":
+            import tarfile
+            fh.seek(0)
+            with tarfile.open(fileobj=fh) as tf:
+                members = sorted((m for m in tf.getmembers() if m.isfile() and m.name.lower().endswith(IMAGE_EXTS)),
+                                 key=lambda m: natural_key(m.name))
+                if not members or members[0].size > tools.MAX_MEMBER:
+                    return None
+                page = tf.extractfile(members[0])
+                return page.read() if page is not None else None
+    if seven_zip():
+        names = read_7z(path, token).names
+    elif ext == "cbr" and tools.which("unrar"):
+        names = tools.run([tools.which("unrar"), "lb", "--", path], timeout=15, token=token).decode("utf-8", "replace").splitlines()
+    else:
+        return None
+    pages = sorted((n for n in names if n.lower().endswith(IMAGE_EXTS)), key=natural_key)
+    return (_extract(path, pages[0], token) or None) if pages else None
 
 
 class BookProvider(InfoProvider):

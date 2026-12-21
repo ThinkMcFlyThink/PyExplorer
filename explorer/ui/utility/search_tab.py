@@ -871,6 +871,8 @@ class SearchTab(ViewHost, UtilityTab):
                 self.view.place_name()
         elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow") and self.view is not None:
             self.view.apply_zoom()
+        elif key.startswith("thumbnails.") and self.view is not None:
+            self.view.viewport().update()             # (a kind of thumbnail switched on or off)
         elif key == "appearance.show_statusbar":
             self.footer.setVisible(not value)
         elif key == "view.alternate_rows" and self.view is not None and self.view_mode in ("details", "tree"):

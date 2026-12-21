@@ -168,22 +168,36 @@ def pillow_details(path_or_bytes, info: Info, ext: str) -> bool:
     return True
 
 
+def _pillow_size(path_or_bytes) -> Optional[QSize]:
+    """A picture's size as Pillow reads it (from its header), or None."""
+    try:
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(path_or_bytes) if isinstance(path_or_bytes, bytes) else path_or_bytes) as img:
+            return QSize(*img.size)
+    except Exception:  # noqa: BLE001 - no Pillow, or not a picture it knows
+        return None
+
+
 class ImageProvider(InfoProvider):
     name = "Images"
     priority = 75
     local_only = False
 
     def __init__(self) -> None:
+        from .thumbnails.pictures import pillow_formats
         formats = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()}
         if "jpeg" in formats:
             formats |= {"jpg", "jfif"}
         if "tiff" in formats:
             formats.add("tif")
-        self.exts = frozenset(formats - {"pdf"})
+        self.exts = frozenset((formats | pillow_formats()) - {"pdf"})     # (Pillow: AVIF, HEIC, JPEG 2000...)
 
     def extract(self, src: Source) -> Optional[Info]:
         reader, keep = _reader(src)
         size = reader.size()
+        if not size.isValid() or size.width() <= 0:                       # not one Qt reads: ask Pillow
+            size = _pillow_size(src.path if src.local else keep[1]) or size
         fmt = bytes(reader.format()).decode().upper() or src.entry.ext.upper()
         fmt = {"JPEG": "JPEG", "TIFF": "TIFF", "SVG": "SVG", "SVGZ": "SVG"}.get(fmt, fmt)
         info = Info(kind=f"{fmt} image")
@@ -222,8 +236,9 @@ def _qtpdf():
         return None
 
 
-def render_pdf_page(path: str, width: int = 640) -> Optional[QImage]:
-    """Worker thread: the first page as an image."""
+def render_pdf_page(path: str, width: int = 640, fit: int = 0) -> Optional[QImage]:
+    """Worker thread: the first page as an image, ``width`` wide - or, with ``fit``, as big as fits in a
+    ``fit`` x ``fit`` square (thumbnails)."""
     QPdfDocument = _qtpdf()
     if QPdfDocument is not None:
         doc = QPdfDocument(None)
@@ -231,7 +246,11 @@ def render_pdf_page(path: str, width: int = 640) -> Optional[QImage]:
             if doc.load(path) != QPdfDocument.Error.None_ or doc.pageCount() < 1:
                 return None
             pt = doc.pagePointSize(0)
-            height = int(width * pt.height() / pt.width()) if pt.width() > 0 else int(width * 1.414)
+            if fit and pt.width() > 0 and pt.height() > pt.width():                  # (upright: as tall as fits)
+                height, width = fit, max(1, round(fit * pt.width() / pt.height()))
+            else:
+                width = fit or width
+                height = round(width * pt.height() / pt.width()) if pt.width() > 0 else round(width * 1.414)
             image = doc.render(0, QSize(width, height))
             if image.isNull():
                 return None
@@ -245,7 +264,7 @@ def render_pdf_page(path: str, width: int = 640) -> Optional[QImage]:
             doc.close()
     exe = tools.which("pdftoppm")
     if exe:
-        data = tools.run([exe, "-jpeg", "-f", "1", "-l", "1", "-scale-to", str(width), path], timeout=15)
+        data = tools.run([exe, "-jpeg", "-f", "1", "-l", "1", "-scale-to", str(fit or width), path], timeout=15)
         return QImage.fromData(data) if data else None
     return None
 

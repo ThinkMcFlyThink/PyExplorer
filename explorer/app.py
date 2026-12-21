@@ -247,7 +247,7 @@ def build_context(app) -> AppContext:
     ctx.theme = ThemeManager(app, ctx)
     ctx.theme.apply()
     ctx.icons = IconProvider(ctx)
-    ctx.thumbnails = ThumbnailProvider(ctx.runner)
+    ctx.thumbnails = ThumbnailProvider(ctx.runner, ctx.settings, ctx.bus)
     ctx.commands = Commands(ctx)
     from .ui.archive_ops import ArchiveOps
     ctx.archive_ops = ArchiveOps(ctx)
@@ -373,6 +373,7 @@ def run(argv: List[str]) -> int:
         ctx.search.close()
         main.terminal.shutdown()
         main.info.shutdown()                            # stops any ffprobe / 7z it is waiting for
+        ctx.thumbnails.close()                          # ...and so do thumbnails (video frames)
         ctx.dispatcher.stop()
         ctx.runner.shutdown()
         ctx.stream_server.stop()

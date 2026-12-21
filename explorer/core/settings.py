@@ -20,7 +20,7 @@ import copy
 import json
 from typing import Any, Dict, Optional
 
-from . import gestures
+from . import gestures, thumbnail_kinds
 from .events import EventBus, Topics
 from .storage import JsonStore
 
@@ -59,7 +59,7 @@ DEFAULTS: Dict[str, Any] = {
         "columns": {"name": 360, "badges": 56, "size": 90, "type": 140, "modified": 150, "status": 170, "location": 320,
                     "match": 380, "origin": 270, "deleted": 150, "tags": 150},
         "visible_columns": ["name", "badges", "size", "type", "modified"],   # "badges": pin, cloud, link marks
-        "thumbnails": True,
+        "thumbnails": True,       # thumbnails instead of type icons (the kinds: "thumbnails" below)
         "list_cell_width": 240,
         "list_flow": "across",    # List view: across (then down, scrolls up and down) | down (then across, scrolls sideways)
         "alternate_rows": True,   # striped rows in Details / Tree view
@@ -98,6 +98,12 @@ DEFAULTS: Dict[str, Any] = {
         "sync_cd": True,          # cd the terminal when you navigate
         "scrollback": 5000,
         "colors": {},             # colours of your own ({"background": "#101010", "red": ...}); the rest follow the theme
+    },
+    "thumbnails": {
+        # Which kinds of file show a thumbnail (core/thumbnail_kinds.py: one switch each), and
+        # whether the slow ones are kept on disk (Linux: ~/.cache/thumbnails, shared with other apps).
+        **{kind.key: True for kind in thumbnail_kinds.KINDS},
+        "keep_on_disk": True,
     },
     "info_panel": {
         # The Info panel on the right (Alt+P, ui/info_panel.py). Nothing is read while it is closed.

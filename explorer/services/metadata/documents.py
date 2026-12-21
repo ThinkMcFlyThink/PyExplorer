@@ -6,6 +6,8 @@ document, so only Python's standard library is needed:
     title, author, last edited by, dates, revision, application,
     pages / words / characters / slides / sheet names,
     and the thumbnail the office app saved inside (when it did).
+
+saved_preview() reads only that picture - of these and of a few other apps' files (thumbnails).
 """
 from __future__ import annotations
 
@@ -157,6 +159,32 @@ def read_odf(zf: zipfile.ZipFile, ext: str) -> Info:
     if "Thumbnails/thumbnail.png" in names:
         info.preview = _member_or_none(zf, "Thumbnails/thumbnail.png")
     return info
+
+
+# The picture an app saves inside its files, by extension: the first of these names that is there.
+_IWORK = ("preview.jpg", "QuickLook/Thumbnail.jpg", "QuickLook/Preview.jpg")
+SAVED_PREVIEWS: Dict[str, tuple] = {
+    **{ext: ("docProps/thumbnail.jpeg", "docProps/thumbnail.jpg", "docProps/thumbnail.png") for ext in OOXML},
+    **{ext: ("Thumbnails/thumbnail.png",) for ext in ODF},
+    "pages": _IWORK, "numbers": _IWORK, "key": _IWORK,             # Apple iWork
+    "kra": ("preview.png", "mergedimage.png"), "krz": ("preview.png", "mergedimage.png"),   # Krita
+    "ora": ("Thumbnails/thumbnail.png", "mergedimage.png"),         # OpenRaster (MyPaint, GIMP...)
+    "3mf": ("Metadata/thumbnail.png", "Metadata/thumbnail.jpg"),     # 3D printing
+    "xmind": ("Thumbnails/thumbnail.png",),
+    "sketch": ("previews/preview.png",),
+}
+
+
+def saved_preview(fh, ext: str) -> Optional[bytes]:
+    """The preview an app saved inside its file (``fh``: the file, seekable), or None."""
+    with zipfile.ZipFile(fh) as zf:
+        names = set(zf.namelist())
+        for name in SAVED_PREVIEWS.get(ext, ()):
+            if name in names:
+                data = _member_or_none(zf, name)
+                if data:
+                    return data
+    return None
 
 
 class OfficeProvider(InfoProvider):

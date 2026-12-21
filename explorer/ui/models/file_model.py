@@ -91,7 +91,7 @@ class FileModel(QAbstractItemModel):
         self.tree_enabled = False
         self.shows_columns = False        # set by the view: Details / Tree show columns (see badge_overlays)
         self.shows_git = False            # set by a folder tab: marks on what Git says has changed
-        self.thumbnail_size = 0           # >0: show image thumbnails at this size
+        self.thumbnail_size = 0           # >0: thumbnails at this size, for files that have one (ui/thumbnails/)
         self.loader: Optional[Callable[[str, Callable[[List[FileEntry]], None]], None]] = None
         self.prepare: Callable[[List[FileEntry]], List[FileEntry]] = lambda entries: entries
         self.rename_handler: Optional[Callable[[FileEntry, str], None]] = None
@@ -440,10 +440,12 @@ class FileModel(QAbstractItemModel):
         icon, key = None, None
         # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
         real = entry.path if "://" not in entry.path else self._real_path(entry.path)
-        if self.thumbnail_size and not entry.is_dir and real and \
-                entry.ext in self.ctx.thumbnails.extensions and state != cloud.ONLINE:
+        if self.thumbnail_size and not entry.is_dir and real and state != cloud.ONLINE and \
+                self.ctx.thumbnails.handles(entry.ext):
             icon = self.ctx.thumbnails.get(real, entry.mtime, self.thumbnail_size, entry.size,
-                                           lambda p=entry.path: self.refresh_path(p))
+                                           lambda p=entry.path: self.refresh_path(p),
+                                           lambda p=entry.path: self.index_for_path(p).isValid(),   # (still shown here?)
+                                           (id(self), entry.path))
             key = ("thumb", entry.path, entry.mtime, self.thumbnail_size)
         if icon is None:
             icon = self.ctx.icons.for_entry(entry)

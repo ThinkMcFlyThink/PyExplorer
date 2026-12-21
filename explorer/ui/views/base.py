@@ -13,14 +13,16 @@ interface, so views can be reused or swapped freely:
 
 A folder can be shown in groups (core/grouping.py). Their headings are rows of the model, but stand for no file:
 ``entry_at`` says None for them, so everything that asks "which item is this" treats them as empty space.
+A heading starts at the left edge, and the items under it move right just far enough that each starts under
+the first letter of its title (``group_indent``: their icon and name; in Tree, their arrows too).
 """
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import (QColor, QDrag, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPen, QRegion,
-                           QStaticText, QTextLayout, QTextOption, QTransform)
+from PySide6.QtGui import (QBrush, QColor, QDrag, QFont, QFontMetrics, QFontMetricsF, QIcon, QPainter, QPalette, QPen,
+                           QRegion, QStaticText, QTextLayout, QTextOption, QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QLineEdit, QListView, QStyle,
                                QStyledItemDelegate,
                                QStyleOptionViewItem, QToolTip)
@@ -44,6 +46,11 @@ _ACTIVE = QStyle.StateFlag.State_Active
 _ENABLED = QStyle.StateFlag.State_Enabled
 _OPEN = QStyle.StateFlag.State_Open
 _WRAP = QStyleOptionViewItem.ViewItemFeature.WrapText
+_HAS_TEXT = QStyleOptionViewItem.ViewItemFeature.HasDisplay
+_HAS_ICON = QStyleOptionViewItem.ViewItemFeature.HasDecoration
+_ALTERNATE = QStyleOptionViewItem.ViewItemFeature.Alternate
+_TEXT, _HIGHLIGHTED_TEXT = QPalette.ColorRole.Text, QPalette.ColorRole.HighlightedText
+_COLOUR_GROUPS = (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive, QPalette.ColorGroup.Disabled)
 _ALIGN_CENTER = Qt.AlignmentFlag.AlignCenter
 _HALIGN = int(Qt.AlignmentFlag.AlignHorizontal_Mask)
 _ICON_NORMAL, _ICON_SELECTED = QIcon.Mode.Normal, QIcon.Mode.Selected
@@ -93,6 +100,8 @@ class FileDelegate(QStyledItemDelegate):
         if size is not None:
             return size
         size = super().sizeHint(option, index)
+        if index.column() == 0 and view.group_indent:
+            size = QSize(size.width() + view.group_indent, size.height())
         if getattr(view, "mode", "") == "tree":                  # (rows as tall as in Details: ViewBehaviour.row_height)
             return QSize(size.width(), view.row_height())
         extra = view.extra_row_space() if hasattr(view, "extra_row_space") else 0
@@ -145,7 +154,7 @@ class FileDelegate(QStyledItemDelegate):
         painter.setClipRect(rect)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         middle, side = rect.center().y() + 1, 10
-        symbols.draw(painter, QRectF(rect.left() + 7, middle - side / 2 - 0.5, side, side),
+        symbols.draw(painter, QRectF(rect.left() + 3, middle - side / 2 - 0.5, side, side),     # (drawn at 5 - 10 px)
                      "chevron-right" if heading.extra["folded"] else "chevron-down", accent if hovered else dim)
         painter.setFont(font)
         painter.setPen(accent)
@@ -169,7 +178,8 @@ class FileDelegate(QStyledItemDelegate):
         view = self._view
         if index.internalId() == 0 and index.model().headings and index.row() in index.model().heading_rows:
             if index.column() == 0:
-                self.draw_heading(view, painter, option.rect, index.model().entry(index), index.row() == view._hover_item)
+                self.draw_heading(view, painter, view.heading_rect(option.rect), index.model().entry(index),
+                                  index.row() == view._hover_item)
             return
         state = option.state.value
         if self._full_row and index.row() == view._hover_row and not state & _SELECTED_I:
@@ -180,8 +190,43 @@ class FileDelegate(QStyledItemDelegate):
             if view.host.path == "computer://":
                 self._paint_drive(view, painter, option, index)
                 return
-            super().paint(painter, option, index)
+            indent = view.group_indent if index.column() == 0 else 0
+            if indent and not view.indents_whole_item:
+                self._paint_indented(view, painter, option, index, indent)
+            else:
+                if indent:                               # (List: the whole item moves right)
+                    option.rect = option.rect.adjusted(indent, 0, 0, 0)
+                super().paint(painter, option, index)
         self.paint_extras(view, painter, option, index)
+
+    def _paint_indented(self, view, painter, option, index, indent: int) -> None:
+        """Qt's own drawing of a cell (the "system" theme), with its icon and name ``indent`` further right
+        (under a group's heading): the background as wide as the cell, then what is in it, without one -
+        drawn twice, a see-through selection would show where the two overlap."""
+        style = view.style()
+        back = QStyleOptionViewItem(option)
+        self.initStyleOption(back, index)
+        back.text, back.icon = "", QIcon()
+        back.features &= ~(_HAS_TEXT | _HAS_ICON)
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, back, painter, view)
+        front = QStyleOptionViewItem(option)
+        self.initStyleOption(front, index)
+        front.rect = option.rect.adjusted(indent, 0, 0, 0)
+        if front.state & _SELECTED:                     # (its colours, without its background)
+            for group in _COLOUR_GROUPS:
+                front.palette.setColor(group, _TEXT, front.palette.color(group, _HIGHLIGHTED_TEXT))
+        front.state &= ~(_SELECTED | _MOUSE_OVER | _HAS_FOCUS)
+        front.features &= ~_ALTERNATE
+        front.backgroundBrush = QBrush()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, front, painter, view)
+
+    def updateEditorGeometry(self, editor, option, index) -> None:     # noqa: N802
+        """Renaming: the box goes where the name is drawn, which is further right under a group's heading."""
+        indent = self._view.group_indent if index.column() == 0 else 0
+        if indent:
+            option = QStyleOptionViewItem(option)
+            option.rect = option.rect.adjusted(indent, 0, 0, 0)
+        super().updateEditorGeometry(editor, option, index)
 
     def paint_extras(self, view, painter, option, index) -> None:
         """What goes on top of a cell: the Badges column's marks, the line under pinned items.
@@ -219,6 +264,7 @@ class FileDelegate(QStyledItemDelegate):
         layout = self._geometry.get(key)
         if layout is None:
             opt = QStyleOptionViewItem(make_option())
+            opt.rect = rect                           # (an indented cell: the part right of the indent)
             self.initStyleOption(opt, index)
             style = view.style()
             origin = rect.topLeft()
@@ -261,8 +307,15 @@ class FileDelegate(QStyledItemDelegate):
             fill = hover
         else:
             fill = None
+        # Under a group's heading the icon and name move right (ViewBehaviour.group_indent); the background
+        # stays as wide as the cell, so a row is lit up all along - but a List item is a box of its own.
+        content = rect
+        if index.column() == 0 and view.group_indent:
+            content = rect.adjusted(view.group_indent, 0, 0, 0)
+            if view.indents_whole_item:
+                rect = content
         icon_rect, text_rect, align, elide, wrap, line_height, spills = self._layout(
-            view, rect, index, icon is not None, model.columns[index.column()], decoration, fm.height(), make_option)
+            view, content, index, icon is not None, model.columns[index.column()], decoration, fm.height(), make_option)
         painter.save()
         # Nothing leaves the cell, as with Qt's own drawing (its style clips each cell): a name
         # in a column too narrow for it, a Tree row's icon when the column is narrower than its
@@ -279,7 +332,7 @@ class FileDelegate(QStyledItemDelegate):
                 painter.drawRoundedRect(QRectF(rect), self._radius, self._radius)
             else:
                 painter.fillRect(rect, fill)
-        x, y = rect.x(), rect.y()
+        x, y = content.x(), content.y()
         if icon is not None:
             self._draw_icon(painter, icon, icon_rect, x, y, _ICON_SELECTED if selected else _ICON_NORMAL,
                             _ICON_ON if state & _OPEN_I else _ICON_OFF)
@@ -448,8 +501,11 @@ class FileDelegate(QStyledItemDelegate):
         colour.setAlphaF(0.55)
         r = option.rect
         left = r.left()
-        if view.mode == "tree" and index.column() == 0:        # (and under the row's arrow, left of its cell)
-            left = max(0, left - view.indentation())
+        if view.mode == "tree" and index.column() == 0:        # (and under the row's arrow, left of its cell:
+            left -= view.indentation()                         # from the left edge, or in an open folder from
+            if view.group_indent and index.parent().isValid():   # its arrow - moved right in groups)
+                left += view.group_indent
+            left = max(0, left)
         painter.fillRect(left, r.bottom(), r.right() + 1 - left, 1, colour)
 
     # -- Computer view: drives ------------------------------------------------------
@@ -599,6 +655,14 @@ class ViewBehaviour:
     ZOOM_SIZES: List[int] = [16, 20, 24, 32, 48]
     mode = "base"
     full_row_hover = False          # Details view: the whole row lights up under the mouse
+    # Groups: a heading's arrow at the left edge, its title at HEADING_TITLE; the items under it move right just
+    # far enough for their first mark - the icon; in Tree, a folder's arrow - to start under the title's first
+    # letter. ITEM_LEFT is where that mark starts without groups (None: the items stay where they are).
+    HEADING_TITLE = 16
+    ITEM_LEFT: Optional[int] = 4
+    indents_whole_item = False      # ...their background too (List: an item is a box), not just icon and name
+    THUMBNAILS_FROM = 32            # icons this big or bigger show thumbnails (ui/thumbnails/), smaller ones types
+    group_indent = 0                # how far they moved: HEADING_TITLE - ITEM_LEFT in groups (set_headings), else 0
 
     def setup_behaviour(self, ctx, host, zoom: int) -> None:
         self.ctx = ctx
@@ -654,7 +718,7 @@ class ViewBehaviour:
         self.selectionModel().selectionChanged.connect(self._selection_changed)
         self.configure_model(model)
         self.apply_zoom()
-        self.prepare_headings()              # (it may have some already)
+        self.set_headings()                  # (it may have some already)
 
     def _selection_changed(self, *_) -> None:
         if self._band_end is not None:
@@ -702,8 +766,18 @@ class ViewBehaviour:
             return None
         return model.entry(index.siblingAtColumn(0))
 
+    def set_headings(self) -> None:
+        """The rows are others now: with headings or without, the items go further right or not."""
+        grouped = bool(self.model().headings) and self.ITEM_LEFT is not None
+        self.group_indent = max(0, self.HEADING_TITLE - self.ITEM_LEFT) if grouped else 0
+        self.prepare_headings()
+
     def prepare_headings(self) -> None:
         """Hook: the rows are others now. Make room for the headings as this view draws them."""
+
+    def heading_rect(self, rect: QRect) -> QRect:
+        """Where a heading is drawn, from the rect Qt gives its row (Tree: wider, see there)."""
+        return rect
 
     def group_rows(self, heading_row: int) -> Tuple[int, int]:
         """(first, last) row of the items under a heading; last < first when it is folded."""
@@ -719,7 +793,7 @@ class ViewBehaviour:
             self.clearSelection()
             return
         self.setFocus(Qt.FocusReason.MouseFocusReason)
-        if event.position().x() < self.visualRect(index).left() + self.heading_arrow_room():
+        if event.position().x() < self.heading_rect(self.visualRect(index)).left() + self.heading_arrow_room():
             self.host.on_view_heading(heading.name)
             return
         first, last = self.group_rows(index.row())
@@ -729,7 +803,8 @@ class ViewBehaviour:
             self.selectionModel().setCurrentIndex(model.index(first, 0), SEL.NoUpdate)
 
     def heading_arrow_room(self) -> int:
-        return 24
+        """Where a heading's title starts: left of it, its arrow (a click there folds the group)."""
+        return self.HEADING_TITLE
 
     def moveCursor(self, action, modifiers):              # noqa: N802
         """The arrow keys step over headings."""
@@ -866,7 +941,7 @@ class ViewBehaviour:
 
     def _restore_state(self) -> None:
         saved, self._saved = self._saved, None
-        self.prepare_headings()
+        self.set_headings()
         if not saved:
             return
         self.restore_extra_state(saved)
@@ -907,6 +982,14 @@ class ViewBehaviour:
 
     def apply_zoom(self) -> None:
         self.setIconSize(QSize(self.icon_px, self.icon_px))
+        self.configure_thumbnails()
+
+    def configure_thumbnails(self) -> None:
+        """Thumbnails instead of type icons, when the icons are big enough to show one (and they are on)."""
+        model = self.model()
+        if model is not None:
+            on = self.ctx.settings.get("view.thumbnails", True) and self.icon_px >= self.THUMBNAILS_FROM
+            model.thumbnail_size = self.icon_px if on else 0
 
     def row_height(self) -> int:
         """A row of the views with one item per row (Details, Tree, List, Columns): the icon or a line of text,
@@ -1148,7 +1231,8 @@ class ViewBehaviour:
             return
         heading = self.heading_at(self.indexAt(pos))
         if heading is not None:
-            if event.button() == Qt.MouseButton.LeftButton and pos.x() >= self.visualRect(self.indexAt(pos)).left() + self.heading_arrow_room():
+            if event.button() == Qt.MouseButton.LeftButton and \
+                    pos.x() >= self.heading_rect(self.visualRect(self.indexAt(pos))).left() + self.heading_arrow_room():
                 self.host.on_view_heading(heading.name)
             event.accept()
             return
@@ -1223,6 +1307,8 @@ class ViewBehaviour:
         opt = QStyleOptionViewItem()
         self.initViewItemOption(opt)
         opt.rect = self.visualRect(index)
+        if index.column() == 0 and self.group_indent:
+            opt.rect.setLeft(opt.rect.left() + self.group_indent)       # (under a heading: further right)
         self.itemDelegate().initStyleOption(opt, index)
         text = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, self)
         return min(text.right(), text.left() + opt.fontMetrics.horizontalAdvance(opt.text) + 8)

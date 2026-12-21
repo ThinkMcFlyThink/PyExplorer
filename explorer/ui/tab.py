@@ -675,6 +675,8 @@ class BrowserTab(ViewHost, QWidget):
                 self.view.place_name()               # (Name moved, the others not: no new model columns)
         elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow") and self.view is not None:
             self.view.apply_zoom()
+        elif key.startswith("thumbnails.") and self.view is not None:
+            self.view.viewport().update()             # (a kind of thumbnail switched on or off)
         elif key == "view.alternate_rows" and self.view is not None and self.view_mode in ("details", "tree"):
             self.view.setAlternatingRowColors(bool(value))
         elif key == "appearance.system_icons":

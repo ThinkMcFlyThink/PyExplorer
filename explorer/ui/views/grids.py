@@ -1,7 +1,7 @@
 """
 Grid views built on QListView:
 
-* IconView - big icons (and image thumbnails) with the name underneath.
+* IconView - big icons (and thumbnails: ui/thumbnails/) with the name underneath.
 * ListView - small icon + name, across and then down, or down and then across (Settings -> Views).
 
 Ctrl + mouse wheel changes the icon size (see base.ViewBehaviour).
@@ -59,7 +59,6 @@ class _GridBase(ViewBehaviour, QListView):
         self._cell = self.cell_size()
         self._cached_blocks: Optional[tuple] = None
         self.setGridSize(QSize() if self._grouped else self._cell)
-        self.configure_thumbnails()
         self.doItemsLayout()
 
     # -- groups ------------------------------------------------------------------------------
@@ -131,14 +130,9 @@ class _GridBase(ViewBehaviour, QListView):
                 return self.model().index(b.first + min(b.count - 1, line * per_line + column), 0)
         return current
 
-    def configure_thumbnails(self) -> None:
-        if self.model() is not None:
-            self.model().thumbnail_size = 0
-
     def configure_model(self, model) -> None:
         model.set_tree_enabled(False)
         model.shows_columns = False             # no columns: badges go on the icons
-        self.configure_thumbnails()
 
     def cell_size(self) -> QSize:
         raise NotImplementedError
@@ -158,6 +152,8 @@ class _GridBase(ViewBehaviour, QListView):
 class IconView(_GridBase):
     ZOOM_SIZES = [32, 48, 64, 80, 96, 128, 160, 192, 256]
     mode = "icons"
+    THUMBNAILS_FROM = 48             # (smaller, an icon's own picture says more)
+    ITEM_LEFT = None                 # (centred in their cells, the icons are right of a heading's arrow already)
 
     def __init__(self, ctx, host, zoom: int = 2, parent=None) -> None:
         super().__init__(ctx, host, zoom, parent)
@@ -173,15 +169,11 @@ class IconView(_GridBase):
         icon = self.icon_px
         return QSize(max(icon + 28, 100), icon + 14 + 2 * line + 6)   # room for two lines of name
 
-    def configure_thumbnails(self) -> None:
-        if self.model() is not None:
-            on = self.ctx.settings.get("view.thumbnails", True) and self.icon_px >= 48
-            self.model().thumbnail_size = self.icon_px if on else 0
-
 
 class ListView(_GridBase):
     ZOOM_SIZES = [16, 20, 24, 32, 40]
     mode = "list"
+    indents_whole_item = True        # (under a heading every item moves right, its highlight with it)
 
     def __init__(self, ctx, host, zoom: int = 1, parent=None) -> None:
         super().__init__(ctx, host, zoom, parent)
