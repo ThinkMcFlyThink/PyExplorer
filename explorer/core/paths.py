@@ -28,7 +28,7 @@ import stat
 import sys
 import time
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 _WINDOWS = sys.platform.startswith("win")
 
@@ -196,15 +196,24 @@ def separators(path: str) -> str:
 
 def name_of(path: str) -> str:
     """The last part of a local path or an address (no file system is asked). "/" is called "/"."""
-    trimmed = path.rstrip(separators(path))
-    return trimmed[max(trimmed.rfind(sep) for sep in separators(path)) + 1:] or path
+    trimmed, cut = _last_cut(path)
+    return trimmed[cut + 1:] or path
 
 
 def folder_of(path: str) -> str:
     """...and the folder it is in ("" if there is none)."""
-    trimmed = path.rstrip(separators(path))
-    cut = max(trimmed.rfind(sep) for sep in separators(path))
+    trimmed, cut = _last_cut(path)
     return trimmed[:cut] or trimmed[:cut + 1] if cut >= 0 else ""
+
+
+def _last_cut(path: str) -> Tuple[str, int]:
+    """(``path`` without separators at its end, where its last one is or -1). For every file of a list or a transfer,
+    several times: that takes a while."""
+    if separators(path) == "/":
+        trimmed = path.rstrip("/")
+        return trimmed, trimmed.rfind("/")
+    trimmed = path.rstrip("/\\")
+    return trimmed, max(trimmed.rfind("/"), trimmed.rfind("\\"))
 
 
 def folder_key(path: str) -> str:
@@ -225,15 +234,34 @@ def outermost(paths: Iterable[str]) -> List[str]:
     """``paths`` without those inside another one of them, in the same order, each once. A folder
     stands for everything in it: with a folder AND files in it selected (a Tree view, search
     results), copying every path would put those files next to the folder's copy as well."""
+    def bare(p: str) -> str:
+        return p.rstrip(separators(p)) or p[:1]
     wanted = list(dict.fromkeys(paths))
-    chosen = {p.rstrip(separators(p)) or p[:1] for p in wanted}
+    if not wanted or _in_one_folder(wanted):       # (as nearly always)
+        return wanted
+    chosen = {bare(p) for p in wanted}
+    covered: Dict[str, bool] = {}                  # folder -> it is one of them, or inside one
+    out = []
+    for path in wanted:
+        folder, way = folder_of(path), []
+        while folder not in covered:               # (up, to a folder that is known: most files share theirs with others)
+            way.append(folder)
+            above = folder_of(folder)
+            if bare(folder) in chosen or above in ("", folder):
+                covered[folder] = bare(folder) in chosen
+            folder = folder if folder in covered else above
+        if way:
+            covered.update(dict.fromkeys(way, covered[folder]))
+        if not covered[folder]:
+            out.append(path)
+    return out
 
-    def covered(path: str) -> bool:
-        seps = separators(path)
-        trimmed = path.rstrip(seps) or path[:1]
-        return any(c in seps and i and (trimmed[:i] in chosen) for i, c in enumerate(trimmed)) or \
-            ("/" in chosen and trimmed != "/" and trimmed.startswith("/"))
-    return [p for p in wanted if not covered(p)]
+
+def _in_one_folder(paths: List[str]) -> bool:
+    """Are they neighbours, all of them? (Then none is inside another one.)"""
+    seps, cut = separators(paths[0]), _last_cut(paths[0])[1]
+    folder = paths[0][:cut + 1]
+    return cut >= 0 and all(p.startswith(folder) and len(p) > cut + 1 for p in paths) and all(p.rfind(sep) <= cut for sep in seps for p in paths)
 
 
 def is_inside(path: str, folder: str) -> bool:

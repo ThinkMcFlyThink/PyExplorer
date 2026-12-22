@@ -24,7 +24,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 os.environ.setdefault("PYEXPLORER_CONFIG_DIR", tempfile.mkdtemp())
 
 from explorer.core.connections import Connections  # noqa: E402
-from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
 from explorer.services import network_paths  # noqa: E402
 from explorer.services.desktop_apps import DesktopApp, DesktopApps  # noqa: E402
@@ -63,7 +62,7 @@ except ValueError:
     check(True, "a range past the end is refused")
 
 print("streaming a file from the SMB share")
-vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"] + "/c.json"), EventBus()), Login())
+vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"] + "/c.json")), Login())
 video_uri = f"smb://{USER}@{HOST}/{VIDEO}"
 fs = vfs.resolve(video_uri)
 size = fs.stat(video_uri).size

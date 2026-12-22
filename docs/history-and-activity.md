@@ -18,6 +18,8 @@ Each row is one action, with the newest at the top. Expand an action to see ever
 | **Created** (new folder / new file) | removes it, but only while it is still empty |
 | **Moved to trash** | restores it to where it was, for as long as it is in the [trash](trash.md) |
 | **Changed permissions** | puts back the [permissions and owner](permissions.md) from before |
+| **Synchronised** | puts every folder back as it was before the [sync](sync.md#undoing-a-sync) |
+| **Extracted** | removes what came out of the [archive](archives.md) (to the trash). Files it replaced aren't kept |
 | **Deleted permanently** | can't be undone. It is listed only |
 
 Select actions or single files and press **Undo** (or Ctrl+Z in the list, or right-click).
@@ -32,7 +34,8 @@ way is clear. Some cases can't be undone and say so in the *Status* column:
 
 What is done inside an [archive](archives.md) isn't in the History.
 
-Double-click a file (or right-click → *Open containing folder*) to go to where it is now.
+Double-click a file (or right-click → *Open containing folder*) to go to where it is now. The right-click menu is the one
+of every file, for where the files are now, so what you moved last week can be [sent to](send-to.md) another utility.
 
 **Kept between sessions** in `history.json` next to `settings.json`, for 30 days. To keep the file small,
 it saves the newest actions up to a budget of 20,000 file paths, which is a few MB at most. A

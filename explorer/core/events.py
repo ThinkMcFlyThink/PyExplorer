@@ -37,7 +37,6 @@ class Topics:
     TAGS_CHANGED = "files.tags_changed"              # paths=[str]|None (these items; None: the tags themselves - core/tags.py)
     GIT_CHANGED = "git.changed"                      # root=str (news about that repository - services/git.py; "": all)
     CATEGORIES_CHANGED = "sidebar.categories_changed"
-    CONNECTIONS_CHANGED = "network.connections_changed"
     FS_CHANGED = "fs.changed"                        # paths=list[str] (folders whose contents changed)
     INDEX_UPDATED = "search.index_updated"           # root=str (a search index was rebuilt / patched)
     CLIPBOARD_CHANGED = "clipboard.changed"

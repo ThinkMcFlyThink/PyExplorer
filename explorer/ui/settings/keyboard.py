@@ -11,7 +11,7 @@ from the defaults are stored).
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QKeySequence
@@ -24,6 +24,15 @@ from ...core.settings_schema import matches
 ID_ROLE = Qt.ItemDataRole.UserRole
 NATIVE = QKeySequence.SequenceFormat.NativeText
 PORTABLE = QKeySequence.SequenceFormat.PortableText
+
+
+def _in_menu(items) -> Iterator[str]:
+    """The ids of the commands in a menu of ui/menubar.py, and in the menus in it."""
+    for item in () if isinstance(items, str) else items:
+        if isinstance(item, tuple):
+            yield from _in_menu(item[1])
+        elif item != "-":
+            yield item
 
 
 class _KeyEditor(QKeySequenceEdit):
@@ -100,21 +109,10 @@ class KeyboardPage(QWidget):
         """[(title, [action ids])] in menu order; commands in no menu go under "Other"."""
         from ..menubar import MENUS
         seen, out = set(), []
-
-        def flatten(items) -> List[str]:
-            ids = []
-            if isinstance(items, str):
-                return ids
-            for item in items:
-                if isinstance(item, tuple):
-                    ids += flatten(item[1])
-                elif item != "-" and item not in seen and self.ctx.actions.get(item) is not None:
-                    seen.add(item)
-                    ids.append(item)
-            return ids
         for title, items in MENUS:
-            ids = flatten(items)
+            ids = [i for i in dict.fromkeys(_in_menu(items)) if i not in seen and self.ctx.actions.get(i) is not None]
             if ids:
+                seen.update(ids)
                 out.append((title.replace("&", ""), ids))
         rest = [a.id for a in self.ctx.actions.all() if a.id not in seen and not a.id.startswith("theme.")]
         if rest:

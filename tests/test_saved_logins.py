@@ -20,7 +20,6 @@ import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from explorer.core.connections import Connections  # noqa: E402
-from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
 from explorer.services.credential_store import CredentialStore, login_key  # noqa: E402
 from explorer.vfs.registry import VfsRegistry  # noqa: E402
@@ -109,7 +108,7 @@ class Provider(CredentialsProvider):
 def browse(provider):
     """A fresh 'start of PyExplorer': new registry, open the server."""
     cfg_dir = tempfile.mkdtemp()
-    vfs = VfsRegistry(Connections(JsonStore(cfg_dir + "/c.json"), EventBus()), provider)
+    vfs = VfsRegistry(Connections(JsonStore(cfg_dir + "/c.json")), provider)
     root = f"smb://{HOST}/"
     names = [e.name for e in vfs.resolve(root).list_dir(root)]
     vfs.close_all()
@@ -139,7 +138,7 @@ cfg = tempfile.mkdtemp()
 with open(os.path.join(cfg, "connections.json"), "w") as fh:
     json.dump([{"id": "a1", "name": "NAS", "protocol": "smb", "host": "truenas.local", "port": 445,
                 "user": "bob", "password": "plain!", "remember_password": True}], fh)
-conns = Connections(JsonStore(os.path.join(cfg, "connections.json")), EventBus())
+conns = Connections(JsonStore(os.path.join(cfg, "connections.json")))
 store = CredentialStore(cfg, backend=MemoryKeyring())
 for conn, password in conns.take_plaintext_passwords():
     store.set(login_key(conn), conn.get("user") or "", password)

@@ -7,16 +7,22 @@ tab and stays there.
 Mixed in before the tab's Qt class. Expects ``self.ctx``, ``self.panel``, ``self.view``,
 ``self.view_mode``, ``self.view_slot`` (the layout the view is in), ``self.qmodel`` (its FileModel)
 and ``self.listing`` (a core.folder_model.FolderModel), and has ``_update_columns()``.
+(What the rest of the app asks of a tab that shows no files is in ui/utility/base.py.)
+
+What is listed goes one way: a thread reads files and puts them in order (``arrivals``), the tab
+takes the listing (``take_list``) and shows it (``update_list``), and then what waited for the
+rows can be selected (``_list_shown``). Another order or filter begins at ``arrange_list``.
 """
 from __future__ import annotations
 
-from operator import attrgetter
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional
 
+from ...core import pace
 from ...core.fileinfo import FileEntry
-from ...core.folder_model import filter_entries
-from ...core.grouping import NONE, arrange
-from ...core.sorting import key_func
+from ...core.folder_model import AT_ONCE, Arrivals, How, Listing, listed, relisted
+from ...core.grouping import NONE, Groups
+from ...core.tasks import CancelToken
+from ..qt_bridge import qt_schedule
 from .registry import view_class
 
 
@@ -24,35 +30,41 @@ class ViewHost:
     _message = ""                              # shown in place of the items while there are none
     _view_state: dict = {}                     # what the last view remembered: opened folders...
     _folded: frozenset = frozenset()           # titles of the groups that are folded
+    _arrivals: Optional[Arrivals] = None       # a thread is reading what will be listed
+    _at_work: Optional[CancelToken] = None     # a thread is putting in order what is listed
 
     def ensure_view(self) -> None:
         """Create the view for the global view mode (or swap it if the mode changed), with the
-        same items selected, the same one at the top, and the keyboard where it was."""
+        same items selected, the same one at the top, and the keyboard where it was - in view, if it was."""
         mode = self.ctx.settings.get("view.mode", "details")
         old = self.view
         if old is not None and self.view_mode == mode:
             return
-        selected, top, had_focus = [], None, False
+        selected, top, current, in_view, had_focus = [], None, None, False, False
         if old is not None:
             selected = [e.path for e in old.selected_entries()]
-            top = old.top_path()
-            had_focus = old.hasFocus()
+            top, current, had_focus = old.top_path(), old.current_path(), old.hasFocus()
+            in_view = old.viewport().rect().intersects(old.visualRect(old.currentIndex()))
             self._view_state = old.get_state() or self._view_state
             old.detach_model()
             self.view_slot.removeWidget(old)
             old.hide()
             old.deleteLater()
+            pace.tidy(qt_schedule)
         self.view = view_class(mode)(self.ctx, self, self.ctx.settings.get(f"view.zoom.{mode}", 1), self)
         self.view_mode = mode
         self.view_slot.addWidget(self.view)
+        self.view_slot.activate()                    # (it has its size now: what fits in it is known)
         self._update_columns()
         self.view.attach_model(self.qmodel)
         if self._view_state:
             self.view.set_state(self._view_state)
         if selected:
-            self.view.select_paths(selected, scroll=False)
+            self.view.select_paths(selected, cursor=current, scroll=False)
         if top:
             self.view.scroll_to_path(top)
+        if selected and in_view:
+            self.view.scrollTo(self.view.currentIndex())
         self._show_message_if_empty()
         if had_focus:
             self.view.setFocus()
@@ -61,16 +73,9 @@ class ViewHost:
         """How the items are grouped: a key of core/grouping.GROUPS, or "none"."""
         return self.ctx.settings.get("view.group_by", NONE)
 
-    def show_entries(self, entries: List[FileEntry]) -> None:
-        """Hand the finished list to the view, under headings if it is to be grouped."""
-        by = self.group_by()
-        if by == NONE or not entries:
-            self.qmodel.set_entries(entries)
-            return
-        key, descending = self.sort_order()[:2]
-        tags = self.ctx.tags
-        self.qmodel.set_entries(*arrange(entries, by, key, bool(descending), self._folded, self.listing.pinned, tags.of,
-                                         [t.name for t in tags.all()]))
+    def groups(self) -> Optional[Groups]:
+        by, tags = self.group_by(), self.ctx.tags
+        return None if by == NONE else Groups(by, self._folded, tags.of, [t.name for t in tags.all()])
 
     def on_view_heading(self, title: str) -> None:
         """A heading's arrow: fold its group, or unfold it."""
@@ -78,14 +83,72 @@ class ViewHost:
 
     def fold_groups(self, titles) -> None:
         self._folded = frozenset(titles)
-        self.show_entries(self.listing.visible)
+        self.arrange_list(groups=self.groups())
 
     def group_titles(self) -> List[str]:
         return [self.qmodel.entry(self.qmodel.index(row, 0)).name for row in self.qmodel.headings]
 
     def _on_group_changed(self, **_) -> None:
-        self._folded = frozenset()
-        self.show_entries(self.listing.visible)
+        self.fold_groups(())
+
+    # -- what is listed ---------------------------------------------------------------------
+    def arrivals(self, how: Callable[[], How], show: Optional[Callable[[Listing], None]], first: float,
+                 before: Optional[List[FileEntry]]) -> Arrivals:
+        """For a thread that is about to read what will be listed here. (Whatever was being read isn't wanted any more.)"""
+        self.stop_reading()
+        self._arrivals = Arrivals(how, self.ctx.dispatcher.post, show, first, self._least_wait, before)
+        return self._arrivals
+
+    def stop_reading(self) -> None:
+        if self._arrivals is not None:
+            self._arrivals.token.cancel()
+            self._arrivals = None
+
+    def _least_wait(self, count: int) -> float:
+        """The Tree view lays out every row each time: what comes after the first screenfuls waits."""
+        return 1.0 if self.view_mode == "tree" and count > 2000 else 0.0
+
+    def arrange_list(self, **how) -> None:
+        """Another order, another filter... (core/folder_model.How)"""
+        self.listing.change(**how)
+        self.update_list()
+
+    def take_list(self, listing: Listing, others: bool = False) -> None:
+        """A thread has read or put in order what the tab lists now. ``others``: files that have nothing to do with
+        those on show."""
+        old = self.listing.all_entries
+        self.listing.take(listing)
+        if others:
+            self.view.start_at_top()
+            if not self.listing.ready:
+                self.qmodel.set_entries([])      # (they are wanted in another order by now: these don't wait for that)
+        self.update_list()
+        if len(old) > AT_ONCE:
+            box = [old]
+            del old
+            self.ctx.runner.submit(pace.let_go, box, pool="rubbish")
+
+    def update_list(self) -> None:
+        """Show the files as they are wanted now. A large folder is put in order by a worker: the rows follow when that
+        is done. (The window would stand still meanwhile.)"""
+        listing = self.listing
+        if self._at_work is not None:
+            self._at_work.cancel()
+            self._at_work = None
+        if not listing.ready:
+            if listing.total > AT_ONCE:
+                token = self._at_work = CancelToken()
+                self.ctx.runner.submit(relisted, listing.now, listing.how, token.check, token=token, on_done=self.take_list)
+                return
+            listing.work_out()
+        rows = listing.now.rows
+        if rows.entries != self.qmodel.rows.entries or self.qmodel.loaded_folders():     # (else: the same files, the same order)
+            self.qmodel.set_rows(rows)
+        self._show_message_if_empty()
+        self._list_shown()
+
+    def _list_shown(self) -> None:
+        """Hook: the rows are there."""
 
     def _set_message(self, text: str) -> None:
         self._message = text
@@ -103,6 +166,19 @@ class ViewHost:
         if self.view is not None and self.view_mode == mode:
             self.view.set_zoom(level)
 
+    def show_setting(self, key: str, value=None) -> None:
+        """A setting changed that says how files are shown."""
+        view = self.view
+        if key == "view.visible_columns":
+            self._update_columns()
+            view.place_name()                        # (Name moved, the others not: no new model columns)
+        elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow"):
+            view.apply_zoom()
+        elif key.startswith("thumbnails."):
+            view.viewport().update()                 # (a kind of thumbnail switched on or off)
+        elif key == "view.alternate_rows" and view.shows_columns:
+            view.setAlternatingRowColors(bool(value))
+
     def on_view_context_menu(self, global_pos, entries: List[FileEntry]) -> None:
         self.ctx.commands.show_context_menu(self, global_pos, entries)
 
@@ -117,26 +193,17 @@ class ViewHost:
         s = self.ctx.settings
         return s.get("view.sort_key", "name"), s.get("view.sort_reverse"), s.get("view.folders_first")
 
-    def load_children(self, path: str, callback) -> None:
-        self.ctx.scanner.list_all(path, callback, lambda exc: callback([]))
+    def how_inside(self, folder: str, filtered: bool = True) -> How:
+        """How another folder's files are listed - one opened in the tree, or beside this one: like the main list,
+        with the pinned ones of its own first."""
+        how = self.listing.how._replace(groups=None, pinned=self.ctx.pins.names_in(folder))
+        return how if filtered else how._replace(query=None, only=None)
 
-    def _child_filter(self) -> Tuple[Optional[object], bool]:
-        """(query, show hidden) for a sub-folder opened in the tree view."""
-        return self.listing.query, self.listing.show_hidden
+    def load_children(self, path: str, callback: Callable[[Listing], None]) -> None:
+        how = self.how_inside(path)
+        self.ctx.scanner.list_all(path, callback, lambda exc: callback(listed([], how)), lambda entries: listed(entries, how))
 
-    def prepare_children(self, entries: List[FileEntry]) -> List[FileEntry]:
-        """Sort + filter a sub-folder's entries the same way as the main list (tree view)."""
-        return self.arranged(entries, *self._child_filter(), self.listing.only)
-
-    def arranged(self, entries: List[FileEntry], query, show_hidden: bool, only=None) -> List[FileEntry]:
-        """Another folder's entries (all of one folder), sorted like the main list, the pinned ones first."""
-        m = self.listing
-        keyf = key_func(m.sort_key)
-        for e in entries:
-            e.sk = keyf(e)
-        sk = attrgetter("sk")
-        dirs = sorted((e for e in entries if e.is_dir), key=sk, reverse=m.reverse)
-        files = sorted((e for e in entries if not e.is_dir), key=sk, reverse=m.reverse)
-        pins = self.ctx.pins
-        pinned = pins.names_in(entries[0].parent) if entries and pins is not None else frozenset()
-        return filter_entries(dirs, files, query, show_hidden, m.folders_first, m.reverse, pinned, only)
+    def prepare_children(self, folder: str, listing: Listing, filtered: bool = True) -> Listing:
+        """Another folder's files, as they are wanted now."""
+        how = self.how_inside(folder, filtered)
+        return listing if listing.how == how else relisted(listing, how)

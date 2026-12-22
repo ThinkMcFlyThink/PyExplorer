@@ -109,6 +109,14 @@ GROUPS: Dict[str, Way] = {
 NONE = "none"
 
 
+class Groups(NamedTuple):
+    """How a tab wants its items grouped: what ``arrange`` is asked."""
+    by: str
+    folded: AbstractSet[str] = frozenset()                         # titles of the groups whose items aren't shown
+    tags: Optional[Callable[[str], Sequence[str]]] = None          # the tags of a path
+    tag_order: Sequence[str] = ()
+
+
 def heading(title: str, count: int, folded: bool) -> FileEntry:
     return FileEntry(title, PREFIX + title, "", False, extra={"kind": "group", "count": count, "folded": folded, "type_label": ""})
 

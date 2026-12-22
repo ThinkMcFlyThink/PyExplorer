@@ -1,44 +1,40 @@
 """
-DirectoryScanner - lists a folder in the background and STREAMS the results.
+DirectoryScanner - lists a folder in the background, and STREAMS the results.
 
 Instead of waiting for the whole folder (which could be 100k files on a slow
-network share), the worker sends batches to the UI as soon as it has either
-``batch_size`` entries or ``flush_interval`` seconds have passed. The window
-stays responsive and the first files show up almost immediately.
+network share), the worker hands on what it has every ``BATCH`` files or
+``EVERY`` seconds, to be put in order and shown (core/folder_model.Arrivals).
+The window stays responsive and the first files show up almost immediately.
 
-Every scan gets a CancelToken. Navigating away cancels the old scan, and any
-batches still in flight are silently dropped.
+Every scan has a CancelToken. Navigating away cancels the old scan, and
+whatever is still on its way is silently dropped.
 """
 from __future__ import annotations
 
 import time
-from typing import Callable, List
+from typing import Any, Callable, List, Optional
 
 from ..core.fileinfo import FileEntry
+from ..core.folder_model import Arrivals, Listing
+from ..core.pace import give_way
 from ..core.tasks import CancelToken, TaskRunner
 
+BATCH, EVERY = 500, 0.03
 
-def stream_listing(fs, path: str, token: CancelToken, emit: Callable[[List[FileEntry]], None],
-                   batch_size: int = 500, flush_interval: float = 0.05) -> int:
-    """Runs in a worker thread. Calls ``emit(batch)`` repeatedly. Returns the count."""
+
+def stream_listing(fs, path: str, token: CancelToken, emit: Callable[[List[FileEntry]], None]) -> List[FileEntry]:
+    """(Worker thread) Calls ``emit(batch)`` again and again. Returns the last ones."""
     batch: List[FileEntry] = []
-    total = 0
     last = time.monotonic()
     for entry in fs.list_dir(path):
-        if token.cancelled:
-            return total
         batch.append(entry)
         now = time.monotonic()
-        if len(batch) >= batch_size or now - last >= flush_interval:
+        if len(batch) >= BATCH or now - last >= EVERY:
+            token.check()
+            give_way()
             emit(batch)
-            total += len(batch)
-            batch = []
-            last = now
-            batch_size = min(batch_size * 2, 8000)   # grow batches: fewer UI updates for huge folders
-    if batch and not token.cancelled:
-        emit(batch)
-        total += len(batch)
-    return total
+            batch, last = [], now
+    return batch
 
 
 class DirectoryScanner:
@@ -46,27 +42,19 @@ class DirectoryScanner:
         self._vfs = vfs
         self._runner = runner
 
-    def scan(self, path: str, on_batch: Callable[[List[FileEntry]], None],
-             on_done: Callable[[int], None], on_error: Callable[[BaseException], None]) -> CancelToken:
-        """Start listing ``path``. All callbacks run on the UI thread."""
-        token = CancelToken()
-        post = self._runner.dispatcher.post
+    def scan(self, path: str, arrivals: Arrivals, on_done: Callable[[Optional[Listing]], None],
+             on_error: Callable[[BaseException], None]) -> None:
+        """Start listing ``path``. ``arrivals`` has it shown while it is read; ``on_done`` (UI thread) gets all of it."""
+        def work() -> Optional[Listing]:
+            try:
+                return arrivals.whole(stream_listing(self._vfs.resolve(path), path, arrivals.token, arrivals.add))
+            finally:
+                self._runner.submit(arrivals.close, pool="rubbish")
+        self._runner.submit(work, pool="io", token=arrivals.token, on_done=on_done, on_error=on_error)
 
-        def deliver(batch: List[FileEntry]) -> None:      # UI thread
-            if not token.cancelled:
-                on_batch(batch)
-
-        def work() -> int:                                 # worker thread
-            fs = self._vfs.resolve(path)
-            return stream_listing(fs, path, token, lambda b: post(deliver, b))
-
-        self._runner.submit(work, pool="io", token=token, on_done=on_done, on_error=on_error)
-        return token
-
-    def list_all(self, path: str, on_done: Callable[[List[FileEntry]], None],
-                 on_error: Callable[[BaseException], None]) -> CancelToken:
-        """Non-streaming variant (used for tree-view children, breadcrumb menus)."""
-        token = CancelToken()
-        self._runner.submit(lambda: list(self._vfs.resolve(path).list_dir(path)), pool="io",
-                            token=token, on_done=on_done, on_error=on_error)
-        return token
+    def list_all(self, path: str, on_done: Callable[[Any], None], on_error: Callable[[BaseException], None],
+                 prepare: Callable[[List[FileEntry]], Any] = lambda entries: entries) -> None:
+        """All of it at once (a folder opened in the tree, the breadcrumb's menus). ``on_done`` gets what ``prepare``
+        - in the worker thread - makes of it."""
+        self._runner.submit(lambda: prepare(list(self._vfs.resolve(path).list_dir(path))), pool="io",
+                            on_done=on_done, on_error=on_error)

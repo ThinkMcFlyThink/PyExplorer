@@ -82,8 +82,7 @@ DEFAULTS: Dict[str, Any] = {
         # Where each utility opens: window (its own, the default) | tab. Its button moves it any time.
         # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
         "search": "window", "rename": "window", "history": "window", "activity": "window",
-        "settings": "window", "usage": "window", "duplicates": "window", "checksums": "window",
-        "sync": "panels",         # panels (in place of them: it needs the width) | window
+        "settings": "window", "usage": "window", "duplicates": "window", "sync": "window", "checksums": "window",
         "geometry": {},           # each window's size and place
     },
     "tabs": {
@@ -122,8 +121,9 @@ DEFAULTS: Dict[str, Any] = {
         "refresh_minutes": 30,    # an older index still answers instantly, and is rebuilt in the background
         "index_network": False,   # include network / cloud drives in "whole computer"
         "skip_folders": [],       # never index these folders (full paths)
-        "max_index_entries": 8_000_000,   # memory cap (about 70 bytes per entry)
+        "max_index_entries": 8_000_000,   # memory cap (about 40 bytes per entry, 55 while searching)
         "load_at_start": True,    # read the saved index when PyExplorer starts (False: at the first search)
+        "keep_minutes": 0,        # this long after the last search the index leaves memory (0: never)
         "workers": 0,             # parallel readers for NETWORK folders (0 = automatic)
         "live": True,             # search as you type
         "max_results": 250_000,   # a search stops listing after this many results
@@ -228,6 +228,9 @@ def _from_older(data: dict) -> dict:
     transfers = data.get("transfers")
     if isinstance(transfers, dict) and transfers.pop("engine", "") == "simple":
         transfers["popup"] = "problems"          # ("the simple copier" is gone: it showed itself in the status bar only)
+    utilities = data.get("utilities")
+    if isinstance(utilities, dict) and utilities.get("sync") == "panels":
+        utilities["sync"] = "window"             # (it took the place of all the panels, which hid the tabs)
     return data
 
 

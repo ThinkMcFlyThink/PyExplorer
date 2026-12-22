@@ -111,8 +111,9 @@ class StatusBar(QStatusBar):
 
     # -- messages --------------------------------------------------------------
     def show_message(self, text: str, level: str = "info", **_) -> None:
-        color = self.ctx.theme.palette.get("error") if level == "error" else self.ctx.theme.palette.get("fg_dim")
-        self.message.setStyleSheet(f"color: {color};")
+        style = f"color: {self.ctx.theme.palette.get('error' if level == 'error' else 'fg_dim')};"
+        if style != self.message.styleSheet():            # (a new one is worked into the whole label)
+            self.message.setStyleSheet(style)
         self.message.setText(text)
         self._message_timer.start()
 

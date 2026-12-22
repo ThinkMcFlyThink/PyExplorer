@@ -2,7 +2,7 @@
 
 Keeps two or more folders the same: a laptop and a NAS, a project and its copy on a stick, photos and their backup.
 You see every difference side by side first. Nothing is copied or deleted until you have seen what will happen and
-pressed *Start*.
+pressed *Run*.
 
 *Tools → Synchronise folders…* takes the folders that are open in the panels. Or select two to five folders, and
 right-click → **Synchronise these folders**. Each can be on this computer, a stick, a network drive or a server (SMB,
@@ -10,9 +10,8 @@ SFTP, FTP).
 
 <p align="center"><img src="images/sync.png" alt="Two folders side by side: new, changed, renamed and deleted files in colours, with arrows between them"></p>
 
-It takes the place of the panels, because it needs the width. *Back to the panels* brings them back as they were, and so
-does opening any folder. Sync stays as it is too: open it again from the menu. If you prefer, it can be a window of its
-own (the button, or *Settings → Behaviour → Utilities open in*).
+It opens in a window of its own, like the other [utilities](panels-and-tabs.md#utilities-in-a-window-or-a-tab). *Open as
+tab* moves it into the main window, and *Settings → Behaviour → Utilities open in* chooses which it is from the start.
 
 ## Three ways to do it
 
@@ -36,15 +35,16 @@ Every line is the same file in every folder. The colours are those of your theme
 | ! | changed, and so it did elsewhere: you decide |
 
 The arrows between the folders show where a file comes from, `=` is the same on both sides, and `⊘` is left alone.
-*Show* filters the list: *Changes*, *To decide*, *New*… and *The same*. Columns sort, move and resize like everywhere
-else, in all the folders together.
+*Show* filters the list: *Changes*, *To decide*, *New*, *Overwrite*… and *The same*. Columns sort, move and resize like
+everywhere else, in all the folders together.
 
 **To decide otherwise**
 
 - **Click a version** to use it in every folder.
 - **Click an arrow** to leave that file alone, and again to undo.
 - **Right-click** for more, also for several files or a whole folder at once: use A's or B's version, delete it
-  everywhere, leave it alone, undo, show it in its folder, always leave out `*.tmp`.
+  everywhere, leave it alone, undo, always leave out `*.tmp`. Below that is the menu every file has, with
+  [Send to](send-to.md).
 - A double-click opens the file.
 
 If a file changed in more than one folder, Sync asks you. *Changed in more than one: use newest* decides for all of them.
@@ -67,7 +67,8 @@ content* reads them and compares checksums instead, which is slower, and sure.
 
 ## Before it starts
 
-*Synchronise…* shows what will happen in each folder, and asks where replaced and deleted files go:
+*Synchronise…* lists what will happen in each folder, in the words every utility uses: *New*, *Overwrite*, *Rename* and
+*Delete*. The buttons above the list show only one kind. It asks where replaced and deleted files go:
 
 - **The trash.** Where there is none (a server, a network drive, a stick on Windows) they go to a hidden folder
   `.sync-trash` in the synchronised folder, sorted by date.
@@ -76,12 +77,40 @@ content* reads them and compares checksums instead, which is slower, and sure.
 
 If much of a folder would be deleted (half of it, or everything), you have to confirm that separately.
 
-It runs as a [transfer](transfers.md), so you can pause and cancel it, and see what happened to every file. The same
-things hold as for any other copy made in PyExplorer:
+## While it runs
 
-- Every copy is checked against the original, and only then takes the place of the old version.
+<p align="center"><img src="images/sync-running.png" alt="A sync at work: ticks on what is done, a bar in the row of a large file, and the speed plot below"></p>
+
+The list stays where it is, and every row shows how far it is: waiting, being copied (**blue**), being checked
+(**green**), done, or failed with the reason. A large file has a bar in its row, and a folder says how much of it is
+done. *Show* narrows the list down: with *To go* it gets shorter as the work gets done.
+
+The panel below has the whole of it: the bar, the time left, the speed plot, *Pause* and *Cancel*. *Details* opens the
+[Transfers](transfers.md) window with every file. That one stays closed otherwise, unless a file fails while Sync isn't
+open.
+
+You can close the window. The sync goes on, and Sync opened again for these folders shows it again.
+
+**When it is done**, the list still says what became of each file, and the button in the middle is what comes next:
+*Undo…*, *Try again…* for what failed, *Continue…* after a cancel, or the files that are still to decide. *Compare again*
+reads the folders again.
+
+It runs through the same copy engine as every paste, so the same things hold as for any other copy made in PyExplorer:
+
+- Every copy is checked against the original (unless that is switched off in *Settings → Transfers*), and only then takes
+  the place of the old version.
 - Deleting comes last, and only if everything else went well.
 - Only what you saw is replaced, renamed or deleted. If a file changed after it was compared, it is left as it is.
+
+## Undoing a sync
+
+A sync is in the [History](history-and-activity.md) like everything else, and *Undo* there (or *Undo…* right after it)
+puts every folder back as it was: copies go, old versions and deleted files come back, renamed files get their old names.
+Single files can be undone too.
+
+- What changed since is left as it is, and nothing is overwritten.
+- What was replaced or deleted comes back from where you had it put. If that was *Nowhere*, it can't.
+- What Sync remembers goes back too, so the next sync doesn't take the undone copies for deleted files.
 
 ## Saved syncs
 
@@ -91,7 +120,7 @@ the same name.
 
 ## What it leaves alone
 
-These are listed under *Left alone*, with the reason:
+These are listed under *Skip*, with the reason:
 
 - Links. They are never followed or copied.
 - Folders that can't be read, and everything missing in them.
@@ -102,13 +131,12 @@ These are listed under *Left alone*, with the reason:
 
 *Leaves out* is the list of names that take no part at all: `Thumbs.db`, `.DS_Store`, `$RECYCLE.BIN/` and the like.
 *Change…* edits it: one name a line, with `*` and `?`. `logs/` means folders only, and `Website/cache/` only that one.
+*Show: Left out* lists what it applies to.
 
 ## Good to know
 
 - Nothing runs by itself: you start every sync.
 - Permissions, owners and tags aren't compared. A copy gets the date and, on this computer, the permissions of the original.
-- A sync isn't in the [History](history-and-activity.md), so it can't be undone there. What it replaced and deleted is
-  where you chose.
 
 ---
 

@@ -1,4 +1,4 @@
-"""Small helpers for turning numbers into human-friendly text.
+"""Small helpers for turning numbers, times and errors into human-friendly text.
 
 How sizes and dates look is chosen once with ``configure()`` (Settings ->
 Views -> Formats; app.py calls it at start-up and whenever those settings
@@ -92,6 +92,11 @@ def example_time(pattern: str) -> str:
         return datetime.now().strftime(pattern)
     except ValueError:
         return pattern
+
+
+def reason(exc: BaseException) -> str:
+    """Why something failed, in the system's words: "Permission denied" - without its number and the path."""
+    return getattr(exc, "strerror", None) or str(exc) or exc.__class__.__name__
 
 
 def plural(n: int, word: str, more: str = "") -> str:

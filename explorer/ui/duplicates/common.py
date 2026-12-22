@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 from ...core.formatting import human_size
 from ...services import duplicates as dup
 from .. import dialogs
-from ..themes import best_text_on, ensure_contrast, mix
+from ..themes import best_text_on, ensure_contrast, mix, per_palette
 
 KIND_LABELS = {
     "identical": ("=", "Identical"),
@@ -26,6 +26,7 @@ KIND_LABELS = {
 }
 
 
+@per_palette
 def colours(pal: Dict[str, str]) -> Dict[str, str]:
     """What happens to a file, in the current theme's colours."""
     bg, fg = pal.get("bg", "#1e1e1e"), pal.get("fg", "#dddddd")

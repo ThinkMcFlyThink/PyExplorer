@@ -142,12 +142,11 @@ def measure(path: str, device=None, remotes: Optional[Dict[str, Dict[str, str]]]
         return None                              # an fstab share that isn't mounted: don't mount it for this
     if device is None or device.section != "cloud":
         return disk_usage(path)
-    source = getattr(device, "source", "")
-    if source:                                   # rclone mount
+    if device.source:                            # rclone mount
         usage = disk_usage(path)
         if usage is not None and usage.total < FAKE_TOTAL:
             return usage
-        return about(source)
+        return about(device.source)
     if "/gvfs/" in path or is_mount(path):       # a cloud drive mounted some other way (GVFS, onedriver)
         usage = disk_usage(path)
         return usage if usage is not None and usage.total < FAKE_TOTAL else None

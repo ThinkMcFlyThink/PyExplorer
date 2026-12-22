@@ -22,6 +22,8 @@ from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 from PySide6.QtGui import QGuiApplication, QIcon, QImage, QPixmap
 
+from ...core.fileinfo import ext_of
+from ...core.pace import give_way
 from ...core.paths import thumbnails_dir
 from ...core.tasks import Cancelled, CancelToken
 from ..icon_cache import IconCache
@@ -57,6 +59,9 @@ def make_thumbnail(path: str, mtime: float, file_size: int, pixels: int, maker, 
                    scale: float, token: CancelToken) -> Optional[QImage]:
     """Worker thread: the thumbnail, at most ``pixels`` x ``pixels`` device pixels and dressed for its
     kind - or None. Made at a standard size (and kept on disk, if that is on); a kept one is used instead."""
+    give_way()
+    if not maker.reads(ext_of(os.path.basename(path))):
+        return None
     keeps = disk is not None and disk.keeps(path)
     _folder, size = bucket(pixels)
     try:
@@ -64,7 +69,9 @@ def make_thumbnail(path: str, mtime: float, file_size: int, pixels: int, maker, 
         if image is None:
             if keeps and disk.failed(path, mtime):
                 return None
+            give_way()
             made = maker.make(path, size, token)
+            give_way()
             image = fit(made, size) if isinstance(made, QImage) else read(made, size) if made else None
             if image is None or image.isNull():
                 if keeps:
@@ -118,10 +125,6 @@ class ThumbnailProvider:
     def handles(self, ext: str) -> bool:
         return ext in self._by_ext
 
-    @property
-    def extensions(self):
-        return frozenset(self._by_ext)
-
     # -- asking -----------------------------------------------------------------------------------
     def get(self, path: str, mtime: float, size: int, file_size: int, on_ready: Callable[[], None],
             wanted: Optional[Callable[[], bool]] = None, tag: Hashable = None) -> Optional[QIcon]:
@@ -133,7 +136,7 @@ class ThumbnailProvider:
             return icon
         if (path, mtime) in self._failed:
             return None
-        maker = self._by_ext.get(os.path.splitext(path)[1][1:].lower())
+        maker = self._by_ext.get(ext_of(os.path.basename(path)))
         if maker is None:
             return None
         who = tag if tag is not None else id(on_ready)

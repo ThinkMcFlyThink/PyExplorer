@@ -12,18 +12,21 @@ dialog/refresh/history entry happens on the UI thread.
 
 ``undo(kind, items)`` reverses a History record: rename/move back, trash copies and
 newly created items, or take what was deleted out of the trash. It never overwrites
-anything. ``restore`` and ``erase`` are for the trash itself (vfs/trash.py shows it).
+anything. What a plan did (a sync, a merge...) is undone by services/plan_undo.py.
+``restore`` and ``erase`` are for the trash itself (vfs/trash.py shows it).
 """
 from __future__ import annotations
 
 import os
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from ..core.formatting import plural
+from ..core.file_history import PLANS
+from ..core.formatting import plural, reason
 from ..core.paths import safe_name
 from ..core.tasks import Cancelled, Job, JobManager, TaskRunner
 from . import trash
 from .permissions import put_back
+from .plan_undo import WayBack
 from .platform_ops import temp_download_dir
 from .safe_replace import unique_name
 
@@ -45,6 +48,43 @@ class FileOperations:
         self._publish_changed = publish_changed
         self._record = record or (lambda kind, items: None)
         self._copy_to = copy_to
+        # kind -> called before it is undone: (about, items) -> what is called afterwards, with the items that
+        # couldn't be undone. (A sync's memory: services/sync/memory.py)
+        self.undoing: Dict[str, Callable[[dict, List[dict]], Callable[[List[dict]], None]]] = {}
+
+    def _each(self, job: Job, items: list, name: Callable, one: Callable, ended: Callable[[], List[str]], trouble: str,
+              on_done: Optional[Callable], first: Callable[[], bool] = lambda: False) -> Job:
+        """In the background: ``one(item)`` for each of ``items`` (called ``name(item)``). What goes wrong with one
+        doesn't stop the others; it is told in the end, under the title ``trouble``. ``ended()``: whatever happened,
+        last of all; the folders where something is different now. ``on_done(how many went well)``.
+        ``first()``: before the first one; True if ``one`` itself says how far it is."""
+        def work() -> int:
+            errors: List[str] = []
+            count = 0
+            try:
+                they_say = first()
+                for n, item in enumerate(items):
+                    job.token.check()
+                    self._jobs.update(job, None if they_say else n / len(items), name(item))
+                    try:
+                        one(item)
+                        count += 1
+                    except Cancelled:
+                        raise
+                    except Exception as exc:  # noqa: BLE001  (trash helpers and other drives raise various types)
+                        errors.append(f"{name(item)}: {reason(exc)}")
+            except Cancelled:
+                pass
+            finally:
+                changed = ended()
+                self._jobs.finish(job, errors[0] if errors else None)
+                self._publish_changed(changed)
+                if errors:
+                    self._report_errors(trouble, errors)
+            return count
+
+        self._runner.submit(work, pool="ops", on_done=on_done, on_error=lambda exc: None)
+        return job
 
     # ==================================================================
     # Delete
@@ -58,55 +98,40 @@ class FileOperations:
         fast call each (shutil.rmtree)."""
         what = "Deleting" if permanent else "Moving to trash"
         job = self._jobs.start(f"{what} {plural(len(paths), 'item')}")
+        plans: dict = {}
+        changed: set = set()
+        gone: Dict[str, List[dict]] = {"trash": [], "delete": []}
+        done = 0
 
-        def work() -> int:
-            errors: List[str] = []
-            changed = set()
-            count = 0
-            gone: List[dict] = []
-            try:
-                plans = self._plan_remote_deletes(paths, permanent, job)
-                total = sum(len(p) for p in plans.values())
-                done = 0
-                for i, path in enumerate(paths):
-                    job.token.check()
-                    fs = self._vfs.resolve(path)
-                    if path not in plans:
-                        self._jobs.update(job, i / max(1, len(paths)) if not total else None, fs.basename(path))
-                    parent = fs.parent(path)
-                    if parent:
-                        changed.add(parent)
-                    try:
-                        is_dir = fs.is_dir(path) if path not in plans else plans[path][-1][1]
-                        to_trash, place = fs.can_trash and not permanent, ""
-                        if to_trash:
-                            place = trash.put(path)
-                        elif path in plans:
-                            done = self._delete_planned(fs, plans[path], job, done, total)
-                        else:
-                            fs.remove_tree(path, job.token)
-                        count += 1
-                        gone.append({"src": path, "dst": None, "dir": is_dir, "trash": to_trash,
-                                     **({"bin": place} if place else {})})
-                    except Cancelled:
-                        raise
-                    except Exception as exc:  # noqa: BLE001  (trash helpers raise various types)
-                        errors.append(f"{fs.basename(path)}: {exc}")
-            except Cancelled:
-                pass
-            finally:
-                for kind, trashed in (("trash", True), ("delete", False)):
-                    items = [{k: v for k, v in g.items() if k != "trash"} for g in gone if g["trash"] == trashed]
-                    if items:
-                        self._record(kind, items)
-                self._jobs.finish(job, errors[0] if errors else None)
-                self._publish_changed(sorted(changed))
-                if errors:
-                    self._report_errors("Some items could not be deleted", errors)
-            return count
+        def one(path: str) -> None:
+            nonlocal done
+            fs = self._vfs.resolve(path)
+            parent, plan = fs.parent(path), plans.get(path)
+            if parent:
+                changed.add(parent)
+            is_dir = plan[-1][1] if plan else fs.is_dir(path)
+            to_trash, place = fs.can_trash and not permanent, ""
+            if to_trash:
+                place = trash.put(path)                    # ("": the system doesn't say where it is now)
+            elif plan:
+                done = self._delete_planned(fs, plan, job, done, sum(len(p) for p in plans.values()))
+            else:
+                fs.remove_tree(path, job.token)
+            gone["trash" if to_trash else "delete"].append({"src": path, "dst": None, "dir": is_dir,
+                                                            **({"bin": place} if place else {})})
 
-        self._runner.submit(work, pool="ops", on_done=on_done, on_error=lambda exc: None)
-        return job
+        def count_first() -> bool:
+            plans.update(self._plan_remote_deletes(paths, permanent, job))
+            return bool(plans)
+
+        def ended() -> List[str]:
+            for kind, items in gone.items():
+                if items:
+                    self._record(kind, items)
+            return sorted(changed)
+
+        return self._each(job, paths, lambda path: self._vfs.resolve(path).basename(path), one, ended,
+                          "Some items could not be deleted", on_done, count_first)
 
     def _plan_remote_deletes(self, paths: List[str], permanent: bool, job: Job) -> dict:
         """{path: [(item, is_dir), ...]} for every path to delete item by item (on a server),
@@ -228,8 +253,9 @@ class FileOperations:
     # Undo (the History tab)
     # ==================================================================
     def undo(self, kind: str, items: List[dict], on_done: Optional[Callable[[dict], None]] = None,
-             when: float = 0.0) -> Job:
-        """Reverse the ``items`` of one History record (see core/file_history.py), made at ``when``.
+             when: float = 0.0, about: Optional[dict] = None) -> Job:
+        """Reverse the ``items`` of one History record (see core/file_history.py), made at ``when``, ``about``
+        what it says.
         ``on_done({index: None (undone) or "error message"})``. Never overwrites:
         if something is already back at the old place, that item fails instead."""
         job = self._jobs.start(f"Undoing: {kind} of {plural(len(items), 'item')}")
@@ -260,6 +286,12 @@ class FileOperations:
                         job.token.check()
                         fs, it = self._vfs.resolve(items[n]["src"]), items[n]
                         results[n] = self._guarded(lambda fs=fs, it=it: put_back(fs, it["src"], *it["access"]))
+                elif kind in PLANS:
+                    changed.add(TRASH_FOLDER)
+                    afterwards = self.undoing.get(kind, lambda _about, _items: lambda _failed: None)(about or {}, items)
+                    results.update(WayBack(self._vfs, self._copy_to, job, when).go(
+                        items, lambda part, name: self._jobs.update(job, part, name)))
+                    afterwards([it for n, it in enumerate(items) if results.get(n)])
                 elif kind == "trash":
                     changed.add(TRASH_FOLDER)
                     there = trash.items()
@@ -361,75 +393,35 @@ class FileOperations:
         something of that name again, ``ask(item, path)`` -> ("rename" | "overwrite" | "skip" | "cancel", for all?);
         what is replaced goes to the trash itself. ``on_done([(item, where it is now)])``."""
         job = self._jobs.start(f"Restoring {plural(len(items), 'item')}")
+        back: List[Tuple[trash.TrashItem, str]] = []
+        choice = ""
 
-        def work() -> list:
-            errors: List[str] = []
-            back: List[Tuple[trash.TrashItem, str]] = []
-            choice = ""
-            local = self._vfs.local
-            try:
-                for n, item in enumerate(items):
-                    job.token.check()
-                    self._jobs.update(job, n / max(1, len(items)), item.name)
-                    dest = os.path.join(to, item.name) if to else item.origin
-                    try:
-                        if dest and os.path.lexists(dest):
-                            answer, for_all = (choice, True) if choice or ask is None else ask(item, dest)
-                            answer = answer or "rename"
-                            choice = answer if for_all else ""
-                            if answer == "cancel":
-                                raise Cancelled()
-                            if answer == "skip":
-                                continue
-                            if answer == "overwrite":
-                                trash.put(dest)
-                            else:
-                                folder, name = os.path.split(dest)
-                                dest = os.path.join(folder, unique_name(local, folder, name, item.is_dir))
-                        back.append((item, self._put_back(item, dest, job)))
-                    except Cancelled:
-                        raise
-                    except Exception as exc:  # noqa: BLE001  (copying to another drive raises various types)
-                        errors.append(f"{item.name}: {exc.strerror if isinstance(exc, OSError) and exc.strerror else exc}")
-            except Cancelled:
-                pass
-            finally:
-                self._jobs.finish(job, errors[0] if errors else None)
-                self._publish_changed(sorted({os.path.dirname(path) for _item, path in back}) + [TRASH_FOLDER])
-                if errors:
-                    self._report_errors("Some items could not be restored", errors)
-            return back
+        def one(item: trash.TrashItem) -> None:
+            nonlocal choice
+            dest = os.path.join(to, item.name) if to else item.origin
+            if dest and os.path.lexists(dest):
+                answer, for_all = (choice, True) if choice or ask is None else ask(item, dest)
+                answer = answer or "rename"
+                choice = answer if for_all else ""
+                if answer == "cancel":
+                    raise Cancelled()
+                if answer == "skip":
+                    return
+                if answer == "overwrite":
+                    trash.put(dest)
+                else:
+                    folder, name = os.path.split(dest)
+                    dest = os.path.join(folder, unique_name(self._vfs.local, folder, name, item.is_dir))
+            back.append((item, self._put_back(item, dest, job)))
 
-        self._runner.submit(work, pool="ops", on_done=on_done, on_error=lambda exc: None)
-        return job
+        return self._each(job, items, lambda item: item.name, one,
+                          lambda: sorted({os.path.dirname(path) for _item, path in back}) + [TRASH_FOLDER],
+                          "Some items could not be restored", on_done and (lambda count: on_done(back)))
 
     def erase(self, items: List[trash.TrashItem], on_done: Optional[Callable[[int], None]] = None) -> Job:
         """Delete ``items``, which are in the trash, for good. ``on_done(how many)``."""
-        job = self._jobs.start(f"Deleting {plural(len(items), 'item')} from the trash")
-
-        def work() -> int:
-            errors: List[str] = []
-            count = 0
-            try:
-                for n, item in enumerate(items):
-                    job.token.check()
-                    self._jobs.update(job, n / max(1, len(items)), item.name)
-                    try:
-                        trash.erase(item)
-                        count += 1
-                    except OSError as exc:
-                        errors.append(f"{item.name}: {exc.strerror or exc}")
-            except Cancelled:
-                pass
-            finally:
-                self._jobs.finish(job, errors[0] if errors else None)
-                self._publish_changed([TRASH_FOLDER])
-                if errors:
-                    self._report_errors("Some items could not be deleted", errors)
-            return count
-
-        self._runner.submit(work, pool="ops", on_done=on_done, on_error=lambda exc: None)
-        return job
+        return self._each(self._jobs.start(f"Deleting {plural(len(items), 'item')} from the trash"), items,
+                          lambda item: item.name, trash.erase, lambda: [TRASH_FOLDER], "Some items could not be deleted", on_done)
 
     def download_to_temp(self, uri: str, on_done: Callable[[str], None]) -> Job:
         """Fetch a remote file to a temp folder (so it can be opened in an app)."""

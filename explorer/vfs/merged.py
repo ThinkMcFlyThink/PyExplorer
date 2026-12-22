@@ -48,7 +48,7 @@ class MergedFileSystem(FileSystem):
     can_watch = False
     can_trash = False
     read_only = True
-    open_via_temp = True          # apps get a temporary copy of the file kept (services/remote_open.py)
+    open_via_temp = True          # (of the file that is kept)
     sep = "/"
 
     def __init__(self) -> None:

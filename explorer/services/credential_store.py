@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..core.connections import DEFAULT_PORTS
-from ..core.storage import JsonStore
+from ..core.storage import JsonStore, write_file
 
 SERVICE = "PyExplorer"
 
@@ -83,19 +83,9 @@ class CredentialStore:
             return {}
 
     def _write_file(self, data: Dict[str, dict]) -> None:
-        """Atomically (a crash mid-write must not lose every saved login), and readable by
-        this user only from the first byte (mkstemp makes the file 600)."""
-        fd, tmp = tempfile.mkstemp(prefix="credentials", suffix=".tmp", dir=os.path.dirname(self._file_path))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            os.replace(tmp, self._file_path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        """At once, not when there is time (as the settings are): and whole or not at all, and
+        readable by this user only from the first byte."""
+        write_file(Path(self._file_path), [json.dumps(data)])
 
     # -- public ------------------------------------------------------------------------
     def get(self, key: str) -> Optional[Tuple[str, str]]:

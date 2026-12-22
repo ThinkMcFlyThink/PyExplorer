@@ -54,8 +54,8 @@ right-click menu does the same without the mouse.
 
 ## Utilities: in a window or a tab
 
-Search, Rename, History, Activity, Settings, Disk usage, Duplicates and Checksums open in **a window of their own** by
-default, like Transfers and Compress. Each has a button to move it into the main window **as a
+Search, Rename, History, Activity, Settings, Disk usage, Duplicates, Checksums and Sync open in **a window of their own**
+by default, like Transfers and Compress. Each has a button to move it into the main window **as a
 tab** ("Open as tab") and back ("Open in a window"), and *Settings → Behaviour → Utilities open
 in* chooses where each one starts. As tabs they sit in the tab bar beside folder tabs, can be
 moved between panels, are saved with the session and reopen with Ctrl+Shift+T; they look
@@ -63,7 +63,8 @@ different on purpose: an accent-tinted tab, and a tinted header band across the 
 utility in a window opens folders in the main window's current panel; Ctrl+W or Esc closes
 the window.
 
-[Sync](sync.md) needs the width of the window: instead of a tab it takes the place of all the panels.
+Every list of files in them has the right-click menu of the file views, and can hand its files on: see
+[Send to](send-to.md).
 
 ## Side panes
 

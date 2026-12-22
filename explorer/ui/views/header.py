@@ -5,7 +5,8 @@ Column headers that look like the file views' everywhere.
 
 for any QTreeView / QTreeWidget / QTableView with a column header:
   * the titles are bold (only "bold" is set, so typeface and size still follow
-    the interface font when it changes);
+    the interface font when it changes), and end in "…" when their column is too
+    narrow for them;
   * the vertical scroll bar starts BELOW the header instead of running up beside it
     (HeaderCap), so the header row reaches the right edge of the view.
 
@@ -14,7 +15,7 @@ Activity tabs, so every list with columns in PyExplorer reads the same.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, Qt
 from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QStyleOptionHeader, QTableView, QWidget
 
@@ -77,20 +78,35 @@ class _HeaderWatcher(QObject):
         kind = event.type()
         if kind in self.TYPES:
             self._cap.sync()
-        elif kind == QEvent.Type.FontChange and not obj.font().bold():
-            obj.setFont(_bold())
+        elif kind == QEvent.Type.FontChange:
+            _make_bold(obj)
         return False
 
 
-def _bold() -> QFont:
+def _make_bold(header: QHeaderView) -> None:
+    """(And what the titles are drawn on: with a style sheet it doesn't follow a header that was laid out before, and
+    a QTableView does that when it is made.)"""
     bold = QFont()                  # ONLY "bold" is set: typeface + size still follow the app font
     bold.setBold(True)
-    return bold
+    for widget in (header, header.viewport()):
+        if not widget.font().bold():
+            widget.setFont(bold)
+
+
+def own_selection(view: QAbstractItemView) -> None:
+    """The header gets a selection of its own, in which nothing ever is. Call it once the view has its model.
+
+    Qt gives it the view's, and asks that, for every title it draws, whether the whole column is selected - row by
+    row: with everything selected in a folder of 50,000 files, a second each time the header was drawn."""
+    if view.model() is not None:
+        header = column_header(view)
+        header.setSelectionModel(QItemSelectionModel(view.model(), header))
 
 
 def match_file_view_header(view: QAbstractItemView) -> HeaderCap:
-    """Bold titles + the scroll bar cap, like the Details view. Returns the cap."""
+    """Bold titles, shortened with "…", and the scroll bar cap, like the Details view. Returns the cap."""
     header = column_header(view)
-    header.setFont(_bold())
+    _make_bold(header)
     header.setHighlightSections(False)
+    header.setTextElideMode(Qt.TextElideMode.ElideRight)
     return HeaderCap(view)

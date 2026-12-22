@@ -16,8 +16,9 @@ WizTree. Right-click a folder or drive -> "Analyse disk usage", or Tools -> Disk
 
 The three parts follow each other: select a folder (in the tree, a block or the
 Largest list) and the treemap shows it; select a type and its files light up.
-Right-click anything: open it, show it in a folder, rescan, or delete it (the
-totals update). It opens in a window of its own or as a tab (its button).
+Right-click anything: the menu every list of files has (open it, delete it, send
+it to another tool...), and "Rescan"; the totals follow what you do. It opens in
+a window of its own or as a tab (its button).
 The reading itself is services/disk_usage.py.
 
 Shared with Search (Settings -> Search -> "Share what is read with Disk usage"):
@@ -29,29 +30,30 @@ Rescan always reads the disk.
 from __future__ import annotations
 
 import os
-from typing import List, Optional, Tuple
+from operator import attrgetter
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QMenu, QSplitter, QStyledItemDelegate,
-                               QTabWidget, QToolButton, QTreeView, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, Signal
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QSplitter, QTabWidget, QToolButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
 from ...core.fileinfo import EXT_CATEGORY, FileEntry, ext_of
 from ...core.formatting import ago, human_size, plural
-from ...core.paths import name_of
+from ...core.paths import folder_of, name_of
 from ...core.tasks import Cancelled
-from ...services.disk_usage import Node, Scan
-from ..columns import manage_columns, sort_spec, sorted_by
-from ..elided_label import ElidedLabel, path_columns
+from ...services.disk_usage import Change, Node, Scan
+from ..columns import Titles, manage_columns, sort_spec, sorted_by
+from ..elided_label import ElidedLabel
+from ..file_rows import file_row
+from ..table_rows import RowTree, chosen_rows
 from ..icons import CATEGORY_COLORS
+from ..menus import add
 from ..themes import mix
 from ..treemap import Block, Look, Treemap
+from ..views.cells import PERCENT_ROLE, RIGHT_MIDDLE, PercentDelegate, path_columns, right_columns
 from .reading import ReadingTab
-
-COLUMNS = ["Name", "% of folder", "Size", "On disk", "Files", "Folders"]
-PERCENT_ROLE = Qt.ItemDataRole.UserRole + 11
 
 
 def category_colour(name: str) -> str:
@@ -69,65 +71,69 @@ def _count(n: int) -> str:
 # ======================================================================
 # The tree: folders and files, biggest first
 # ======================================================================
-class _Row:
-    """One row of the tree: a folder (``node``) or a file (``index`` in ``owner``)."""
-    __slots__ = ("owner", "node", "index", "parent_row", "number", "_children")
+Place = Tuple[Node, Optional[str]]             # a folder: (its node, None); a file: (the node it is in, its name)
 
-    def __init__(self, owner: Optional[Node], node: Optional[Node], index: int, parent_row, number: int) -> None:
-        self.owner, self.node, self.index, self.parent_row, self.number = owner, node, index, parent_row, number
-        self._children = None
+
+class _Row:
+    """One row of the tree: a folder (``node``), or a file (then that is None)."""
+    __slots__ = ("node", "name", "size", "alloc", "parent_row", "number", "_children", "_entry")
+
+    def __init__(self, node: Optional[Node], name: str, size: int, alloc: int, parent_row: Optional["_Row"]) -> None:
+        self.node, self.name, self.size, self.alloc, self.parent_row = node, name, size, alloc, parent_row
+        self.number = 0
+        self._children: Optional[List["_Row"]] = None
+        self._entry: Optional[FileEntry] = None
 
     @property
     def is_dir(self) -> bool:
         return self.node is not None
 
     @property
-    def size(self) -> int:
-        return self.node.size if self.node is not None else self.owner.fsizes[self.index]
-
-    @property
-    def name(self) -> str:
-        return self.node.name if self.node is not None else self.owner.fnames[self.index]
+    def place(self) -> Place:
+        return (self.node, None) if self.node is not None else (self.parent_row.node, self.name)
 
     @property
     def path(self) -> str:
-        return self.node.path if self.node is not None else self.owner.file_path(self.index)
+        return self.node.path if self.node is not None else self.parent_row.node.file_path(self.name)
+
+    @property
+    def entry(self) -> FileEntry:
+        if self._entry is None:
+            self._entry = FileEntry(self.name, self.path, "", self.is_dir, self.size)
+        return self._entry
 
     def children(self, spec: Optional[tuple] = None) -> List["_Row"]:
         """The folder's rows: biggest first - or as a click on a header asked (``spec``)."""
         if self._children is None:
             node = self.node
-            items: List[Tuple[int, int, object]] = [(d.size, 0, d) for d in node.dirs]
-            items += [(size, 1, i) for i, size in enumerate(node.fsizes)]
-            items.sort(key=lambda t: t[0], reverse=True)
+            rows = [_Row(d, d.name, d.size, d.alloc, self) for d in node.dirs]
+            rows += [_Row(None, *file, self) for file in zip(node.fnames, node.fsizes, node.fallocs)]
+            rows.sort(key=attrgetter("size"), reverse=True)
             if spec is not None:
-                items = sorted_by(items, lambda t, col: _cell_key(node, t, col), spec)
-            self._children = [_Row(node, ref if kind == 0 else None, ref if kind == 1 else -1, self, n)
-                              for n, (_s, kind, ref) in enumerate(items)]
+                rows = sorted_by(rows, _Row.cell, spec)
+            for n, row in enumerate(rows):
+                row.number = n
+            self._children = rows
         return self._children
 
-
-def _cell_key(node: Node, item: tuple, column: int):
-    """What a row of the tree sorts by, per column (Name, % of folder, Size, On disk, Files, Folders)."""
-    size, kind, ref = item
-    if column == 0:
-        return ref.name if kind == 0 else node.fnames[ref]
-    if column in (1, 2):
-        return size
-    if column == 3:
-        return ref.alloc if kind == 0 else node.fallocs[ref]
-    if column == 4:
-        return ref.files if kind == 0 else None
-    return ref.folders if kind == 0 else None
+    def cell(self, column: int):
+        """What it is sorted by, per column (Name, % of folder, Size, On disk, Files, Folders)."""
+        if column == 0:
+            return self.name
+        if column < 4:
+            return self.alloc if column == 3 else self.size
+        return None if self.node is None else self.node.files if column == 4 else self.node.folders
 
 
-class UsageModel(QAbstractItemModel):
+class UsageModel(Titles, QAbstractItemModel):
+    COLUMNS = ["Name", "% of folder", "Size", "On disk", "Files", "Folders"]
+    RIGHT = range(2, 6)
+
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self.scan: Optional[Scan] = None
         self._top: List[_Row] = []
-        self._entries = {}
         self._sort: Optional[tuple] = None        # a click on a header (ui/columns.py); None: biggest first
 
     def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
@@ -137,8 +143,7 @@ class UsageModel(QAbstractItemModel):
     def set_scan(self, scan: Optional[Scan]) -> None:
         self.beginResetModel()
         self.scan = scan
-        self._top = [_Row(None, scan.root, -1, None, 0)] if scan is not None else []
-        self._entries = {}
+        self._top = [_Row(scan.root, scan.root.name, scan.root.size, scan.root.alloc, None)] if scan is not None else []
         self.endResetModel()
 
     def row_of(self, index: QModelIndex) -> Optional[_Row]:
@@ -146,7 +151,7 @@ class UsageModel(QAbstractItemModel):
 
     def index(self, row: int, column: int, parent: QModelIndex = QModelIndex()) -> QModelIndex:
         rows = self._top if not parent.isValid() else parent.internalPointer().children(self._sort)
-        if 0 <= row < len(rows) and 0 <= column < len(COLUMNS):
+        if 0 <= row < len(rows) and 0 <= column < len(self.COLUMNS):
             return self.createIndex(row, column, rows[row])
         return QModelIndex()
 
@@ -164,28 +169,11 @@ class UsageModel(QAbstractItemModel):
         row = parent.internalPointer()
         return len(row.children(self._sort)) if row.is_dir else 0
 
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        return len(COLUMNS)
-
     def hasChildren(self, parent: QModelIndex = QModelIndex()) -> bool:
         if not parent.isValid():
             return bool(self._top)
         row = parent.internalPointer()
-        return row.is_dir and parent.column() == 0 and bool(row.node.dirs or row.node.fnames)
-
-    def headerData(self, section: int, orientation, role: int = Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return COLUMNS[section]
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole and section >= 2:
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-    def _entry(self, row: _Row) -> FileEntry:
-        key = id(row)
-        e = self._entries.get(key)
-        if e is None:
-            e = self._entries[key] = FileEntry(row.name, row.path, "", row.is_dir, row.size)
-        return e
+        return row.is_dir and parent.column() == 0 and row.node.files + row.node.folders > 0
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -198,10 +186,7 @@ class UsageModel(QAbstractItemModel):
             if col == 2:
                 return human_size(row.size)
             if col == 3:
-                if row.is_dir:
-                    return human_size(row.node.alloc) if row.node.alloc else ""
-                alloc = row.owner.fallocs[row.index]
-                return human_size(alloc) if alloc else ""
+                return human_size(row.alloc) if row.alloc else ""
             if col == 4:
                 return _count(row.node.files) if row.is_dir else ""
             if col == 5:
@@ -213,9 +198,9 @@ class UsageModel(QAbstractItemModel):
             return (row.size / total) if total else 0.0
         if role == Qt.ItemDataRole.DecorationRole and col == 0:
             icons = self.ctx.icons
-            return icons.folder_for(row.path) if row.is_dir else icons.file(self._entry(row))
+            return icons.folder_for(row.path) if row.is_dir else icons.file(row.entry)
         if role == Qt.ItemDataRole.TextAlignmentRole and col >= 2:
-            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            return RIGHT_MIDDLE
         if role == Qt.ItemDataRole.ToolTipRole and col == 0:
             text = f"{row.path}\n{human_size(row.size)}"
             if row.is_dir and row.node.error:
@@ -225,8 +210,8 @@ class UsageModel(QAbstractItemModel):
             return QColor(self.ctx.theme.palette.get("error", "#d33"))
         return None
 
-    def index_for(self, node: Node, file_index: Optional[int] = None) -> QModelIndex:
-        """The row of a folder (or of file ``file_index`` in it), opening the way to it."""
+    def index_for(self, node: Node, file: Optional[str] = None) -> QModelIndex:
+        """The row of a folder, or of a file in it. (The folder's own, if the file isn't there.)"""
         if not self._top:
             return QModelIndex()
         chain = node.chain()
@@ -239,55 +224,11 @@ class UsageModel(QAbstractItemModel):
             if row is None:
                 return QModelIndex()
             index = self.createIndex(row.number, 0, row)
-        if file_index is not None:
-            row = next((r for r in row.children(self._sort) if r.node is None and r.index == file_index), None)
-            if row is None:
-                return index
-            index = self.createIndex(row.number, 0, row)
+        if file is not None:
+            row = next((r for r in row.children(self._sort) if r.node is None and r.name == file), None)
+            if row is not None:
+                index = self.createIndex(row.number, 0, row)
         return index
-
-
-class _PercentDelegate(QStyledItemDelegate):
-    """The "% of folder" column: a bar and the number."""
-
-    def __init__(self, ctx, parent=None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
-
-    def paint(self, painter: QPainter, option, index) -> None:
-        super().paint(painter, option, index)
-        fraction = index.data(PERCENT_ROLE) or 0.0
-        pal = self.ctx.theme.palette
-        r = option.rect.adjusted(4, 4, -4, -4)
-        painter.save()
-        painter.fillRect(r, QColor(pal.get("border", "#444")))              # (square, like the treemap)
-        fill = QColor(pal.get("accent", "#3d8ee8"))
-        fill.setAlphaF(0.75)
-        painter.fillRect(QRect(r.left(), r.top(), round(r.width() * max(0.0, min(1.0, fraction))), r.height()), fill)
-        painter.setPen(QColor(pal.get("fg", "#ddd")))
-        painter.setFont(self._label_font(painter.font(), r.height()))
-        painter.drawText(r.adjusted(6, 0, -6, 0), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
-                         f"{fraction * 100:.1f} %")
-        painter.restore()
-
-    def _label_font(self, base: QFont, bar_height: int) -> QFont:
-        """The "12.3 %" font: smaller than the list's, so the text sits inside the bar with a
-        little room above and below it (worked out once per font and bar height)."""
-        cache = self.__dict__.setdefault("_fonts", {})
-        key = (base.key(), bar_height)
-        font = cache.get(key)
-        if font is None:
-            font = QFont(base)
-            size = base.pointSizeF() if base.pointSizeF() > 0 else 9.0
-            size *= 0.85
-            font.setPointSizeF(size)
-            while size > 7.0 and QFontMetrics(font).height() > bar_height - 2:     # (a pixel above and below)
-                size -= 0.5
-                font.setPointSizeF(size)
-            if len(cache) > 16:
-                cache.clear()
-            cache[key] = font
-        return font
 
 
 # ======================================================================
@@ -295,10 +236,10 @@ class _PercentDelegate(QStyledItemDelegate):
 # ======================================================================
 class UsageTreemap(Treemap):
     """Every file as big as the space it takes, in its type's colour (those of the file icons).
-    Its items are (folder node, None), or (folder node, number of the file in it)."""
-    picked = Signal(object, object)          # (folder node, file index or None): a click
+    Its items are ``Place``s."""
+    picked = Signal(object, object)          # a click: the two parts of a Place
     opened = Signal(object)                  # a double-click on a folder
-    menu_requested = Signal(object, object, object)   # (node, file index or None, global position)
+    menu_requested = Signal(object, object, object)   # ...and the global position
     TITLE_FROM, LABEL_FROM, MARGIN = (60, 48), (70, 18), 5
     NOTHING = "The treemap appears here after the scan"
 
@@ -321,10 +262,13 @@ class UsageTreemap(Treemap):
     def top(self):
         return (self.root, None) if self.root is not None else None
 
-    def inside(self, folder) -> List[Tuple[float, object, bool, str]]:
+    def inside(self, folder, share: float) -> Tuple[float, List[Tuple[float, object, bool, str]]]:
         node = folder[0]
-        return [(d.size, (d, None), True, d.name) for d in node.dirs] + \
-            [(size, (node, i), False, node.fnames[i]) for i, size in enumerate(node.fsizes)]
+        least = max(1, node.size * share)
+        blocks = [(d.size, (d, None), True, d.name) for d in node.dirs if d.size >= least]
+        if max(node.fsizes, default=0) >= least:
+            blocks += [(size, (node, name), False, name) for name, size in zip(node.fnames, node.fsizes) if size >= least]
+        return node.size, blocks
 
     def look(self) -> Look:
         pal = self.ctx.theme.palette
@@ -332,20 +276,28 @@ class UsageTreemap(Treemap):
                     pal.get("line_soft") or pal.get("border", "#555555"), pal.get("fg_dim", "#999999"),
                     pal.get("accent", "#3d8ee8"), pal.get("fg", "#dddddd"))
 
-    def colour(self, block: Block) -> str:
-        pal = self.ctx.theme.palette
-        if block.item is None:
-            return mix(pal.get("fg_dim", "#888888"), pal.get("surface", "#2a2a2a"), 0.55)
-        if self.highlight_ext is not None and ext_of(block.name) != self.highlight_ext:     # not the chosen type: in
-            return mix(pal.get("surface2", "#333333"), pal.get("bg", "#202020"), 0.3)     # the background
-        return category_colour(block.name)
+    def colours(self) -> Callable[[Block], str]:
+        pal, chosen = self.ctx.theme.palette, self.highlight_ext
+        small = mix(pal.get("fg_dim", "#888888"), pal.get("surface", "#2a2a2a"), 0.55)
+        background = mix(pal.get("surface2", "#333333"), pal.get("bg", "#202020"), 0.3)
+        known: Dict[str, str] = {}
+
+        def colour(block: Block) -> str:
+            if block.item is None:
+                return small
+            ext = ext_of(block.name)
+            found = known.get(ext)
+            if found is None:                        # (not the chosen type: in the background)
+                found = known[ext] = category_colour(block.name) if chosen in (None, ext) else background
+            return found
+        return colour
 
     def hovered(self, block: Optional[Block]) -> None:
         if block is None or block.item is None:
             self.setToolTip("" if block is None else "Many small items")
             return
-        node, index = block.item
-        path, size = (node.path, node.size) if index is None else (node.file_path(index), node.fsizes[index])
+        node, name = block.item
+        path, size = (node.path, node.size) if name is None else (node.file_path(name), node.size_of(name))
         self.setToolTip(f"{path}\n{human_size(size)}")
 
     def clicked(self, block: Block, event) -> None:
@@ -372,10 +324,10 @@ class UsageTab(ReadingTab):
     def build(self, body: QVBoxLayout) -> None:
         self.root_path = ""
         self.scan: Optional[Scan] = None
-        self._pending_rescans: set = set()
-        self._rescan_timer = QTimer(self, singleShot=True, interval=600, timeout=self._rescan_changed)
+        self._opened: Set[str] = set()                # folders open in the tree
+        self._changed: Dict[Node, bool] = {}          # to be read again, and whether with everything in it
+        self._reading_again = False
         super().build(body)
-        self._unsubs.append(self.ctx.bus.subscribe(Topics.FS_CHANGED, self._on_fs_changed))
         self._unsubs.append(self.ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.treemap.refresh()))
 
     def build_page(self) -> QWidget:
@@ -387,13 +339,15 @@ class UsageTab(ReadingTab):
         top.setChildrenCollapsible(False)
         top.setHandleWidth(1)
         self.model = UsageModel(ctx, self)
-        self.tree = QTreeView(top)
+        self.tree = RowTree(top)
         self.tree.setModel(self.model)
-        self.model.modelReset.connect(lambda: self.tree.expand(self.model.index(0, 0)))    # (re-sorted: open)
-        self.tree.setUniformRowHeights(True)
+        self.model.modelReset.connect(self._open_again)
+        self.tree.expanded.connect(lambda index: self._opened.add(self.model.row_of(index).path))
+        self.tree.collapsed.connect(lambda index: self._opened.discard(self.model.row_of(index).path))
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tree.setItemDelegateForColumn(1, _PercentDelegate(ctx, self.tree))
+        self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tree.setItemDelegateForColumn(1, PercentDelegate(self.tree, ctx))
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.selectionModel().currentChanged.connect(self._on_current)
@@ -407,14 +361,17 @@ class UsageTab(ReadingTab):
         self.types = QTreeWidget(side)
         self.types.setRootIsDecorated(False)
         self.types.setHeaderLabels(["Type", "Size", "%", "Files"])
+        right_columns(self.types.headerItem(), (1, 2, 3))
         manage_columns(self.types, ctx, "usage.types", widths={0: 150, 1: 80, 2: 52})
         self.types.currentItemChanged.connect(self._on_type)
         side.addTab(self.types, "Types")
         self.largest = QTreeWidget(side)
         self.largest.setRootIsDecorated(False)
         self.largest.setHeaderLabels(["File", "Size", "Folder"])
+        right_columns(self.largest.headerItem(), (1,))
         manage_columns(self.largest, ctx, "usage.largest", widths={0: 200})
         path_columns(self.largest, (2,))
+        self.largest.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.largest.itemClicked.connect(self._on_largest)
         self.largest.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.largest.customContextMenuRequested.connect(self._largest_menu)
@@ -438,7 +395,7 @@ class UsageTab(ReadingTab):
         self.treemap = UsageTreemap(ctx, mapbox)
         self.treemap.picked.connect(self._on_block)
         self.treemap.opened.connect(lambda node: self._select(node, None))
-        self.treemap.menu_requested.connect(self._block_menu)
+        self.treemap.menu_requested.connect(lambda node, name, pos: self._menu([(node, name)], pos))
         mrow.addWidget(self.treemap, 1)
         page.addWidget(top)
         page.addWidget(mapbox)
@@ -511,16 +468,10 @@ class UsageTab(ReadingTab):
         if not self.ended(token):
             return
         scan, stale = result
-        keep = self._current_path() if self.scan is not None and self.scan.root_path == scan.root_path else None
+        again = self.scan is not None and self.scan.root_path == scan.root_path
         self.scan = scan
-        self._fill()
-        root_index = self.model.index(0, 0)
-        self.tree.expand(root_index)
-        self.tree.setCurrentIndex(root_index)
-        self._restore_current(keep)
-        self.status_note = self._totals()
-        self.header.set_subtitle(f"{self.root_path} · {self.status_note}")
-        self.updated()
+        self._changed = {}
+        self._fill(again)
         if stale:                                          # shown at once; now read the disk behind it
             self.start(fresh=True)
 
@@ -547,9 +498,14 @@ class UsageTab(ReadingTab):
             text += f" · {plural(s.errors, 'folder')} couldn't be read"
         return text
 
-    def _fill(self) -> None:
-        """Put the scan into the tree, the Types and Largest lists, and the treemap."""
+    def _fill(self, again: bool) -> None:
+        """Put the scan into the tree, the Types and Largest lists, and the treemap. ``again``: the same folder, read
+        again or after a change. The folders that are open stay open then, and the lists where they are."""
         s = self.scan
+        current, chosen = self._current_path() if again else None, self.treemap.highlight_ext if again else None
+        bars = [(view.verticalScrollBar(), view.verticalScrollBar().value()) for view in (self.tree, self.types, self.largest)]
+        if not again:
+            self._opened = set()
         self.show_page()
         self.model.set_scan(s)
         self.tree_columns.set_available(3, s.has_alloc)          # (On disk: only where it is known)
@@ -563,19 +519,47 @@ class UsageTab(ReadingTab):
             swatch = QPixmap(12, 12)
             swatch.fill(colour)
             item.setIcon(0, swatch)
-            for col in (1, 2, 3):
-                item.setTextAlignment(col, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
+            right_columns(item, (1, 2, 3))
+            if ext == chosen:
+                self.types.setCurrentItem(item)
         self.largest.clear()
-        for size, _id, index, node in s.largest[:500]:
-            if index >= len(node.fnames):
-                continue
-            item = QTreeWidgetItem(self.largest, [node.fnames[index], human_size(size), node.path])
-            item.setData(0, Qt.ItemDataRole.UserRole, (node, index))
-            item.setTextAlignment(1, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
-            item.setIcon(0, self.ctx.icons.file(FileEntry(node.fnames[index], node.file_path(index), "", False)))
+        for size, _number, node, name in s.largest[:500]:
+            item = QTreeWidgetItem(self.largest, [name, human_size(size), node.path])
+            item.setData(0, Qt.ItemDataRole.UserRole, (node, name))
+            right_columns(item, (1,))
+            item.setIcon(0, self.ctx.icons.file(FileEntry(name, node.file_path(name), "", False)))
         self.treemap.set_root(s.root)
         self.treemap.refresh()
         self._label_map(s.root)
+        self.tree.setCurrentIndex(self._index_at(current))
+        if again:
+            for bar, value in bars:
+                bar.setValue(value)
+        self.status_note = self._totals()
+        self.header.set_subtitle(f"{self.root_path} · {self.status_note}")
+        self.updated()
+
+    def _open_again(self) -> None:
+        """The tree was filled or sorted, and Qt has closed all its folders."""
+        self.tree.expand(self.model.index(0, 0))
+        for path in sorted(self._opened, key=len):
+            node = self.scan.root.find(path) if self.scan is not None else None
+            if node is None:
+                self._opened.discard(path)
+            else:
+                self.tree.expand(self.model.index_for(node))
+
+    def _current_path(self) -> Optional[str]:
+        row = self.model.row_of(self.tree.currentIndex())
+        return row.path if row is not None else None
+
+    def _index_at(self, path: Optional[str]) -> QModelIndex:
+        """The row of ``path``, or of the folder it was in; the first one."""
+        node = self.scan.root.find(path) if path else self.scan.root
+        if node is not None:
+            return self.model.index_for(node)
+        node = self.scan.root.find(folder_of(path))
+        return self.model.index_for(node, name_of(path)) if node is not None else self.model.index(0, 0)
 
     # -- following the selection -----------------------------------------------------------
     def _label_map(self, node: Node) -> None:
@@ -586,17 +570,13 @@ class UsageTab(ReadingTab):
         row = self.model.row_of(current)
         if row is None:
             return
-        if row.is_dir:
-            self.treemap.set_root(row.node)
-            self.treemap.set_selected((row.node, None))
-            self._label_map(row.node)
-        else:
-            self.treemap.set_root(row.owner)
-            self.treemap.set_selected((row.owner, row.index))
-            self._label_map(row.owner)
+        place = row.place
+        self.treemap.set_root(place[0])
+        self.treemap.set_selected(place)
+        self._label_map(place[0])
 
-    def _select(self, node: Node, index: Optional[int]) -> None:
-        target = self.model.index_for(node, index)
+    def _select(self, node: Node, name: Optional[str]) -> None:
+        target = self.model.index_for(node, name)
         if target.isValid():
             parent = target.parent()
             while parent.isValid():
@@ -605,21 +585,13 @@ class UsageTab(ReadingTab):
             self.tree.setCurrentIndex(target)
             self.tree.scrollTo(target)
 
-    def _on_block(self, node: Node, index: Optional[int]) -> None:
-        if index is None:                                  # a click on a folder's frame: select it
-            self._select(node, None)
-        else:
-            target = self.model.index_for(node, index)
-            if target.isValid():
-                parent = target.parent()
-                while parent.isValid():
-                    self.tree.expand(parent)
-                    parent = parent.parent()
-                self.tree.selectionModel().blockSignals(True)
-                self.tree.setCurrentIndex(target)           # (the treemap stays where it is)
-                self.tree.selectionModel().blockSignals(False)
-                self.tree.scrollTo(target)
-            self.treemap.set_selected((node, index))
+    def _on_block(self, node: Node, name: Optional[str]) -> None:
+        """A click in the treemap: on a file, the treemap stays where it is; on a folder's frame, it goes there."""
+        if name is not None:
+            self.tree.selectionModel().blockSignals(True)
+        self._select(node, name)
+        self.tree.selectionModel().blockSignals(False)
+        self.treemap.set_selected((node, name))
 
     def _on_double_click(self, index: QModelIndex) -> None:
         row = self.model.row_of(index)
@@ -635,94 +607,48 @@ class UsageTab(ReadingTab):
         self.treemap.set_highlight(item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None)
 
     def _on_largest(self, item: QTreeWidgetItem, _col: int = 0) -> None:
-        node, index = item.data(0, Qt.ItemDataRole.UserRole)
-        self._select(node, index)
+        self._select(*item.data(0, Qt.ItemDataRole.UserRole))
 
-    # -- right-click: open, show, rescan, delete -------------------------------------------
+    # -- right-click ------------------------------------------------------------------------
     def _tree_menu(self, pos) -> None:
-        row = self.model.row_of(self.tree.indexAt(pos))
-        if row is not None:
-            self._menu(row.node if row.is_dir else row.owner, None if row.is_dir else row.index,
-                       self.tree.viewport().mapToGlobal(pos))
+        self._menu([self.model.row_of(i).place for i in chosen_rows(self.tree, pos)], self.tree.viewport().mapToGlobal(pos))
 
     def _largest_menu(self, pos) -> None:
-        item = self.largest.itemAt(pos)
-        if item is not None:
-            node, index = item.data(0, Qt.ItemDataRole.UserRole)
-            self._menu(node, index, self.largest.viewport().mapToGlobal(pos))
+        self._menu([i.data(Qt.ItemDataRole.UserRole) for i in chosen_rows(self.largest, pos)],
+                   self.largest.viewport().mapToGlobal(pos))
 
-    def _block_menu(self, node: Node, index: Optional[int], global_pos) -> None:
-        self._menu(node, index, global_pos)
-
-    def _menu(self, node: Node, index: Optional[int], global_pos) -> None:
-        cmds = self.ctx.commands
-        path = node.path if index is None else node.file_path(index)
-        folder = node.path if index is None else node.path
-        menu = QMenu(self)
-        if index is None:
-            menu.addAction("Open the folder").triggered.connect(lambda: self.navigate(path))
-            menu.addAction("Show it in its folder").triggered.connect(
-                lambda: self.navigate(os.path.dirname(path.rstrip("/\\")), select=[path]))
-            menu.addAction("Rescan this folder").triggered.connect(lambda: self._rescan_now(node))
-        else:
-            menu.addAction("Open").triggered.connect(lambda: cmds.open_file(path))
-            menu.addAction("Show it in its folder").triggered.connect(lambda: self.navigate(folder, select=[path]))
-        menu.addAction("Copy path").triggered.connect(lambda: cmds.copy_path([path]))
-        menu.addSeparator()
-        menu.addAction(self.ctx.icons.symbol("trash", "user-trash"), "Move to trash").triggered.connect(
-            lambda: cmds.delete([path]))
-        menu.addAction(self.ctx.icons.symbol("delete", "edit-delete"), "Delete permanently").triggered.connect(
-            lambda: cmds.delete([path], permanent=True))
-        menu.exec(global_pos)
+    def _menu(self, items: List[Place], global_pos) -> None:
+        own = None
+        if len(items) == 1 and items[0][1] is None:
+            own = lambda menu: add(menu, "Rescan this folder", lambda: self._read_again({items[0][0]: True}),    # noqa: E731
+                                   self.ctx.icons.symbol("refresh"))
+        self.show_menu(global_pos, [file_row(node.path, True, node.size) if name is None else
+                                    file_row(node.file_path(name), False, node.size_of(name)) for node, name in items], own)
 
     # -- keeping it right after changes ------------------------------------------------------
-    def _on_fs_changed(self, paths=(), **_) -> None:
+    def changed_in(self, folders) -> None:
         """Files changed (a delete from here, a copy elsewhere...): read those folders again."""
-        if self.scan is None or self._scanning:
+        self._read_again(dict.fromkeys({self.scan.root.find(folder) for folder in folders} - {None}, False))
+
+    def _read_again(self, nodes: Dict[Node, bool]) -> None:
+        """``nodes``: folder -> with everything in it too? (One lot after the other: what is read last counts last.)"""
+        self._changed.update(nodes)
+        if self._reading_again or not self._changed:
             return
-        for path in paths:
-            node = self.scan.root.find(path)
-            if node is not None:
-                self._pending_rescans.add(node)
-        if self._pending_rescans:
-            self._rescan_timer.start()
+        scan, batch, self._changed = self.scan, self._changed, {}
+        self._reading_again = True
 
-    def _rescan_changed(self) -> None:
-        nodes, self._pending_rescans = list(self._pending_rescans), set()
-        for node in nodes:
-            self._rescan_now(node)
+        def done(changes: List[Change]) -> None:
+            self._reading_again = False
+            if scan is self.scan:
+                for change in changes:
+                    scan.put_in(change)
+                self._fill(again=True)
+            self._read_again({})
 
-    def _rescan_now(self, node: Node) -> None:
-        scan = self.scan
-        if scan is None:
-            return
-        keep = self._current_path()
+        def failed(exc: BaseException) -> None:
+            self._reading_again = False
+            self.header.set_subtitle(f"{self.root_path} · {exc}")
 
-        def done(_result) -> None:
-            if scan is not self.scan:
-                return
-            self._fill()
-            self.status_note = self._totals()
-            self.header.set_subtitle(f"{self.root_path} · {self.status_note}")
-            self._restore_current(keep)
-            self.updated()
-
-        self.ctx.runner.submit(lambda: scan.rescan(node), pool="misc", on_done=done,
-                               on_error=lambda exc: self.header.set_subtitle(f"{self.root_path} · {exc}"))
-
-    def _current_path(self) -> Optional[str]:
-        row = self.model.row_of(self.tree.currentIndex())
-        return row.path if row is not None else None
-
-    def _restore_current(self, path: Optional[str]) -> None:
-        if not path or self.scan is None:
-            return
-        node = self.scan.root.find(path)
-        if node is not None:
-            self._select(node, None)
-            return
-        folder = self.scan.root.find(os.path.dirname(path))
-        if folder is not None:
-            name = os.path.basename(path)
-            index = folder.fnames.index(name) if name in folder.fnames else None
-            self._select(folder, index)
+        self.ctx.runner.submit(lambda: [scan.read_again(node, self.while_open, below) for node, below in batch.items()],
+                               pool="misc", token=self.while_open, on_done=done, on_error=failed)

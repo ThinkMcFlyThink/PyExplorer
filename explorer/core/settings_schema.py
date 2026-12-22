@@ -217,8 +217,7 @@ PAGES: List[Page] = [
             S("utilities.usage", "Disk usage", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.duplicates", "Duplicates", "", kind="choice", options=_WINDOW_OR_TAB),
             S("utilities.checksums", "Checksums", "", kind="choice", options=_WINDOW_OR_TAB),
-            S("utilities.sync", "Sync", "", kind="choice", options=(("panels", "In place of the panels"),
-                                                                  ("window", "A window of its own")),
+            S("utilities.sync", "Sync", "", kind="choice", options=_WINDOW_OR_TAB,
               keywords="synchronise synchronize folders mirror backup"),
             S("utilities.settings", "Settings (Ctrl+,)", "", kind="choice", options=_WINDOW_OR_TAB),
             S("transfers.show_in", "Transfers (Ctrl+J)", "", kind="choice", options=_WINDOW_OR_TAB),
@@ -246,7 +245,7 @@ PAGES: List[Page] = [
         G("Extracting", (
             S("archives.conflicts", "Files that already exist", "What the Extract dialog starts with. Its preview "
               "shows each one before anything happens.", kind="choice",
-              options=(("ask", "Ask each time"), ("replace", "Replace them"), ("skip", "Skip them"),
+              options=(("ask", "Ask each time"), ("replace", "Overwrite them"), ("skip", "Skip them"),
                        ("rename", "Keep both (rename the new ones)"))),
         )),
         G("Compressing", (
@@ -332,13 +331,16 @@ PAGES: List[Page] = [
               "to read."),
             S("search.skip_folders", "Never index", "Folders to leave out, one per line.", kind="paths",
               keywords="exclude ignore"),
-            S("search.workers", "Parallel readers for network folders", "", kind="int", minimum=0, maximum=32,
+            S("search.workers", "Parallel readers for network folders", "At most.", kind="int", minimum=0, maximum=32,
               special="Automatic"),
             S("search.load_at_start", "Load the index when PyExplorer starts", "On: the first search is instant. "
-              "Off: the index takes no memory until you search (about 80 MB per million files); the first "
+              "Off: the index takes no memory until you search (about 40 MB per million files); the first "
               "search then waits a moment while it loads.", restart=True, keywords="memory ram lazy"),
-            S("search.max_index_entries", "Index size limit", "About 80 bytes of memory per item.", kind="int",
-              minimum=100_000, maximum=50_000_000, step=100_000, suffix=" items"),
+            S("search.keep_minutes", "Let go of the index after", "This long without a search or Disk usage: it leaves "
+              "memory, and the next one loads it again.", kind="int", minimum=0, maximum=1440, step=5, suffix=" min",
+              special="Never", keywords="memory ram unload"),
+            S("search.max_index_entries", "Index size limit", "About 40 bytes of memory per item, 55 while you search.",
+              kind="int", minimum=100_000, maximum=50_000_000, step=100_000, suffix=" items"),
             S("", "Update the index", "Re-read every indexed place now, in the background.", kind="action",
               button="Update now", apply="update_all_search_indexes"),
         )),
@@ -372,7 +374,8 @@ PAGES: List[Page] = [
             S("transfers.show_files", "List every file", "With a ✓ or ✗ for each."),
             S("transfers.plot", "Speed graph", "", kind="choice",
               options=(("smooth", "Smooth curve"), ("lines", "Straight lines")), keywords="plot chart"),
-            S("transfers.keep_log", "Keep the list of transfers after closing", "Saved in transfers.json."),
+            S("transfers.keep_log", "Keep the list of transfers after closing", "Saved in transfers.json, and the "
+              "files of each in the folder transfers beside it."),
         )),
     )),
     Page("history", "History", "history", "What you did to your files, and Undo (Ctrl+H).", groups=(

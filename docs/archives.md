@@ -35,18 +35,17 @@ any folder, and so does moving files in or out with cut and paste. The bar above
   several items goes into a new folder named after it, so nothing spills out.
 - *Extract to “name/”*: always into its own folder.
 - *Extract…*: choose where, whether to make a new folder, what to do with **files that
-  already exist** (ask, replace, skip, keep both), and a password if needed. The dialog
-  **previews the destination folder as it will look afterwards**: new folders and files in
-  green, folders that already exist in blue, files that will be replaced or asked about in
-  yellow, renamed ones (and their new name) in purple, skipped ones struck through.
-  Long lists are shortened ("… 120 more"); folders with conflicts are always opened, so
-  no conflict is hidden. It also says how much space is needed and how much is free.
-  What it shows is exactly what happens.
+  already exist** (ask, overwrite, skip, keep both), and a password if needed. The dialog
+  **previews the destination folder as it will look afterwards**, with what is there already in
+  between, in the words and colours every utility uses: *New*, *Overwrite*, *To decide* (you will be
+  asked) and *Skip*. The buttons above the list show only one kind. It also says how much space is
+  needed and how much is free. What it shows is exactly what *Run* does.
 
-Inside an archive, right-click selected items for *Extract…*. Extracting runs in the
-background (status bar and Activity tab, with Cancel), never writes outside the
+Inside an archive, right-click selected items for *Extract…*. Extracting is a
+[transfer](transfers.md) like a copy: it is listed there, can be paused and cancelled, and one damaged
+file doesn't stop the others. It never writes outside the
 destination (names like `../x` are refused), and goes into the History tab: Undo removes
-what was new, never anything that was already there.
+what was new, never anything that was already there. The old version of a file it overwrites isn't kept.
 
 **Compress.** Right-click files or folders:
 - *Compress to “name.zip”*: in one go, next to them, in the format from *Settings → Archives*.
@@ -57,7 +56,7 @@ what was new, never anything that was already there.
   **split** into parts of so many MB, what to **leave out** (`*.tmp; .git; node_modules`) and
   whether to include hidden files. It counts what will go in before you start, lists the
   archives made with their progress, size before → after and result, and can cancel or
-  show them. A half-made archive never stays behind.
+  show them. A half-made archive never stays behind. Any list of files can [send](send-to.md) its files here, however many.
 
 ZIP and TAR need nothing extra. 7z, RAR, ISO and the other formats, passwords and split
 archives use **7-Zip** when it is installed (free: 7-zip.org on Windows, the `7zip` or

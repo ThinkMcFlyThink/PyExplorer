@@ -87,8 +87,6 @@ def os_drives() -> List[Tuple[str, str, str]]:
                     drives.append((entry.name, entry.path, "drive"))
         except OSError:
             pass
-        return drives
-
     return drives
 
 
@@ -105,16 +103,7 @@ def _unescape(field: str) -> str:
 
 def read_mounts(proc_mounts: str = "/proc/mounts") -> List[Tuple[str, str]]:
     """[(mount point, filesystem type)] of everything mounted right now."""
-    out = []
-    try:
-        with open(proc_mounts, encoding="utf-8") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) >= 3:
-                    out.append((_unescape(parts[1]), parts[2]))
-    except OSError:
-        pass
-    return out
+    return [(point, kind) for _source, point, kind in read_mount_specs(proc_mounts)]
 
 
 def read_mount_specs(proc_mounts: str = "/proc/mounts") -> List[Tuple[str, str, str]]:

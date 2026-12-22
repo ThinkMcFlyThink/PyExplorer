@@ -72,7 +72,7 @@ def gather(entry, fs, token=None, options: Optional[Dict[str, Any]] = None) -> I
     ``options``: deep (False = General only, e.g. a cloud placeholder that
     reading would download), video_frames, text_lines."""
     options = options or {}
-    real = None if getattr(fs, "is_local", False) or not hasattr(fs, "real_path") else fs.real_path(entry.path)
+    real = None if fs.is_local else fs.real_path(entry.path)
     if real:                                          # (in the trash: a file of this computer, by another name)
         entry = FileEntry(entry.name, real, os.path.dirname(real), entry.is_dir, entry.size, entry.mtime, entry.is_link,
                           entry.hidden, entry.extra)
@@ -119,7 +119,7 @@ def gather(entry, fs, token=None, options: Optional[Dict[str, Any]] = None) -> I
             info.preview = result.preview
         info.note = result.note or info.note
         info.extra.update(result.extra)
-        if getattr(provider, "final", True):
+        if provider.final:
             break
     if not found and hints:
         info.note = hints[0]

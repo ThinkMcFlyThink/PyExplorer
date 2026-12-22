@@ -34,6 +34,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+from ..core.formatting import reason
 from ..core.platform_info import IS_MAC, IS_WINDOWS, NO_WINDOW
 from ..core.tasks import Cancelled
 
@@ -200,7 +201,7 @@ def carry_out(fs, paths: Iterable[str], change: Change, token=None,
         try:
             mode, uid, gid = fs.read_access(path)
         except OSError as exc:
-            result.errors.append(f"{fs.basename(path)}: {exc.strerror or exc}")
+            result.errors.append(f"{fs.basename(path)}: {reason(exc)}")
             return
         mode = stat_mod.S_IMODE(mode)
         wanted = new_mode(mode, is_dir, change, below)
@@ -214,7 +215,7 @@ def carry_out(fs, paths: Iterable[str], change: Change, token=None,
                 fs.set_mode(path, wanted)
         except OSError as exc:
             result.refused |= isinstance(exc, PermissionError)
-            result.errors.append(f"{fs.basename(path)}: {exc.strerror or exc}")
+            result.errors.append(f"{fs.basename(path)}: {reason(exc)}")
             return
         result.before.append((path, is_dir, mode, uid, gid))
 
@@ -235,7 +236,7 @@ def carry_out(fs, paths: Iterable[str], change: Change, token=None,
                     inside = list(fs.list_dir(folder))
                 except OSError as exc:
                     result.refused |= isinstance(exc, PermissionError)
-                    result.errors.append(f"{fs.basename(folder)}: {exc.strerror or exc}")
+                    result.errors.append(f"{fs.basename(folder)}: {reason(exc)}")
                     inside = []
                 for e in inside:
                     if e.is_link:

@@ -5,10 +5,14 @@ default, goes on when one fails, and never puts an existing file at risk.
 
 <p align="center"><img src="images/transfers.png" alt="The Transfers window during a copy: progress, speed plot and a tick per file"></p>
 
-Every paste, drag-and-drop and *copy/move to other panel* goes through PyExplorer's own
-transfer engine. Its **transfer window** opens by itself when a copy or move takes more than a second, or
+Every paste, drag-and-drop and *copy/move to other panel* goes through it, and so does everything the
+[utilities](README.md#utilities) do to files: a [sync](sync.md), an [extraction](archives.md), a [bulk rename](rename.md).
+They are all listed here, can be paused and cancelled here, and are in the [History](history-and-activity.md).
+
+Its **transfer window** opens by itself when a copy or move takes more than a second, or
 when a file fails (*Settings → Transfers → Opens by itself*: also for every one, or only for problems), and
 it never takes the keyboard away from what you are doing. Ctrl+J or *Tools → Transfers…* opens it at any time.
+A sync shows its progress in its own window instead.
 When it is done, what arrived is **selected** in the folder it went to, under the names it got
 ("photo (2).jpg" after *Keep both*), unless you selected something else there meanwhile.
 PyExplorer can't replace copies made by *other* programs.
@@ -38,13 +42,15 @@ PyExplorer can't replace copies made by *other* programs.
   in both are asked about. A file never replaces a folder, nor a folder a file.
 - **What you see:** a big progress bar, the current file, current and average speed, the time **elapsed** and the
   time **remaining**, ✓/✗ counts, a **speed plot**, Pause/Resume/Cancel, and the file list with a ✓ or ✗ per file.
+  In the bar and in a large file's row, **blue** is what is copied and **green** what is checked. Checking counts as half
+  of the work, so the percentage doesn't stand still at the end.
   Nothing moves while files go by: a path that is too long loses its start (point at it to see all of it).
   *Show: Problems* lists just what needs attention. The file list can be hidden with the *Files* checkbox.
   Double-click a file to open its folder.
 - **A transfer log.** A new copy never wipes the earlier ones. Every transfer stays listed with its
   date and time, number of files, size, average speed and result, until you press *Clear finished*.
-  The list is kept between sessions in `transfers.json`. Full file lists are saved for the newest
-  transfers, up to 50,000 rows. Failed and not-copied files are always saved.
+  The list is kept between sessions in `transfers.json`, and the files of each transfer in the folder `transfers` beside
+  it. Full file lists are saved for the newest transfers, up to 50,000 rows. Failed and not-copied files are always saved.
 - **Window or tab.** The window is the default, and it **stays open when done** (both changeable
   under *Settings → Transfers*). *Open as tab* moves it into the main window as a
   Transfers tab, **shaded like a progress bar** while copying. *Open in a window* moves it back.
@@ -53,7 +59,7 @@ PyExplorer can't replace copies made by *other* programs.
   GNOME docks / Plank through the Unity launcher API (needs PyExplorer installed with a
   `pyexplorer.desktop` file), and Cinnamon / MATE / Xfce through the XApp window hint.
 - Quitting while something is copying asks first.
-- There is one way to copy, and everything uses it: pasting, dropping, *Duplicate*, undoing a move, and
+- There is one way to copy, and everything uses it: pasting, dropping, *Duplicate*, Sync, undoing a move, and
   fetching a file from a server to open it.
 
 ## Many small files

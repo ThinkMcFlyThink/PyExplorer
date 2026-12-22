@@ -64,4 +64,4 @@ Tips for a NAS (TrueNAS and others):
 
 ---
 
-← [Pods](pods.md) · [All pages](README.md) · [Cloud files](cloud-files.md) →
+← [Send to](send-to.md) · [All pages](README.md) · [Cloud files](cloud-files.md) →

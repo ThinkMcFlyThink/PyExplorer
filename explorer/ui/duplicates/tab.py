@@ -11,27 +11,26 @@ files, in the places you choose. Tools -> Duplicates…, or right-click folders 
 The places are read like Disk usage reads a folder (shared with Search: an indexed place opens at
 once). Finding is services/duplicates.py; the pages are folders_page / files_page / merge_page.
 
-TEST BUILD: services/duplicates.CHANGES_ENABLED is off, so every button that would change files
-says what it would do instead (common.guarded); ``run_plan`` and the like are never reached.
+TEST BUILD: services/duplicates.CHANGES_ENABLED is off. The plans are shown and can't be run (changes.py), the
+other buttons say what they would do (common.guarded), and the services refuse in any case.
 """
 from __future__ import annotations
 
 import os
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QListWidget, QPushButton,
                                QStackedWidget, QTabBar, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
 from ...core.formatting import ago, human_size
-from ...core.paths import name_of
+from ...core.paths import is_inside, name_of
 from ...core.tasks import Cancelled, CancelToken, Pause
 from ...services import duplicates as dup
-from ...services.old_versions import OldVersions
-from ...services.transfer_engine import Plan
+from ...services.plan import Plan
 from .. import dialogs
 from ..utility.reading import ReadingTab
-from .common import guarded
+from .changes import ChangesDialog
 from .files_page import FilesPage
 from .folders_page import FoldersPage
 from .merge_page import MergePage
@@ -367,6 +366,20 @@ class DuplicatesTab(ReadingTab):
             self._pause.resume()
         self.files.set_running(False)
 
+    def changed_in(self, folders) -> None:
+        if self.folder_result is not None and any(is_inside(folder, p) for m in self.folder_result.matches for p in m.paths
+                                                  for folder in folders):
+            self.say_changed()
+        if self.files_result is not None:
+            self.find_gone([c.path for g in self.files_result.groups for c in g.copies if c.folder in folders], self._gone)
+
+    def _gone(self, paths) -> None:
+        """Deleted or moved since, from here or elsewhere: the other copies stay on show, with their ticks."""
+        if self.files_result is not None:
+            self.files_result.forget(paths)
+            self.files.forget()
+            self.tabs.setTabText(1, f"Files {len(self.files_result.groups):,}")
+
     # -- a match -------------------------------------------------------------------------------------
     def open_match(self, m: dup.FolderMatch) -> None:
         if m.kind == "inside":
@@ -389,20 +402,17 @@ class DuplicatesTab(ReadingTab):
 
     def remove_inner(self, m: dup.FolderMatch) -> None:
         outer, inner = m.members[0], m.members[1]
-        guarded(self, "Remove the nested copy",
-                f"Move {inner.path} to the trash ({human_size(inner.size)}). It is a copy of the rest of "
-                f"{outer.path} ({m.similarity * 100:.0f} % alike), which stays.",
-                lambda: self.run_plan("trash", inner.name, [outer.path],
-                                      lambda old: dup.trash_work(old, folders=[inner.path])))
+        ChangesDialog(self, "Remove the nested copy", "trash", inner.name, [outer.path],
+                      lambda old: dup.trash_plan(old, folders=[inner.path]),
+                      note=f"{inner.path} ({human_size(inner.size)}) is a copy of the rest of {outer.path} "
+                           f"({m.similarity * 100:.0f} % alike), which stays.").open()
 
     # -- changes (only with CHANGES_ENABLED; never in the test build) ---------------------------------------
-    # The copy engine makes them: they are listed in Transfers, with what went wrong if anything did. When
-    # it has finished, the places are read again (_transfers_changed).
-    def run_plan(self, kind: str, title: str, folders: List[str], make: Callable[[OldVersions], Plan]) -> None:
-        """A merge, or files to the trash. ``make(where the old versions go)`` -> the engine's Plan."""
-        if dup.CHANGES_ENABLED:
-            old = OldVersions(self.ctx.vfs, "trash", copy=self.ctx.transfers.copy_to)
-            self._changing = self.ctx.transfers.start_plan(kind, title, folders, lambda _t: make(old)).id
+    # The copy engine makes them: they are listed in Transfers, with what went wrong if anything did, and History
+    # can undo them. When it has finished, the places are read again (_transfers_changed).
+    def run_plan(self, kind: str, title: str, folders: List[str], plan: Plan) -> None:
+        """A merge, or files to the trash (changes.py)."""
+        self._changing = dup.carry_out(self.ctx.transfers, kind, title, folders, plan).id
 
     def move_files(self, paths: List[str], folder: str) -> None:
         if dup.CHANGES_ENABLED:
@@ -438,4 +448,5 @@ class DuplicatesTab(ReadingTab):
     def shutdown(self) -> None:
         self._stop_files()
         self.merge.shutdown()
+        self.files.shutdown()
         super().shutdown()

@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-layout-")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QHelpEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QSplitter  # noqa: E402
 
@@ -96,10 +97,20 @@ check(spin(lambda: view._preview.folder == deep and view._preview.model_.rowCoun
 view.select_paths([os.path.join(b, "in_b.txt")])
 check(spin(lambda: view._preview.folder is None), "a file: nothing on the right")
 column = parents()[-1]
-view.go_to(column.folder, os.path.join(root, "a", "in_a.txt"))
+row = column.visualRect(column.model_.index_for_path(os.path.join(root, "a", "in_a.txt")))
+way = column.visualRect(column.model_.index_for_path(b))
+plain = column.viewport().grab().toImage()
+QTest.mouseMove(column.viewport(), row.center())
+lit = column.viewport().grab().toImage()
+check(column._hover_item == 1 and lit.copy(row) != plain.copy(row) and lit.copy(way) == plain.copy(way), "the mouse over a column: the row there lights up")
+help_event = QHelpEvent(QEvent.Type.ToolTip, row.center(), column.viewport().mapToGlobal(row.center()))
+column.itemDelegate().helpEvent(help_event, column, column.cell_option(row), column.indexAt(row.center()))
+check(True, "...and it may stay there: its tooltip")
+QTest.mouseClick(column.viewport(), Qt.MouseButton.LeftButton, pos=row.center())
 check(spin(lambda: tab.path == os.path.join(root, "a") and not tab._loading
            and [e.name for e in tab.selected_entries()] == ["in_a.txt"]),
       "a click in a column on the left opens that folder, with the item selected")
+check(parents()[-1].folder == root and parents()[-1]._hover_item == -1, "...another folder is in that column now: no row is lit up until the mouse moves")
 view.select_paths([b])
 view.setFocus()
 QTest.keyClick(view, Qt.Key.Key_Right)

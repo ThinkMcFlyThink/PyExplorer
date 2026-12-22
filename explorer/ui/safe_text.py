@@ -83,7 +83,6 @@ class _TooltipGuard(QObject):
     HTML is shown here as plain text, and Qt's own handling is skipped."""
 
     def eventFilter(self, obj, event) -> bool:                 # noqa: N802 (Qt's name)
-        # Every event of the app passes through here: the first test must be cheap.
         if event.type() != _TOOLTIP or not isinstance(obj, QWidget):
             return False
         try:
@@ -94,6 +93,27 @@ class _TooltipGuard(QObject):
             return False                                        # Qt shows it as usual
         QToolTip.showText(event.globalPos(), plain_tip(text), obj)
         return True
+
+
+def _listen_when_asked(app, guard: _TooltipGuard) -> bool:
+    """The guard sees what happens only while Qt asks for a tooltip. That comes from one place: a timer of the
+    application object itself, when the mouse has rested. (Listening all the time, it was called for every event of every
+    widget, and while a thread computes each call waits for its turn: a wheel step took twice as long, and so did
+    opening a window.) False: a method on the object itself isn't called, in this PySide."""
+    asked, whole = [], type(app).event
+
+    def event(e) -> bool:
+        if e.type() != QEvent.Type.Timer:
+            asked[:] = [True]
+            return whole(app, e)
+        app.installEventFilter(guard)
+        try:
+            return whole(app, e)
+        finally:
+            app.removeEventFilter(guard)
+    app.event = event
+    app.sendEvent(app, QEvent(QEvent.Type.User))
+    return bool(asked)
 
 
 def _plain_label_init(original):
@@ -109,5 +129,6 @@ def install(app) -> None:
         return
     _installed = True
     QLabel.__init__ = _plain_label_init(QLabel.__init__)
-    app._tooltip_guard = _TooltipGuard(app)                    # (kept alive by the app)
-    app.installEventFilter(app._tooltip_guard)
+    guard = app._tooltip_guard = _TooltipGuard(app)            # (kept alive by the app)
+    if not _listen_when_asked(app, guard):
+        app.installEventFilter(guard)

@@ -37,13 +37,19 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
 from ...core.fileinfo import FileEntry
 from ...core.formatting import human_size, plural
 from ...core.paths import name_of
+from ...core.tasks import CancelToken
 from ...services import archives
 from ..columns import manage_columns
 from ..elided_label import ElidedLabel, PathLabel, WrapLabel
-from ..models.file_model import paths_from_mime
+from ..file_rows import file_row
+from ..table_rows import chosen_rows
+from ..menus import add
+from ..system_clipboard import paths_from_mime
 from ..utility.hosted import HostedPanel
 
 ID_ROLE = Qt.ItemDataRole.UserRole
+FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
+NAMED = 500                                # so many items have their name in the box, the others are counted
 
 
 def split_patterns(text: str) -> List[str]:
@@ -84,7 +90,7 @@ class CompressPanel(HostedPanel):
         super().__init__(ctx, "Make a zip, 7z or tar archive", parent=parent)
         self.sources: List[str] = []
         self._rows: Dict[int, QTreeWidgetItem] = {}
-        self._estimate_gen = 0
+        self._counting = CancelToken()     # a thread is counting what would be packed
 
         # -- the form ---------------------------------------------------------------------
         form_box = QWidget(self)
@@ -96,12 +102,14 @@ class CompressPanel(HostedPanel):
         form.addWidget(QLabel("Items", self), r, 0, Qt.AlignmentFlag.AlignTop)
         self.items = _ItemList(self)
         self.items.dropped.connect(self.add_sources)
+        self.items.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.items.customContextMenuRequested.connect(self._items_menu)
         form.addWidget(self.items, r, 1, 1, 3)
         side = QVBoxLayout()
         add = QPushButton("Add…", self)
         add.clicked.connect(self._add_dialog)
         remove = QPushButton("Remove", self)
-        remove.clicked.connect(self._remove_selected)
+        remove.clicked.connect(lambda: self._remove(self.items.selectedItems()))
         side.addWidget(add)
         side.addWidget(remove)
         side.addStretch(1)
@@ -190,6 +198,8 @@ class CompressPanel(HostedPanel):
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py).
         manage_columns(self.list, self.ctx, "compress", widths={0: 240, 1: 200, 2: 170})
         self.list.currentItemChanged.connect(lambda *_: self.refresh())
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._archive_menu)
         jl.addWidget(self.list, 1)
         detail = QHBoxLayout()
         detail.setContentsMargins(12, 0, 12, 0)
@@ -228,37 +238,48 @@ class CompressPanel(HostedPanel):
     # ==================================================================
     def set_sources(self, paths: List[str]) -> None:
         self.sources = []
-        self.items.clear()
         self.add_sources(paths)
         if paths:
             self.folder_edit.setText(os.path.dirname(paths[0].rstrip("/\\")))
             self.name_edit.setText(self.ctx.archive_ops.default_archive_name(paths))
 
     def add_sources(self, paths: List[str]) -> None:
-        for path in paths:
-            if path in self.sources or "://" in path:
-                continue
-            self.sources.append(path)
-            name = name_of(path)
-            is_dir = os.path.isdir(path)
-            icon = self.ctx.icons.folder_for(path) if is_dir else self.ctx.icons.file(FileEntry(name, path, "", False))
-            item = QListWidgetItem(icon, name)
-            item.setToolTip(path)
-            item.setData(ID_ROLE, path)
-            self.items.addItem(item)
+        self.sources = list(dict.fromkeys(self.sources + [path for path in paths if "://" not in path]))
         if self.sources and not self.folder_edit.text():
             self.folder_edit.setText(os.path.dirname(self.sources[0].rstrip("/\\")))
         if self.sources and not self.name_edit.text():
             self.name_edit.setText(self.ctx.archive_ops.default_archive_name(self.sources))
+        self._name_items()
+
+    def _name_items(self) -> None:
+        self.items.clear()
+        for path in self.sources[:NAMED]:
+            name = name_of(path)
+            is_dir = os.path.isdir(path)
+            icon = self.ctx.icons.folder_for(path) if is_dir else self.ctx.icons.file(FileEntry(name, path, "", False))
+            item = QListWidgetItem(icon, name, self.items)
+            item.setToolTip(path)
+            item.setData(ID_ROLE, path)
+            item.setData(FOLDER_ROLE, is_dir)
+        if len(self.sources) > NAMED:
+            QListWidgetItem(f"… and {len(self.sources) - NAMED:,} more", self.items).setFlags(Qt.ItemFlag.NoItemFlags)
         self._options_changed()
 
-    def _remove_selected(self) -> None:
-        for item in self.items.selectedItems():
-            path = item.data(ID_ROLE)
-            if path in self.sources:
-                self.sources.remove(path)
-            self.items.takeItem(self.items.row(item))
-        self._options_changed()
+    def _remove(self, items: List[QListWidgetItem]) -> None:
+        gone = {item.data(ID_ROLE) for item in items}
+        self.sources = [path for path in self.sources if path not in gone]
+        self._name_items()
+
+    def _items_menu(self, pos) -> None:
+        items = [self.items.itemFromIndex(row) for row in chosen_rows(self.items, pos)]
+        if items and items[0].data(ID_ROLE):                 # (not "and 1,000 more")
+            self.show_menu(self.items.viewport().mapToGlobal(pos),
+                           [file_row(item.data(ID_ROLE), item.data(FOLDER_ROLE)) for item in items],
+                           lambda menu: add(menu, "Take off the list", lambda: self._remove(items)), keep=True)
+
+    def renamed(self, old: str, new: str) -> None:
+        self.sources = [new if path == old else path for path in self.sources]
+        self._name_items()
 
     def _add_dialog(self) -> None:
         start = self.folder_edit.text() or os.path.expanduser("~")
@@ -321,27 +342,25 @@ class CompressPanel(HostedPanel):
         self._estimate_timer.start()
 
     def _estimate(self) -> None:
+        self._counting.cancel()
         if not self.sources:
             self.estimate.setText("Drop files and folders here, or use Add…")
             return
-        self._estimate_gen += 1
-        gen = self._estimate_gen
+        self._counting = token = CancelToken()
         sources, options = list(self.sources), self.options()
 
         def work():
-            items = archives.gather(sources, options)
+            items = archives.gather(sources, options, token)
             return (sum(1 for i in items if not i[2]), sum(1 for i in items if i[2]),
                     sum(i[3] for i in items if not i[2]))
 
         def done(result) -> None:
-            if gen != self._estimate_gen:
-                return
             files, folders, size = result
             left_out = " (without what is left out)" if options.exclude or not options.include_hidden else ""
             self.estimate.setText(f"{plural(files, 'file')}, {plural(folders, 'folder')}, {human_size(size)}{left_out}")
 
         self.estimate.setText("Counting…")
-        self.ctx.runner.submit(work, pool="misc", on_done=done, on_error=lambda exc: self.estimate.setText(str(exc)))
+        self.ctx.runner.submit(work, pool="misc", token=token, on_done=done, on_error=lambda exc: self.estimate.setText(str(exc)))
 
     def _go(self) -> None:
         if not self.sources:
@@ -360,7 +379,7 @@ class CompressPanel(HostedPanel):
     # The archives made (refresh() is called on a timer while one runs)
     # ==================================================================
     def refresh(self) -> None:
-        records = self.ctx.compress_ui.records if getattr(self.ctx, "compress_ui", None) else []
+        records = self.ctx.compress_ui.records if self.ctx.compress_ui is not None else []
         pal = self.ctx.theme.palette
         alive = set()
         for rec in records:
@@ -398,6 +417,15 @@ class CompressPanel(HostedPanel):
         self.cancel_btn.setEnabled(rec.running)
         self.show_btn.setEnabled(not rec.running and bool(rec.created))
 
+    def _archive_menu(self, pos) -> None:
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        self.list.setCurrentItem(item)
+        rec = self.current_record()
+        self.show_menu(self.list.viewport().mapToGlobal(pos), [file_row(path) for path in rec.created],
+                       (lambda menu: add(menu, "Cancel", self._cancel)) if rec.running else None)
+
     def current_record(self):
         item = self.list.currentItem()
         if item is None:
@@ -416,7 +444,7 @@ class CompressPanel(HostedPanel):
             self.ctx.commands.open_location(os.path.dirname(rec.created[0]))
             tab = self.ctx.commands.active_tab()
             if tab is not None:
-                tab._select_after_load = list(rec.created)
+                tab.select_when_listed(rec.created)
 
     def _clear(self) -> None:
         self.ctx.compress_ui.clear_finished()

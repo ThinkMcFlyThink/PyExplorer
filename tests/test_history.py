@@ -1,6 +1,6 @@
 """Tests for the History tab's engine: core/file_history.py (records, budget, saving)
 and FileOperations recording + undo. No GUI. Run:  python tests/test_history.py"""
-import os, sys, time, tempfile, json
+import os, sys, threading, time, tempfile, json
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp()
 os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()                         # keep the real trash clean
@@ -42,8 +42,9 @@ assert [r.id for r in h2.records()] == [r2.id, r1.id] and h2.get(r1.id).undone, 
 
 # partly undone, by (src, dst) pairs
 r3 = h.record("rename", [{"src": "/b/1", "dst": "/b/2"}, {"src": "/b/3", "dst": "/b/4"}])
-h.mark_undone_pairs(r3.id, [("/b/3", "/b/4")])
-assert r3.partly_undone and r3.pending() == [0]
+assert r3.counts() == (2, 0) and not r3.partly_undone and not r3.undone
+h.mark_undone(r3.id, [1])
+assert r3.partly_undone and r3.pending() == [0] and r3.counts() == (1, 1), "what it counted before is forgotten"
 
 # blocked items never count as pending
 r4 = h.record("move", [{"src": "/c/1", "dst": "/d/1", "blocked": "Merged"}, {"src": "/c/2", "dst": "/d/2"}])
@@ -85,10 +86,10 @@ disp = UIDispatcher(lambda ms, fn: None)
 runner = TaskRunner(disp)
 bus = EventBus()
 jobs = JobManager(disp, bus)
-vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json")), bus), CredentialsProvider())
+vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json"))), CredentialsProvider())
 hist = FileHistory(None)
 answers = {"choice": ("rename", True)}
-record = lambda kind, items: disp.post(hist.record, kind, items)
+record = lambda *what: disp.post(hist.record, *what)
 engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s, d: answers["choice"],
                         lambda folders: None, record, lambda event, t: None)
 ops = FileOperations(vfs, runner, jobs, lambda t, e: print("ERR", t, e), lambda folders: None, record, engine.copy_to)
@@ -234,6 +235,26 @@ rec = hist.record("trash", [{"src": P("d", "gone.txt"), "dst": None, "bin": tras
 write(P("d", "gone.txt"), "a newer one")
 assert "already back" in undo(rec)[0] or "again" in undo(rec)[0]
 assert open(P("d", "gone.txt")).read() == "a newer one" and rec.pending() == [0]
+
+# -- one that fails doesn't stop the others; what went wrong is told in the end, once
+told = []
+report, ops._report_errors = ops._report_errors, lambda title, errors: told.append(errors)
+for n in range(4):
+    write(P("e", f"{n}.txt"))
+count = run(lambda cb: ops.delete([P("e", "0.txt"), P("e", "not there"), P("e", "2.txt"), P("e", "not there either")], permanent=True, on_done=cb))
+assert count == 2 and sorted(os.listdir(P("e"))) == ["1.txt", "3.txt"]
+assert len(told) == 1 and [line.split(":")[0] for line in told[0]] == ["not there", "not there either"] and "No such file" in told[0][0], told
+assert [it["src"] for it in latest().items] == [P("e", "0.txt"), P("e", "2.txt")]
+before, holding = len(hist), threading.Event()
+for _ in range(runner.POOL_SIZES["ops"]):                                  # (every thread for it is busy)
+    runner.submit(holding.wait, 5, pool="ops")
+got = []
+job = ops.delete([P("e", "1.txt"), P("e", "3.txt")], permanent=True, on_done=got.append)
+job.token.cancel()
+holding.set()
+pump_until(lambda: got)
+assert got == [0] and sorted(os.listdir(P("e"))) == ["1.txt", "3.txt"] and len(hist) == before and len(told) == 1, "cancelled before it began: nothing happens"
+ops._report_errors = report
 
 # -- failures are not recorded as done
 before = len(hist)

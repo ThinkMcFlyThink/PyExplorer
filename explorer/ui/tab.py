@@ -2,21 +2,18 @@
 BrowserTab - one tab: navigation row (back/forward/up, breadcrumbs, a Search button),
 the instant-filter bar, and the file view.
 
-It is the "controller" for its folder: it asks the scanner for entries,
-keeps them in a FolderModel (core, plain Python: sorting + filtering), and
-hands the finished list to a Qt FileModel that the current view displays.
+It is the "controller" for its folder: it has the scanner read it, keeps what
+comes in a FolderModel (core, plain Python: order and filter), and hands the
+rows to a Qt FileModel that the current view displays (ui/views/host.py).
 Views never load files themselves, so view modes can be swapped any time.
 
-Loading is streamed and never blocks:
-  * entries arrive in batches from a worker thread;
-  * batches are merged at most every ~50 ms (adaptive), so a 100k-file folder
-    shows its first files instantly and stays scrollable while loading;
-  * filtering huge lists happens in a worker thread too.
+Loading is streamed and never blocks: the thread that reads the folder also puts
+the files in order. A folder of 100,000 shows its first ones instantly, more of
+them now and then, and can be scrolled meanwhile.
 """
 from __future__ import annotations
 
 import os
-import time
 from typing import List, Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -24,13 +21,16 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QStyle, QToolButton,
                                QVBoxLayout, QWidget)
 
+from ..core import pace
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
-from ..core.folder_model import FolderModel, filter_entries
+from ..core.folder_model import FolderModel, How, Listing
 from ..core.formatting import human_size, plural
 from ..core.grouping import NONE
 from ..core.history import History
+from ..core.paths import folder_key
 from ..core.platform_info import home
+from ..core.pods import is_marked
 from ..core.query import safe_compile
 from ..services.git import CHANGED
 from ..vfs.tagged import is_tag_path
@@ -39,9 +39,10 @@ from .breadcrumb import BreadcrumbBar
 from .git_marks import branch_note
 from .models.file_model import FileModel
 from .place_bar import PlaceBar, place_for
+from .qt_bridge import qt_schedule
 from .views.host import ViewHost
 
-ASYNC_FILTER_THRESHOLD = 25_000
+
 def _tool_button(icon: QIcon, tip: str, callback, parent) -> QToolButton:
     b = QToolButton(parent)
     b.setIcon(icon)
@@ -70,8 +71,12 @@ class _KeyFilter(QObject):
 
 
 class BrowserTab(ViewHost, QWidget):
+    is_utility = False                     # (see ui/utility/base.py)
+    KIND = ""
+    progress = None
+
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
-        super().__init__()
+        super().__init__(panel.home)
         state = dict(state or {})
         self.ctx = ctx
         self.panel = panel
@@ -79,8 +84,7 @@ class BrowserTab(ViewHost, QWidget):
         self.history = History.from_dict(state.get("history"))
         if self.history.current is None:
             self.history.current = self.path
-        s = ctx.settings
-        self.listing = FolderModel(*self.sort_order(), show_hidden=s.get("view.show_hidden"))
+        self.listing = FolderModel(show_hidden=ctx.settings.get("view.show_hidden"), groups=self.groups(), **self._order())
         self.qmodel = FileModel(ctx, self)
         self.qmodel.loader = self.load_children
         self.qmodel.prepare = self.prepare_children
@@ -93,18 +97,17 @@ class BrowserTab(ViewHost, QWidget):
         self.view = None
         self.view_mode: Optional[str] = None
         self._view_state: dict = state.get("view_state") or {}
+        # What waits for the folder to be read and on show (_settle):
         self._restore: Optional[dict] = {"selection": state.get("selection") or [], "top": state.get("top")}
         self._select_after_load: Optional[List[str]] = None
-        self._scan_token = None
-        self._incoming: List[FileEntry] = []
-        self._first_batch = True
-        self._soft = False
-        self._quiet = False                    # this re-read is because files changed: don't say "loading"
+        self._place: Optional[int] = None      # the row the keyboard was at
         self._loading = False
-        self._flush_pending = False
-        self._flush_cost = 0.0
-        self._scan_id = 0
+        self._new_folder = False               # another one than the one on show...
+        self._arrived = True                   # ...of which something is on show now
+        self._soft = False                     # read again: what is on show stays until all has been read
+        self._quiet = False                    # ...because files changed: don't say "loading"
         self._refresh_again = False
+        self._slow = QTimer(self, singleShot=True, interval=150, timeout=self._clear_if_slow)
 
         self._build()
         bus = ctx.bus
@@ -219,6 +222,9 @@ class BrowserTab(ViewHost, QWidget):
             return (*s.get("view.trash_sort", ["deleted", True]), False)
         return s.get("view.sort_key"), s.get("view.sort_reverse"), s.get("view.folders_first")
 
+    def _order(self) -> dict:
+        return dict(zip(("sort_key", "reverse", "folders_first"), self.sort_order()))
+
     def group_by(self) -> str:
         return NONE if self.path in ("computer://", "tag:///") else super().group_by()      # (the drives; the list of tags)
 
@@ -226,8 +232,7 @@ class BrowserTab(ViewHost, QWidget):
         return "trash" if self.path == TRASH else "tag" if is_tag_path(self.path) else ""
 
     def focus_view(self) -> None:
-        if self.view is not None:
-            self.view.setFocus()
+        self.view.setFocus()
 
     # ======================================================================
     # Properties used by the panel / tab bar / commands
@@ -270,10 +275,8 @@ class BrowserTab(ViewHost, QWidget):
             return None
         return self.path
 
-    search_mode = False       # True only in the Search tab (it shows a Location column)
-
     def selected_entries(self) -> List[FileEntry]:
-        return self.view.selected_entries() if self.view else []
+        return self.view.selected_entries()
 
     def summary(self) -> str:
         # Files changed here (a copy into this folder...): the folder is re-read behind the
@@ -281,8 +284,7 @@ class BrowserTab(ViewHost, QWidget):
         loading = self._loading and not self._quiet
         if loading and self.listing.total == 0:
             return "Loading…"
-        count = self.listing.total if self.listing.needs_filter else len(self.listing.visible)
-        text = plural(count, 'item')
+        text = plural(len(self.listing.now.visible), 'item')
         if self.filter_text:
             text += f" (filtered from {self.listing.total:,})"
         elif self.changes_only:
@@ -326,18 +328,16 @@ class BrowserTab(ViewHost, QWidget):
             if self.changes_only and self.ctx.git.repo_of(path) is None:
                 self.changes_only = False          # (what is on show keeps it until the new folder is read)
             self.qmodel.clear_children()
-            if hasattr(self.view, "reset_tree"):
-                self.view.reset_tree()
+            self.view.on_navigate()
             self._view_state = {}
-            if self.view is not None and was_computer != path.startswith("computer://"):
+            if was_computer != path.startswith("computer://"):
                 self.view.apply_zoom()          # the Computer view's rows have room for usage bars
             if was_place != self._place_kind():    # (the trash and tags have columns of their own)
                 self.qmodel.set_entries([])
-                self.listing.reset()
                 self._update_columns()
-                self.listing.set_sort(*self.sort_order())
-                if hasattr(self.view, "update_sort_indicator"):
-                    self.view.update_sort_indicator()
+                self.listing.change(**self._order())
+                self.listing.reset()
+                self.view.update_sort_indicator()
             self.place_bar.show_place(place_for(self))
             self.breadcrumb.set_note(branch_note(self))
         self.breadcrumb.set_path(path)
@@ -373,7 +373,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_drive_usage(self, path: str = "", **_) -> None:
         """The Computer view shows how full each drive is: repaint when a number arrives."""
-        if self.path.startswith("computer://") and self.view is not None:
+        if self.path.startswith("computer://"):
             if not path:                        # bars switched on or off: the rows change height
                 self.view.apply_zoom()
             self.view.viewport().update()
@@ -396,12 +396,11 @@ class BrowserTab(ViewHost, QWidget):
         return folder == self.path or (self.view_mode == "tree" and folder in self.qmodel.loaded_folders())
 
     def load_children(self, path: str, callback) -> None:
-        def arrived(entries) -> None:
+        def arrived(listing) -> None:
             self.ctx.git.look(path)                       # (a repository of its own, perhaps)
-            callback(entries)
+            callback(listing)
             wanted = self._select_after_load
-            if wanted and not self._loading and self.view is not None and \
-                    all(self.qmodel.index_for_path(p).isValid() for p in wanted):
+            if wanted and not self._loading and all(self.qmodel.index_for_path(p).isValid() for p in wanted):
                 self._select_after_load = None           # (what was waited for is in this sub-folder)
                 self.view.select_paths(wanted)
         super().load_children(path, arrived)
@@ -412,8 +411,7 @@ class BrowserTab(ViewHost, QWidget):
         paths = list(paths)
         if not paths:
             return
-        if self.view is not None and not self._loading and \
-                all(self.qmodel.index_for_path(p).isValid() for p in paths):
+        if not self._loading and all(self.qmodel.index_for_path(p).isValid() for p in paths):
             self.view.select_paths(paths)
             return
         self._select_after_load = paths
@@ -429,8 +427,7 @@ class BrowserTab(ViewHost, QWidget):
                 self.refresh(soft=True, quiet=True)
         elif folder in self.qmodel.loaded_folders():
             self.qmodel.reload_children(folder)
-        if hasattr(self.view, "on_folder_changed"):
-            self.view.on_folder_changed(folder)          # (the Columns view's other columns)
+        self.view.on_folder_changed(folder)
 
     def _update_nav_buttons(self) -> None:
         self.btn_back.setEnabled(self.history.can_back())
@@ -444,108 +441,101 @@ class BrowserTab(ViewHost, QWidget):
     # Loading (streaming)
     # ======================================================================
     def _start_scan(self, soft: bool = False, new_folder: bool = False, quiet: bool = False) -> None:
-        if self._scan_token:
-            self._scan_token.cancel()
-        self.listing.set_pinned(self.ctx.pins.names_in(self.path))        # pinned items come first
         self._update_nav_buttons()
-        self._scan_id += 1
-        scan_id = self._scan_id
-        self._soft = soft
-        self._quiet = soft and quiet
-        self._first_batch = True
-        self._incoming = []
-        self._loading = True
-        self._new_folder = new_folder
-        if not soft:
-            # Keep showing the old folder for a moment; if the new one is slow,
-            # clear it and say "Loading…" (avoids flicker on fast folders).
-            def clear_if_slow() -> None:
-                if scan_id == self._scan_id and self._first_batch and self._loading:
-                    self._reset_listing()
-                    self._set_message("Loading…")
-                    self.qmodel.set_entries([])
-                    self._publish_selection()
-            QTimer.singleShot(150, clear_if_slow)
-        self._scan_token = self.ctx.scanner.scan(self.path, self._on_batch, self._on_scan_done, self._on_scan_error)
+        pinned = self.ctx.pins.names_in(self.path)
+        if pinned != self.listing.how.pinned:
+            self.listing.change(pinned=pinned)
+        self._soft, self._quiet = soft, soft and quiet
+        self._new_folder, self._arrived, self._loading = new_folder, False, True
+        if new_folder:
+            self._place = None
+        arrivals = self.arrivals(self._how, None if soft else self._on_part, 0.04, self.listing.all_entries if self._quiet else None)
+        if soft:
+            self._slow.stop()
+        else:
+            self._slow.start()
+        self.ctx.scanner.scan(self.path, arrivals, self._on_scan_done, self._on_scan_error)
         self._publish_selection()
 
-    def _on_batch(self, batch: List[FileEntry]) -> None:
-        self._incoming.extend(batch)
-        if self._soft:
-            return                              # soft refresh: swap everything in at the end
-        if self._first_batch:
-            self._first_batch = False
-            self._reset_listing()
+    def _clear_if_slow(self) -> None:
+        """The old folder stays on show for a moment, so that nothing flickers; if the new one takes longer, it goes."""
+        if self._loading and not self._arrived:
+            self._leave_folder()
+            self.listing.reset()
+            self.qmodel.set_entries([])
+            self._set_message("Loading…")
+            self._publish_selection()
+
+    def _how(self) -> How:
+        """(Any thread) How the folder being read is to be listed: without the filter of the one that is still on show."""
+        how, leaving = self.listing.how, self._leaving_filter
+        return how._replace(query=None if leaving else how.query, only=how.only if self.changes_only else None)
+
+    def _leave_folder(self) -> None:
+        """What is on show goes, and with it the filter it had."""
+        self.listing.how, self._leaving_filter = self._how(), False
+
+    def _on_part(self, listing: Listing) -> None:
+        """What has been read so far - of a large folder, or a slow one."""
+        first, self._arrived = not self._arrived, True
+        if first:
+            self._leave_folder()
             self._set_message("")
-            if self._new_folder and self.view is not None:
-                self.qmodel.set_entries([])     # new folder: start at the top, no old selection
-        self._schedule_flush()
+        self.take_list(listing, others=first and self._new_folder)
 
-    def _schedule_flush(self) -> None:
-        if not self._flush_pending:
-            self._flush_pending = True
-            # Back off when merging is slow, so the window stays responsive (only really
-            # happens in Tree view with 100,000+ items) - and as the folder grows: each update
-            # sorts and filters everything so far, and a 50,000-item folder showing every 40 ms
-            # did that about 90 times. 10 ms more per 1,000 items: ~15 updates for it, while a
-            # normal folder still shows up at once.
-            delay = min(3000, max(40, int(self._flush_cost * 3000), self.listing.total // 100))
-            QTimer.singleShot(delay, self._flush)
-
-    def _flush(self) -> None:
-        self._flush_pending = False
-        if not self._incoming:
-            return
-        started = time.perf_counter()
-        batch, self._incoming = self._incoming, []
-        self.listing.add(batch)
-        self._push_to_view()
-        if self.view_mode == "tree" and self.view is not None:
-            self.view.doItemsLayout()          # tree layout cost is per row: include it in the measurement
-        self._flush_cost = time.perf_counter() - started
-
-    def _on_scan_done(self, count: int) -> None:
+    def _on_scan_done(self, listing: Optional[Listing]) -> None:
+        """All of it. (None: read again, and it is as it was.)"""
         self._loading = False
-        batch, self._incoming = self._incoming, []
         # What has the keyboard's place may be gone now (moved away, deleted): its neighbour gets it.
-        place = self.view.cursor_place() if self._soft and self.view is not None else None
-        if self.ctx.pods is not None and self.ctx.vfs.resolve(self.path).is_local:
-            # A Pod made elsewhere, or moved: its marker says so (core/pods.py).
-            self.ctx.pods.notice(self.path, [e.name for e in batch] if (self._soft or self._first_batch)
-                                 else [e.name for e in self.listing.all_entries] + [e.name for e in batch])
-        if self._soft or self._first_batch:
-            self._reset_listing(batch)
-        elif batch:
-            self.listing.add(batch)
-        self._first_batch = False
-        if self.listing.generation != getattr(self, "_pushed_gen", None):     # skip a pointless refresh
-            self._push_to_view(sync=self.listing.total <= ASYNC_FILTER_THRESHOLD)
+        place = self.view.cursor_place() if self._soft else None
+        self._place = place if place is not None else self._place
+        if listing is not None:
+            self._on_part(listing)
+        elif self.listing.ready:
+            self._refresh_look()                 # (the rows stay)
+            self._list_shown()
+        else:
+            self.update_list()
         self._set_message(self._empty_message())
+        self.ctx.watcher.forget(self.path)
+        self.ctx.tagging.look(self.path, self.listing.all_entries, self._arrivals.token)      # (tags other programs gave)
+        self.ctx.git.look(self.path, again=self._soft)
+        self._look_for_pod(self.path)
+        if self._refresh_again:
+            self._refresh_again = False
+            self.refresh(soft=True, quiet=True)
+
+    def _look_for_pod(self, path: str) -> None:
+        """Is this a Pod we don't know yet?"""
+        pods = self.ctx.pods
+        if pods is not None and not pods.is_pod(path) and self.ctx.vfs.resolve(path).is_local:
+            self.ctx.runner.submit(is_marked, path, on_done=lambda yes: pods.add(path) if yes else None)
+
+    def _list_shown(self) -> None:
+        if not self._loading:
+            self._settle()
+        self._publish_selection()
+
+    def _settle(self) -> None:
+        """The folder has been read and is on show: now what waited for that can be selected."""
         restore, self._restore = self._restore, None
-        if restore and self.view is not None:
+        place, self._place = self._place, None
+        if restore:
             if restore.get("selection"):
                 self.view.select_paths(restore["selection"], scroll=False)
             if restore.get("top"):
                 self.view.scroll_to_path(restore["top"])
-        if self._select_after_load and self.view is not None:
+        if self._select_after_load:
             wanted = self._select_after_load
             missing = [p for p in wanted if not self.qmodel.index_for_path(p).isValid()]
             if missing and self._in_open_folder(missing):
-                pass                                     # an open folder in the tree, read next: load_children
-            else:
-                self.view.select_paths(wanted)
-                # (read again straight after - files were still arriving: wait for them)
-                if not (self._refresh_again and missing):
-                    self._select_after_load = None
-        elif place is not None and self.view is not None and not self.view.currentIndex().isValid():
+                return                                   # an open folder in the tree, read next: load_children
+            self.view.select_paths(wanted)
+            # (read again straight after - files were still arriving: wait for them)
+            if not (self._refresh_again and missing):
+                self._select_after_load = None
+        elif place is not None and not self.view.currentIndex().isValid():
             self.view.put_cursor(place)
-        self.ctx.watcher.forget(self.path)
-        self.ctx.tagging.look(self.path, self.listing.all_entries)        # (tags other programs gave)
-        self.ctx.git.look(self.path, again=self._soft)
-        self._publish_selection()
-        if self._refresh_again:
-            self._refresh_again = False
-            self.refresh(soft=True, quiet=True)
 
     def _in_open_folder(self, paths: List[str]) -> bool:
         fs = self.ctx.vfs.resolve(self.path)
@@ -554,28 +544,17 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_scan_error(self, exc: BaseException) -> None:
         self._loading = False
-        self._reset_listing()
+        self._leave_folder()
+        self.listing.reset()
         self.qmodel.set_entries([])
         self._set_message(f"Cannot open this location\n\n{exc}")
         self._publish_selection()
 
-    def _push_to_view(self, sync: bool = False) -> None:
-        if not sync and self.listing.needs_filter and self.listing.total > ASYNC_FILTER_THRESHOLD:
-            gen = self.listing.generation
-            self.ctx.runner.submit(filter_entries, *self.listing.snapshot(), pool="misc",
-                                   on_done=lambda visible: self._filtered(visible, gen))
-            return
-        self.show_entries(self.listing.visible)
-        self._pushed_gen = self.listing.generation
-        self._show_message_if_empty()
-        self._publish_selection()
-
-    def _filtered(self, visible: List[FileEntry], gen: int) -> None:
-        if self.listing.set_visible(visible, gen):
-            self.show_entries(visible)
-            self._pushed_gen = gen
-            self._show_message_if_empty()
-            self._publish_selection()
+    def _rearrange(self, **how) -> None:
+        """Another filter..., and what to say if nothing is left."""
+        self.arrange_list(**how)
+        if not self._loading:
+            self._set_message(self._empty_message())
 
     def _empty_message(self) -> str:
         """What to say when nothing is shown."""
@@ -600,27 +579,15 @@ class BrowserTab(ViewHost, QWidget):
     # Global setting changes
     # ======================================================================
     def _on_hidden_changed(self, value: bool) -> None:
-        self.listing.set_show_hidden(value)
-        self._push_to_view()
-        if not self._loading:
-            self._set_message(self._empty_message())
+        self._rearrange(show_hidden=value)
 
     def _on_pins_changed(self, folders=(), **_) -> None:
         """Something was pinned or unpinned: re-sort if it is here (or in an open tree folder)."""
-        from ..core.paths import folder_key
         keys = {folder_key(f) for f in folders}
-        here = folder_key(self.path) in keys
-        inside = [p for p in self.qmodel.loaded_folders() if folder_key(p) in keys]
-        if not here and not inside:
-            if hasattr(self.view, "on_folder_changed"):
-                for f in folders:
-                    self.view.on_folder_changed(f)          # (the Columns view's other columns)
-            return
-        self.listing.set_pinned(self.ctx.pins.names_in(self.path))
-        self._push_to_view(sync=True)
-        if hasattr(self.view, "on_folder_changed"):
-            for f in folders:
-                self.view.on_folder_changed(f)
+        if any(folder_key(p) in keys for p in (self.path, *self.qmodel.loaded_folders())):
+            self.arrange_list(pinned=self.ctx.pins.names_in(self.path))
+        for f in folders:
+            self.view.on_folder_changed(f)
 
     def _on_tags_changed(self, paths=None, **_) -> None:
         if is_tag_path(self.path):
@@ -630,7 +597,7 @@ class BrowserTab(ViewHost, QWidget):
         if "tag:" in self.filter_text.lower():                  # (what it shows may be another now)
             self._on_filter_typed(self.filter_text)
         if self.group_by() == "tags":
-            self.show_entries(self.listing.visible)
+            self.arrange_list(groups=self.groups())
         self._refresh_look()
 
     def _on_git_changed(self, **_) -> None:
@@ -641,14 +608,7 @@ class BrowserTab(ViewHost, QWidget):
                 self.set_changes_only(False)
                 return
             self.place_bar.show_place(place_for(self))
-            shown = None if self.listing.needs_filter or self.qmodel.loaded_folders() else self.listing.visible
-            self.listing.set_only(self._is_changed)
-            if shown is not None and self.listing.total <= ASYNC_FILTER_THRESHOLD and self.listing.visible == shown:
-                self._pushed_gen = self.listing.generation      # (the same files: nothing to disturb)
-            else:
-                self._push_to_view()
-                if not self._loading:
-                    self._set_message(self._empty_message())
+            self._rearrange(only=self._is_changed)
         self._refresh_look()
 
     def _is_changed(self, entry: FileEntry) -> bool:
@@ -657,30 +617,18 @@ class BrowserTab(ViewHost, QWidget):
     def set_changes_only(self, on: bool) -> None:
         """Git: show only what changed since the last commit."""
         self.changes_only = on
-        self.listing.set_only(self._is_changed if on else None)
         self.place_bar.show_place(place_for(self))
-        self._push_to_view()
-        if not self._loading:
-            self._set_message(self._empty_message())
+        self._rearrange(only=self._is_changed if on else None)
         self.ctx.actions.sync_checks()
 
     def _on_sort_changed(self, key: str = "", reverse: bool = False, folders_first: bool = True) -> None:
-        self.listing.set_sort(*self.sort_order())
-        self._push_to_view()
+        self.arrange_list(**self._order())
 
     def _on_setting_changed(self, key: str, value=None) -> None:
-        if key == "view.visible_columns":
-            self._update_columns()
-            if self.view is not None and hasattr(self.view, "place_name"):
-                self.view.place_name()               # (Name moved, the others not: no new model columns)
-        elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow") and self.view is not None:
-            self.view.apply_zoom()
-        elif key.startswith("thumbnails.") and self.view is not None:
-            self.view.viewport().update()             # (a kind of thumbnail switched on or off)
-        elif key == "view.alternate_rows" and self.view is not None and self.view_mode in ("details", "tree"):
-            self.view.setAlternatingRowColors(bool(value))
-        elif key == "appearance.system_icons":
+        if key == "appearance.system_icons":
             self._refresh_look()
+        else:
+            self.show_setting(key, value)
 
     # ======================================================================
     # Instant filter
@@ -710,15 +658,6 @@ class BrowserTab(ViewHost, QWidget):
         self.filter_bar.hide()
         self._leaving_filter = True
 
-    def _reset_listing(self, entries=()) -> None:
-        """What was listed goes - and with it the filter of the folder we left, if any."""
-        if self._leaving_filter:
-            self._leaving_filter = False
-            self.listing.set_query(None)
-        if not self.changes_only and self.listing.only is not None:
-            self.listing.set_only(None)
-        self.listing.reset(entries)
-
     def toggle_filter(self) -> None:
         if self.filter_bar.isVisible():
             self.hide_filter()
@@ -729,10 +668,7 @@ class BrowserTab(ViewHost, QWidget):
         self.filter_text = text
         self._leaving_filter = False
         text = text.strip()
-        self.listing.set_query(safe_compile(text) if text else None)
-        self._push_to_view()
-        if not self._loading:
-            self._set_message(self._empty_message())
+        self._rearrange(query=safe_compile(text) if text else None)
 
     # ======================================================================
     # View host callbacks (see ui/views/base.py)
@@ -769,8 +705,7 @@ class BrowserTab(ViewHost, QWidget):
             now, reverse = self.sort_order()[:2]
             self.ctx.settings.set("view.trash_sort", [column, not reverse if column == now else column == "deleted"])
             self._on_sort_changed()
-            if hasattr(self.view, "update_sort_indicator"):
-                self.view.update_sort_indicator()
+            self.view.update_sort_indicator()
         else:
             self.ctx.commands.set_sort(column)
 
@@ -778,21 +713,22 @@ class BrowserTab(ViewHost, QWidget):
     # Session state
     # ======================================================================
     def get_state(self) -> dict:
-        view_state = (self.view.get_state() if self.view is not None else None) or self._view_state
+        view_state = self.view.get_state() or self._view_state
         return {
             "path": self.path,
             "history": self.history.to_dict(),
             "selection": [e.path for e in self.selected_entries()][:500],
-            "top": self.view.top_path() if self.view is not None else None,
+            "top": self.view.top_path(),
             "view_state": view_state,
         }
 
     def shutdown(self) -> None:
         """Called before the tab is closed: stop background work and listeners."""
-        if self._scan_token:
-            self._scan_token.cancel()
+        self.stop_reading()
+        if self._at_work is not None:
+            self._at_work.cancel()
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []
-        if self.view is not None:
-            self.view.detach_model()
+        self.view.detach_model()
+        pace.tidy(qt_schedule)

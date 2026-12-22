@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Iterable, Set
+from typing import Iterable, List, Set, Tuple
 
 from .events import EventBus, Topics
 from .paths import folder_key, hide
@@ -38,6 +38,18 @@ def write_marker(folder: str) -> None:
     hide(marker)
 
 
+def original(item: str) -> str:
+    """What an item of a Pod leads to. (One saved straight into the Pod: itself.)"""
+    folder, name = os.path.split(item)
+    leads_to = os.path.realpath(item)
+    return item if leads_to == os.path.join(os.path.realpath(folder), name) else leads_to
+
+
+def is_marked(folder: str) -> bool:
+    """(Asks the disk.) A Pod made elsewhere, or moved, isn't in the list of those we know: its marker says so."""
+    return os.path.lexists(os.path.join(folder, MARKER))
+
+
 class Pods:
     def __init__(self, store: JsonStore, bus: EventBus) -> None:
         self._store = store
@@ -49,6 +61,10 @@ class Pods:
 
     def all(self) -> list:
         return sorted(self._pods)
+
+    def originals(self, paths: Iterable[str]) -> List[str]:
+        """For who reads files, wherever they are: what the items of a Pod lead to, and the other paths as they are."""
+        return [original(path) if self.is_pod(os.path.dirname(path)) else path for path in paths]
 
     def add(self, path: str) -> None:
         key = folder_key(path)
@@ -64,21 +80,22 @@ class Pods:
             self._save()
             self._bus.publish(Topics.PODS_CHANGED, path=path)
 
-    def rename(self, old: str, new: str) -> None:
-        """A Pod was renamed or moved in PyExplorer (or a folder holding Pods was)."""
-        old_key, new_key = folder_key(old), folder_key(new)
-        moved = {p for p in self._pods if p == old_key or p.startswith(old_key + os.sep)}
-        if not moved:
+    def renamed(self, pairs: Iterable[Tuple[str, str]]) -> None:
+        """Pods (or folders that hold some) have other names now: (old, new)."""
+        if not self._pods:
             return
-        self._pods -= moved
-        self._pods |= {new_key + p[len(old_key):] for p in moved}
-        self._save()
-        self._bus.publish(Topics.PODS_CHANGED, path=new)
-
-    def notice(self, folder: str, names: Iterable[str]) -> None:
-        """A folder was listed: if it holds the marker, it is a Pod (made elsewhere, or moved)."""
-        if MARKER in names and not self.is_pod(folder):
-            self.add(folder)
+        names = {folder_key(old): new for old, new in pairs}
+        moved = {}
+        for pod in self._pods:
+            above = pod
+            while above not in names and above != os.path.dirname(above):
+                above = os.path.dirname(above)
+            if above in names:
+                moved[pod] = folder_key(names[above]) + pod[len(above):]
+        if moved:
+            self._pods = {moved.get(pod, pod) for pod in self._pods}
+            self._save()
+            self._bus.publish(Topics.PODS_CHANGED, path=next(iter(moved.values())))
 
     def _save(self) -> None:
         self._store.save(sorted(self._pods))

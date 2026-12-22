@@ -20,7 +20,7 @@ The pieces:
                       utilities: Disk usage, History, Activity, Rename, Transfers, Compress):
                       sections are moved and hidden in the header, the model never changes.
                       Saved per list in the settings, under "lists.<key>".
-    manage_columns()  sets a list up with a ColumnManager
+    manage_columns()  sets a list up with a ColumnManager (and has its cells drawn the quick way: views/cells.py)
 
 The file views (Details / Tree) choose their columns in the MODEL (one set for every view,
 "view.visible_columns"); they use the same list, popup and header set-up through
@@ -33,18 +33,19 @@ loop of its own, which a pop-up (it closes when the mouse "leaves" it) doesn't s
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractItemModel, QEvent, QModelIndex, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtCore import QAbstractItemModel, QItemSelectionModel
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QListWidget,
-                               QListWidgetItem, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHeaderView, QLabel, QListWidget, QListWidgetItem,
+                               QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
-from ..core.sorting import natural_key
+from ..core.sorting import in_steps, natural_key
 
-from .views.header import column_header, match_file_view_header
+from .views.cells import LEFT_MIDDLE, RIGHT_MIDDLE, CellDelegate
+from .views.header import column_header, match_file_view_header, own_selection
 
 # A cell's exact sort key, when its text isn't enough (a date written "Today 13:59"): any list can set it.
 SORT_ROLE = Qt.ItemDataRole.UserRole + 90
@@ -53,23 +54,31 @@ KEEP_ORDER_ROLE = Qt.ItemDataRole.UserRole + 91
 _UNITS = {"b": 1, "bytes": 1, "byte": 1, "kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30, "tb": 1 << 40, "%": 1}
 _NUMBER = re.compile(r"^[^\w]*?(-?\d[\d,]*(?:\.\d+)?)\s*(bytes|byte|[kmgt]?b|%)?(?![\w:-])", re.IGNORECASE)
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
+EMPTY = (3, 0, "")                               # how a cell with nothing in it sorts: last
 
 
 def sort_key(value) -> tuple:
     """How a cell sorts: numbers by value - "1.2 MB" (and KB, GB...), "1,286 of 1,840", "98.9 %" -
     ISO dates in order, other text naturally ("file 9" before "file 10"), empty cells last."""
     if value is None or value == "":
-        return (3, 0, ())
+        return EMPTY
+    if type(value) is tuple:                     # (a key already: as_it_is)
+        return value
     if isinstance(value, (int, float)):
-        return (0, float(value), ())
+        return (0, float(value), "")
     text = str(value).strip()
     if _DATE.match(text):
-        return (1, 0, (text,))
+        return (1, 0, text)
     m = _NUMBER.match(text)
     if m:
         number = float(m.group(1).replace(",", ""))
         return (0, number * _UNITS.get((m.group(2) or "").lower(), 1), natural_key(text))
     return (2, 0, natural_key(text))
+
+
+def as_it_is(text: str) -> tuple:
+    """The key of a text that is no name, no number and no date (a checksum)."""
+    return (2, 0, text) if text else EMPTY
 
 
 @dataclass
@@ -248,10 +257,7 @@ def prepare_header(view: QAbstractItemView, columns: Callable[[], object]) -> QH
     header = column_header(view)
     header.setSectionsMovable(True)
     header.setFirstSectionMovable(True)
-    if isinstance(view, QTableView) and view.model() is not None:
-        # A table's header asks every row, for each column, whether it is selected: 1 s for 200,000 rows.
-        # So it gets a selection of its own, in which nothing ever is.
-        header.setSelectionModel(QItemSelectionModel(view.model(), header))
+    own_selection(view)
     header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     header.customContextMenuRequested.connect(lambda pos: open_columns_popup(view, columns(), pos))
     view._header_cap = match_file_view_header(view)
@@ -280,11 +286,13 @@ class FillColumn(QObject):
         self.header = column_header(view)
         self.column = column or (lambda: last_shown(self.header))
         self.header.setStretchLastSection(False)
-        view.viewport().installEventFilter(self)
+        self.header.installEventFilter(self)                 # (as wide as what is below it, which gets many more events)
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.Resize:
+        if event.type() == QEvent.Type.Resize:               # (the list is about to be drawn at its new size. Were Qt told
+            quiet = self.header.blockSignals(True)           # of the column's, it would draw all of it a second time)
             self.fill()
+            self.header.blockSignals(quiet)
         return False
 
     def fill(self) -> None:
@@ -318,6 +326,9 @@ class ColumnManager(QObject):
         self.fixed = fixed
         self.stretch = stretch
         self.header = header = prepare_header(view, lambda: self)
+        view.setFrameShape(QFrame.Shape.NoFrame)                 # (here, not in the theme: see ui/theme.py, fast scrolling)
+        if type(view.itemDelegate()) is QStyledItemDelegate:     # (Qt's own: the list has none that is special)
+            view.setItemDelegate(CellDelegate(view, ctx))
         self._unavailable: Set[int] = set()       # hidden by the list itself (nothing to show in them)
         self._hidden: Set[str] = set()            # hidden by you
         self._busy = False
@@ -526,59 +537,65 @@ class ColumnManager(QObject):
             self.apply_sort()
 
 
-def sorted_by(items, cell: Callable[[object, int], object], spec: Optional[tuple]) -> list:
+class Titles:
+    """For the model of a list, mixed in before Qt's class: its columns are those in COLUMNS. The titles of those in RIGHT
+    stand at the right, as the figures in them do."""
+    COLUMNS: Sequence[str] = ()
+    RIGHT: Sequence[int] = ()
+
+    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:                # noqa: N802
+        return len(self.COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):    # noqa: N802
+        if orientation == Qt.Orientation.Horizontal:
+            if role == Qt.ItemDataRole.DisplayRole:
+                return self.COLUMNS[section]
+            if role == Qt.ItemDataRole.TextAlignmentRole:
+                return RIGHT_MIDDLE if section in self.RIGHT else LEFT_MIDDLE
+        return None
+
+
+def sorted_by(items, cell: Callable[[object, int], object], spec: Optional[tuple], check: Callable[[], None] = lambda: None) -> list:
     """``items`` in the order a click on a header asked for - for models that sort their own rows.
     ``spec``: (column, descending) or None (as they are); ``cell(item, column)``: what the cell shows
-    (or its exact key). Empty cells go last, either way."""
+    (or its exact key). Empty cells go last, either way. (In steps, for threads; ``check()`` may stop it.)"""
     items = list(items)
     if spec is None:
         return items
     column, descending = spec
-    keyed = [(sort_key(cell(item, column)), n, item) for n, item in enumerate(items)]
-    filled = [k for k in keyed if k[0][0] != 3]
-    filled.sort(key=lambda k: k[0], reverse=descending)
-    return [item for _k, _n, item in filled + [k for k in keyed if k[0][0] == 3]]
+    if descending:                               # (turned round before and after: those that are the same stay as they are)
+        items.reverse()
+    keys, items = in_steps(items, lambda item: sort_key(cell(item, column)), check)
+    empty = bisect_left(keys, EMPTY)
+    return items[:empty][::-1] + items[empty:][::-1] if descending else items
 
 
 def sort_spec(column: int, order) -> tuple:
     return (column, order == Qt.SortOrder.DescendingOrder)
 
 
+def rows_below(item: QTreeWidgetItem) -> List[QTreeWidgetItem]:
+    """All rows in ``item``, and in those: a row comes before what is in it."""
+    rows = [item.child(i) for i in range(item.childCount())]
+    for row in rows:                               # (it grows meanwhile)
+        rows += [row.child(i) for i in range(row.childCount())]
+    return rows
+
+
 def sort_tree_widget(tree: QTreeWidget, column: int, order) -> None:
     """Sort a QTreeWidget by ``column`` (sort_key of each cell, or its SORT_ROLE): the top rows, and
     each row's children among themselves. Open rows stay open, the current row stays current."""
-    reverse = order == Qt.SortOrder.DescendingOrder
-    current = tree.currentItem()
-    opened = []
+    current, top = tree.currentItem(), tree.invisibleRootItem()
+    rows = rows_below(top)
+    opened = [row for row in rows if row.isExpanded()]
 
-    def gather(item: QTreeWidgetItem) -> None:
-        for i in range(item.childCount()):
-            child = item.child(i)
-            if child.isExpanded():
-                opened.append(child)
-            gather(child)
-
-    gather(tree.invisibleRootItem())
-
-    def key(item: QTreeWidgetItem) -> tuple:
+    def cell(item: QTreeWidgetItem, column: int):
         value = item.data(column, SORT_ROLE)
-        return sort_key(value if value is not None else item.text(column))
+        return value if value is not None else item.text(column)
 
-    def sort(item: QTreeWidgetItem) -> None:
-        if item.childCount() < 1:
-            return
-        if item.data(0, KEEP_ORDER_ROLE):                  # (its children keep their order)
-            for i in range(item.childCount()):
-                sort(item.child(i))
-            return
-        children = item.takeChildren()
-        filled = [c for c in children if key(c)[0] != 3]
-        filled.sort(key=key, reverse=reverse)
-        item.addChildren(filled + [c for c in children if key(c)[0] == 3])    # (empty cells last, either way)
-        for child in children:
-            sort(child)
-
-    sort(tree.invisibleRootItem())
+    for item in (top, *rows):
+        if item.childCount() > 1 and not item.data(0, KEEP_ORDER_ROLE):     # (else what is in it keeps its order)
+            item.addChildren(sorted_by(item.takeChildren(), cell, sort_spec(column, order)))
     for item in opened:
         item.setExpanded(True)
     if current is not None:

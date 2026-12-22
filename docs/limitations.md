@@ -1,13 +1,13 @@
 # Known limitations
 
 - **Tree view on gigantic folders:** Qt's tree has to visit every row, so with
-  100,000+ items *in one folder* it pauses for about a second each time the list
-  refreshes. Details, Icons and List stay smooth at that size.
+  100,000+ items *in one folder* it pauses for more than half a second when the folder opens
+  or something in it changes. Details, Icons and List stay smooth at that size.
 - **The Windows terminal** needs `pip install pywinpty` to be a full console.
   Without it, each line you type runs as a separate command.
 - Tested on Linux. Windows- and macOS-specific code paths (drive list, the Recycle Bin and
   the macOS trash, permissions on Windows, the administrator's question there, tags in files on macOS,
-  Windows terminal, cloud-folder detection and keep/free-up, opening pictures in
+  Windows terminal (also how its programs are stopped), cloud-folder detection and keep/free-up, opening pictures in
   Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
   opened through Explorer, Git) are written but not tested on those systems. Much of it
   is tested with simulated ones.
@@ -18,6 +18,7 @@
 - **Permissions:** further rules on Linux and macOS (ACLs) are shown but can't be changed. FTP servers don't say.
 - **Git** isn't asked about folders on network drives and servers.
 - Servers aren't discovered automatically yet: type the address once or save it with Connect….
+- **Text inside files:** a regular expression may miss a match that is longer than 64 KB.
 - **Archives:** files can be added to and removed from zip, tar and 7z; RAR, ISO and the others can only be read.
   Deleting inside one can't be undone, and what is done inside isn't in the History. The Rename utility doesn't
   work in them (F2 does), nor *Duplicate* in a 7z. Archives on network shares open in their app;

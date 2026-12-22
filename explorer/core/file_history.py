@@ -13,11 +13,16 @@ a trip to the trash... Its ``items`` are the files/folders it touched:
      "undone": bool, "blocked": "why this one can't be undone" (optional),
      "bin": where it is in the trash (optional; services/trash.py)}
 
+What a plan did (a sync, merged copies, an archive extracted) is one record of several kinds of
+change: each item says which in "act" (core/changes.py), and has some more to undo it by
+(services/plan.py). ``about`` is what has to be known of the whole.
+
 What can be undone (the work itself is FileOperations.undo):
     rename  -> rename back             move   -> move back
     copy    -> trash the copies        create -> trash the new item
     trash   -> restore it              delete -> no (only listed)
     access  -> the owner and the bits as they were ("access": [mode, uid, gid])
+    sync, merge, extract -> each item the way it was (services/plan_undo.py)
 
 Kept between sessions in history.json, within a size budget: the newest
 records are saved until SAVE_BUDGET_ITEMS paths are used, so a 100k-file
@@ -33,7 +38,9 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+
+from .changes import OVERWRITE
 
 MAX_RECORDS = 1000              # in memory (oldest dropped first)
 SAVE_BUDGET_ITEMS = 20_000      # paths written to history.json (a few MB at most)
@@ -48,7 +55,11 @@ KINDS: Dict[str, tuple] = {
     "trash": ("Moved to trash", "Restore"),
     "delete": ("Deleted permanently", ""),
     "access": ("Changed permissions", "Put back"),
+    "sync": ("Synchronised", "Put back as it was"),
+    "merge": ("Merged", "Put back as it was"),
+    "extract": ("Extracted", "Remove what was extracted"),
 }
+PLANS = ("sync", "merge", "extract")                # their items say what happened to each ("act")
 
 
 def can_undo_kind(kind: str) -> bool:
@@ -63,7 +74,9 @@ class Record:
     items: List[dict]
     source: str = ""                    # e.g. "Rename tab", "Drag and drop" (shown as a hint)
     undone_at: float = 0.0              # last time some of it was undone
+    about: dict = field(default_factory=dict)
     session_only: bool = field(default=False, compare=False)   # too big to save
+    _counted: Optional[Tuple[int, int]] = field(default=None, compare=False, repr=False)      # (see counts)
 
     @property
     def label(self) -> str:
@@ -79,25 +92,36 @@ class Record:
             return []
         return [i for i, it in enumerate(self.items) if not it.get("undone") and not it.get("blocked")]
 
+    def counts(self) -> Tuple[int, int]:
+        """(how many can still be undone, how many have been). Remembered: a list of what was done asks for every row it
+        draws, and a sync may have 20,000 items."""
+        if self._counted is None:
+            self._counted = len(self.pending()), sum(1 for it in self.items if it.get("undone"))
+        return self._counted
+
+    def changed(self) -> None:
+        """Something about its items did."""
+        self._counted = None
+
     @property
     def undone(self) -> bool:
         """Everything that could be undone has been."""
-        return bool(self.undone_at) and not self.pending()
+        return bool(self.undone_at) and not self.counts()[0]
 
     @property
     def partly_undone(self) -> bool:
-        return any(it.get("undone") for it in self.items) and bool(self.pending())
+        return all(self.counts())
 
     def to_dict(self) -> dict:
         return {"id": self.id, "kind": self.kind, "time": self.time, "items": self.items,
-                "source": self.source, "undone_at": self.undone_at}
+                "source": self.source, "undone_at": self.undone_at, **({"about": self.about} if self.about else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> Optional["Record"]:
         try:
             items = [dict(it) for it in d["items"] if isinstance(it, dict)]
             return cls(str(d["id"]), str(d["kind"]), float(d["time"]), items,
-                       str(d.get("source") or ""), float(d.get("undone_at") or 0))
+                       str(d.get("source") or ""), float(d.get("undone_at") or 0), dict(d.get("about") or {}))
         except (KeyError, TypeError, ValueError):
             return None
 
@@ -131,11 +155,11 @@ class FileHistory:
     # ------------------------------------------------------------------
     # Changing
     # ------------------------------------------------------------------
-    def record(self, kind: str, items: Iterable[dict], source: str = "") -> Optional[Record]:
+    def record(self, kind: str, items: Iterable[dict], source: str = "", about: Optional[dict] = None) -> Optional[Record]:
         items = [dict(it) for it in items]
         if not items:
             return None
-        rec = Record(uuid.uuid4().hex[:12], kind, time.time(), items, source)
+        rec = Record(uuid.uuid4().hex[:12], kind, time.time(), items, source, about=dict(about or {}))
         self._records.append(rec)
         del self._records[:-MAX_RECORDS]
         self._changed()
@@ -152,40 +176,52 @@ class FileHistory:
                 any_done = True
         if any_done:
             rec.undone_at = time.time()
+            rec.changed()
             self._changed()
-
-    def mark_undone_pairs(self, record_id: str, pairs: Iterable[tuple]) -> None:
-        """Same, by (src, dst) - for callers that only know the paths (the Rename tab)."""
-        rec = self.get(record_id)
-        if rec is None:
-            return
-        wanted = set(pairs)
-        self.mark_undone(record_id, [i for i, it in enumerate(rec.items) if (it.get("src"), it.get("dst")) in wanted])
 
     def restored(self, places: Iterable[str], origins: Iterable[str] = ()) -> None:
         """These came out of the trash some other way than by undoing: nothing is left to undo there.
         ``places``: where each was in it; ``origins``: for systems that don't say (the last to go by that path)."""
-        places, origins = set(places), set(origins)
-        for rec in reversed(self._records):
-            if rec.kind != "trash":
-                continue
-            hit = [i for i, it in enumerate(rec.items) if not it.get("undone") and
-                   (it.get("bin") in places if it.get("bin") else it.get("src") in origins)]
-            origins -= {rec.items[i].get("src") for i in hit}
-            self.mark_undone(rec.id, hit)
+        back: Dict[str, List[int]] = {}
+        changed = False
+        for rec, i, it in self._in_trash(places, origins):
+            if it.get("act") == OVERWRITE:                   # (an old version is back, but the new one is still there)
+                it["blocked"] = "The old version was taken out of the trash"
+                rec.changed()
+                changed = True
+            else:
+                back.setdefault(rec.id, []).append(i)
+        for record_id, indexes in back.items():
+            self.mark_undone(record_id, indexes)
+        if changed:
+            self._changed()
 
     def gone_from_trash(self, places: Iterable[str], origins: Iterable[str] = ()) -> None:
         """These were deleted from the trash: they can't be brought back any more."""
-        places, origins = set(places), set(origins)
-        changed = False
-        for rec in self._records:
-            for it in rec.items if rec.kind == "trash" else ():
-                if not it.get("undone") and not it.get("blocked") and \
-                        (it.get("bin") in places if it.get("bin") else it.get("src") in origins):
-                    it["blocked"] = "Deleted from the trash"
-                    changed = True
-        if changed:
+        found = list(self._in_trash(places, origins, all_of_them=True))
+        for rec, _i, it in found:
+            it["blocked"] = "Deleted from the trash"
+            rec.changed()
+        if found:
             self._changed()
+
+    def _in_trash(self, places: Iterable[str], origins: Iterable[str], all_of_them: bool = False) -> Iterator[Tuple[Record, int, dict]]:
+        """The items that went to the trash and are still to be undone, newest record first: those at ``places``
+        in it, and, where the system didn't say, those from ``origins`` (the last one each, or all of them)."""
+        places, origins = set(places), set(origins)
+        for rec in reversed(self._records):
+            if rec.kind != "trash" and rec.kind not in PLANS:
+                continue
+            here = set()
+            for i, it in enumerate(rec.items):
+                if it.get("undone") or it.get("blocked") or rec.kind != "trash" and "bin" not in it:
+                    continue
+                origin = it.get("dst") if it.get("act") == OVERWRITE else it.get("src")
+                if it.get("bin") in places if it.get("bin") else origin in origins:
+                    here.add(origin)
+                    yield rec, i, it
+            if not all_of_them:
+                origins -= here
 
     def remove(self, record_ids: Iterable[str]) -> None:
         ids = set(record_ids)
@@ -213,14 +249,10 @@ class FileHistory:
         budget = SAVE_BUDGET_ITEMS
         keep: List[Record] = []
         for rec in reversed(self._records):
-            rec.session_only = True
-            if rec.time < cutoff:
-                continue
-            if len(rec.items) > budget:
-                continue                    # too big: this session only (smaller, older ones may still fit)
-            budget -= len(rec.items)
-            rec.session_only = False
-            keep.append(rec)
+            rec.session_only = rec.time < cutoff or len(rec.items) > budget      # (smaller, older ones may still fit)
+            if not rec.session_only:
+                budget -= len(rec.items)
+                keep.append(rec)
         keep.reverse()
         return keep
 
@@ -238,17 +270,16 @@ class FileHistory:
         if not self._keep():
             self.forget_saved()
             return
-        self._store.save({"version": 1, "records": [r.to_dict() for r in self._to_save()]})
+        records = self._to_save()
         self.dirty = False
+        self._store.save_long(lambda: {"version": 1, "records": [
+            {**r.to_dict(), "items": [dict(it) for it in r.items]} for r in records]})     # (written by another thread)
 
     def forget_saved(self) -> None:
         """Delete history.json (used when "Keep after closing" is turned off)."""
         self.dirty = False
         if self._store is not None:
-            try:
-                self._store.path.unlink()
-            except OSError:
-                pass
+            self._store.remove()
 
     def load(self) -> None:
         if self._store is None or not self._keep():

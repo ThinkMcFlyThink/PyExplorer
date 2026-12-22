@@ -25,7 +25,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Iterator, List, Optional, Tuple
 
 LSBLK_COLUMNS = "NAME,PATH,TYPE,FSTYPE,LABEL,PARTLABEL,SIZE,MOUNTPOINTS,RM,HOTPLUG,PARTTYPE,PKNAME,RO"
 TIMEOUT = 8
@@ -108,21 +108,23 @@ def _label(dev: dict) -> str:
     return f"{_decimal_size(int(dev.get('size') or 0))} Volume"
 
 
+def _devices(devs: Optional[list], disk: Optional[dict] = None) -> Iterator[Tuple[dict, dict]]:
+    """Everything lsblk lists, each with the whole disk it is on."""
+    for dev in devs or ():
+        yield dev, disk or dev
+        yield from _devices(dev.get("children"), disk or dev)
+
+
 def parse_lsblk(data: dict) -> List[Volume]:
     """lsblk's JSON -> the unmounted volumes worth showing (pure: tests feed it made-up JSON)."""
     out: List[Volume] = []
-
-    def walk(devs: list, disk: Optional[dict]) -> None:
-        for dev in devs or []:
-            top = disk or dev
-            if _wanted(dev):
-                removable = bool(top.get("rm") or top.get("hotplug") or dev.get("rm") or dev.get("hotplug"))
-                kind = "optical" if dev.get("type") == "rom" else "removable" if removable else "drive"
-                out.append(Volume(dev.get("path") or f"/dev/{dev['name']}", _label(dev), dev.get("fstype") or "",
-                                  int(dev.get("size") or 0), kind, top.get("path") or f"/dev/{top['name']}",
-                                  bool(dev.get("ro"))))
-            walk(dev.get("children") or [], top)
-    walk(data.get("blockdevices") or [], None)
+    for dev, disk in _devices(data.get("blockdevices")):
+        if _wanted(dev):
+            removable = any(d.get("rm") or d.get("hotplug") for d in (disk, dev))
+            kind = "optical" if dev.get("type") == "rom" else "removable" if removable else "drive"
+            out.append(Volume(dev.get("path") or f"/dev/{dev['name']}", _label(dev), dev.get("fstype") or "",
+                              int(dev.get("size") or 0), kind, disk.get("path") or f"/dev/{disk['name']}",
+                              bool(dev.get("ro"))))
     return out
 
 
@@ -132,29 +134,13 @@ def unmounted_volumes() -> List[Volume]:
 
 def disk_of(device: str) -> Optional[str]:
     """The whole disk a partition is on (/dev/sdb1 -> /dev/sdb), for "eject"."""
-    def find(devs, parent):
-        for dev in devs or []:
-            if dev.get("path") == device:
-                return (parent or dev).get("path")
-            hit = find(dev.get("children"), parent or dev)
-            if hit:
-                return hit
-        return None
-    return find(run_lsblk().get("blockdevices"), None)
+    return next((disk.get("path") for dev, disk in _devices(run_lsblk().get("blockdevices")) if dev.get("path") == device), None)
 
 
 def mount_point_of(device: str) -> Optional[str]:
     """Where ``device`` is mounted now (first mount point), from lsblk."""
-    def find(devs):
-        for dev in devs or []:
-            if dev.get("path") == device:
-                points = [p for p in (dev.get("mountpoints") or [dev.get("mountpoint")]) if p]
-                return points[0] if points else None
-            hit = find(dev.get("children"))
-            if hit:
-                return hit
-        return None
-    return find(run_lsblk().get("blockdevices"))
+    return next((point for dev, _disk in _devices(run_lsblk().get("blockdevices")) if dev.get("path") == device
+                 for point in dev.get("mountpoints") or [dev.get("mountpoint")] if point), None)
 
 
 # ---------------------------------------------------------------------------

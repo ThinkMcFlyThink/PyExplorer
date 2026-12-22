@@ -25,7 +25,7 @@ os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from PySide6.QtCore import QBuffer, QByteArray  # noqa: E402
-from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtGui import QImage, QPageSize, QPainter, QPdfWriter  # noqa: E402
 from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 app = QApplication([])
@@ -34,6 +34,7 @@ from explorer.core.tasks import CancelToken, Cancelled  # noqa: E402
 from explorer.services.metadata import gather, tools  # noqa: E402
 from explorer.services.metadata.base import Section  # noqa: E402
 from explorer.ui.info_providers import register_qt_providers  # noqa: E402
+from explorer.ui.thumbnails import pdf_pages  # noqa: E402
 from explorer.vfs.local import LocalFileSystem  # noqa: E402
 
 FAILED = []
@@ -244,6 +245,26 @@ else:
     print("  (FFmpeg not installed: video/audio checks skipped)")
 
 # ---------------------------------------------------------------------------- the panel
+pdf = QPdfWriter(os.path.join(D, "manual.pdf"))
+pdf.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+pdf.setTitle("How it works")
+pdf.setCreator("A drawing program")
+p = QPainter(pdf)
+p.drawText(500, 500, "How it works")
+pdf.newPage()
+p.end()
+for known in (True, False):                              # (with pdfinfo, and with Qt alone, as on Windows)
+    if known and not shutil.which("pdfinfo") or not known and pdf_pages.qt_pdf() is None:
+        continue
+    really, tools.which = tools.which, (tools.which if known else lambda program: None)
+    i = info_for("manual.pdf")
+    tools.which = really
+    said = {**rows(i, "Document"), **rows(i, "Pages")}
+    check(said.get("Title") == "How it works" and said.get("Pages") == "2" and "210 × 297 mm  (A4 portrait)" in said.get("Page size", "") and
+          "A drawing program" in said.get("Made with", ""), f"PDF, read by {'pdfinfo' if known else 'Qt'}: {said}")
+    page = i.preview() if callable(i.preview) else None
+    check(page is not None and page.width() == 640 and page.height() > 850, "...its first page")
+
 print("panel")
 from explorer.app import build_context  # noqa: E402
 import explorer.services.metadata as metadata  # noqa: E402

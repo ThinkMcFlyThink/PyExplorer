@@ -160,7 +160,7 @@ panel.select(fake)
 def step(value) -> None:
     current, done, speed = value
     fake.current, fake.done_bytes = current, done
-    fake.samples = [(1.0, speed), (2.0, speed)]
+    fake.samples = [(1.0, speed, 0.0), (2.0, speed, speed / 2)]
     fake._tally = None
     panel.refresh()
 
@@ -290,7 +290,7 @@ check(window.minimumSizeHint().width() == wide and t.name_edit.width() == name_a
 window.close()
 
 window, t = utility(lambda: ctx.commands.open_rename([os.path.join(SHORT, "a.txt")]), "rename")
-steady(window, "Rename", lambda text: t.summary_label.setText(text), ["2 items", f"Could not read: {LONG}", ONE_WORD])
+steady(window, "Rename", lambda text: t.bar.say(text), ["2 items", f"Could not read: {LONG}", ONE_WORD])
 window.close()
 
 ctx.commands.open_duplicates([SHORT])
@@ -344,17 +344,69 @@ rec.state = "done"
 ctx.compress_ui.clear_finished()
 window.close()
 
-ctx.commands.open_sync([SHORT, os.path.join(root, "s", "inside")])
-check(spin(lambda: getattr(ctx.commands.active_tab(), "KIND", "") == "sync", 5), "sync opens")
-t = ctx.commands.active_tab()
-least = main.minimumSizeHint().width()
-for i, pane in enumerate(t.sides.panes):
-    pane.set_folder(LONG)
-    pane.about.setText(f"{LONG} · 4 items")
-t.header.set_subtitle(f"{LONG} ⇄ {LONG}")
+from explorer.core.changes import NEW  # noqa: E402
+from explorer.services.old_versions import OldVersions  # noqa: E402
+from explorer.services.sync.work import Work  # noqa: E402
+from explorer.ui.sync.live import Run  # noqa: E402
+a, b = os.path.join(root, "sync", "A"), os.path.join(root, "sync", "B")
+os.makedirs(a), os.makedirs(b)
+for name in ("a.txt", ONE_WORD, f"{WORD}{WORD}{WORD}.txt"):
+    with open(os.path.join(a, name), "w") as fh:
+        fh.write("hello" * 1000)
+ctx.commands.open_sync([a, b])
+check(spin(lambda: ctx.utilities.windows and ctx.utilities.windows[-1].tab.KIND == "sync", 5), "sync opens")
+window = ctx.utilities.windows[-1]
+t = window.tab
+spin(lambda: t.found is not None)
+
+
+def two_folders(value) -> None:
+    for i, pane in enumerate(t.sides.panes):
+        pane.set_folder(value)
+        pane.about.setText(f"{value} · 4 items")
+    t.header.set_subtitle(f"{value} ⇄ {value}")
+    t.hint.setText(value)
+    t.leaves_out.setText(value)
+
+
+steady(window, "Sync with long folders", two_folders, ["/a/b", LONG, ONE_WORD])
+run = Run(Work(t.found, OldVersions(ctx.vfs, "none"), ctx.sync_memories))
+fake = run.transfer = tm.Transfer("sync", [a, b], b, title="A ⇄ B")
+fake.files = run.make(fake).files()
+fake.total_bytes = sum(f.size for f in fake.files)
+check(run.count == 3 and all(line.acts[1] == NEW for line in run.order), "three files to copy")
+t._follow(run)
+
+
+def how_far(value) -> None:
+    n, state, done, fake.state = value
+    f = fake.files[n]
+    f.state, f.done = state, done
+    fake.done_bytes, fake.samples = 1000 * done, [(1.0, 5.0 * done, 0.0), (2.0, 10.0 ** (n + 5), 10.0 ** (n + 8))]
+    t._texts_at = 0
+    t._tick()
+
+
+steady(window, "Sync while it runs", how_far,
+       [(0, tm.PENDING, 0, tm.RUNNING), (0, tm.COPYING, 10, tm.RUNNING), (0, tm.VERIFYING, 4000, tm.RUNNING), (0, tm.VERIFIED, 5000, tm.RUNNING),
+        (1, tm.COPYING, 3000, tm.RUNNING), (1, tm.COPYING, 3000, tm.PAUSED), (1, tm.VERIFIED, 5000, tm.RUNNING), (2, tm.COPYING, 5000, tm.RUNNING)])
+fake.files[2].state, fake.files[2].error = tm.FAILED, LONG
+fake.finish(tm.DONE)
+at = [w.geometry() for w in (t.sides, t.bottom, t.foot.bar, t.foot.plot, t.foot.details_btn, t.foot.last_btn)]
+run.over = True
+t._update()
+t._tick()
 spin(timeout=0.1)
-check(main.minimumSizeHint().width() == least, "Sync with long folders doesn't make the window wider")
-t.panel.close_tab(t)
+check(at == [w.geometry() for w in (t.sides, t.bottom, t.foot.bar, t.foot.plot, t.foot.details_btn, t.foot.last_btn)] and t.foot.headline.text() == "✗ 1 file failed",
+      "...and when it has ended")
+heights = {}
+for width in (1300, 900, 750, 700, 610, 500):
+    window.resize(width, 700)
+    spin(timeout=0.03)
+    heights[t.width()] = (t.bottom.height(), t.foot.plot.isVisible(), t.foot.details_btn.isVisible())
+check(len({h for h, _plot, _details in heights.values()}) == 1 and {plot for _h, plot, _d in heights.values()} == {True, False},
+      f"in a narrow window the plot goes, then Details, and the row stays as high as it was {heights}")
+window.close()
 
 
 print("menus and dialogs")
@@ -365,15 +417,9 @@ with zipfile.ZipFile(packed, "w") as z:
     z.writestr("docs/a.txt", "a")
 dialog = ExtractDialog(ctx, packed, None, "", SHORT)
 dialog.show()
-spin(lambda: dialog.plan is not None, 5)
-
-
-def into(folder) -> None:
-    dialog.plan = None
-    dialog.dest_edit.setText(folder)
-
-
-steady(dialog, "Extract to another folder", into, [SHORT, LONG, os.path.join(root, ONE_WORD)], lambda: dialog.plan is not None)
+spin(lambda: dialog.what is not None, 5)
+steady(dialog, "Extract to another folder", dialog.dest_edit.setText, [SHORT, LONG, os.path.join(root, ONE_WORD)],
+       lambda: dialog.what is not None)
 dialog.close()
 from explorer.core.fileinfo import FileEntry  # noqa: E402
 from explorer.ui import dialogs  # noqa: E402

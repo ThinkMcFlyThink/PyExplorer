@@ -248,7 +248,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("view.hidden", "Show hidden files", c.toggle_hidden, ["Ctrl+Shift+H", "Alt+."], i("eye", "view-hidden"),
             check=lambda: s.get("view.show_hidden"))
     reg.add("view.changes_only", "Changes only (Git)", c.toggle_changes_only, "", i("branch"),
-            check=lambda: bool(getattr(c.active_tab(), "changes_only", False)))
+            check=lambda: c.active_tab() is not None and c.active_tab().changes_only)
     reg.add("view.drive_usage", "Drive usage bars", c.toggle_drive_usage, "", i("drive"),
             check=lambda: s.get("appearance.drive_usage", True))
     reg.add("view.folders_first", "Folders first", c.toggle_folders_first, "", i("folder"),

@@ -7,7 +7,8 @@ To add an entry: add one line here (+ one method in commands.py if new).
 """
 from __future__ import annotations
 
-from typing import List
+from collections import Counter
+from typing import Callable, List, Optional
 
 from PySide6.QtWidgets import QMenu
 
@@ -19,27 +20,13 @@ from ..services.checksums import is_list
 from ..services.sync.model import MOST
 from ..vfs.archive import is_archive_path
 from ..vfs.trash import ROOT as TRASH, is_trash_path
-from .elided_label import fit
+from . import send_to
+from .file_rows import FILES_AT_ONCE
+from .menus import add as _add, named as _named
+from .send_to import Picked
 from .views.registry import VIEW_TYPES
 
 SORT_LABELS = [("name", "Name"), ("size", "Size"), ("type", "Type"), ("modified", "Date modified")]
-
-
-def _add(menu: QMenu, label: str, callback, icon=None, shortcut_of: str = "", ctx=None, enabled: bool = True):
-    act = menu.addAction(label) if icon is None else menu.addAction(icon, label)
-    act.triggered.connect(lambda _=False: callback())
-    act.setEnabled(enabled)
-    if shortcut_of and ctx is not None:
-        qa = ctx.actions.qaction(shortcut_of)
-        if qa is not None and qa.shortcuts():
-            act.setShortcut(qa.shortcuts()[0])          # display only; the real shortcut lives on the window
-            act.setShortcutVisibleInContextMenu(True)
-    return act
-
-
-def _named(menu: QMenu, name: str) -> str:
-    """A file's name inside a label: not as wide as the screen, and "Tom & Jerry" keeps its &."""
-    return fit(menu.fontMetrics(), name, 280).replace("&", "&&")
 
 
 def _color_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
@@ -55,16 +42,16 @@ def _color_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
 def _tags_menu(parent: QMenu, ctx, paths: List[str]) -> QMenu:
     """Every tag, ticked if all of the items have it; some have it: a dash."""
     menu = parent.addMenu(ctx.icons.symbol("tag", force=True), "Tags")
-    having = [ctx.tags.of(p) for p in paths]
+    having = Counter(name for p in paths for name in ctx.tags.of(p))
     for tag in ctx.tags.all():
-        count = sum(tag.name in names for names in having)
+        count = having[tag.name]
         act = _add(menu, _named(menu, tag.name) + ("   –" if 0 < count < len(paths) else ""),
                    lambda n=tag.name, on=count < len(paths): ctx.commands.set_tag(paths, n, on), ctx.icons.tag(tag.colour))
         act.setCheckable(True)
         act.setChecked(count == len(paths))
     menu.addSeparator()
     _add(menu, "New tag…", lambda: ctx.commands.new_tag(paths))
-    if any(having):
+    if having:
         _add(menu, "Take all tags off", lambda: ctx.commands.clear_tags(paths))
     _add(menu, "Edit the tags…", lambda: ctx.commands.open_settings("tags"))
     return menu
@@ -105,40 +92,64 @@ def _open_with_menu(menu: QMenu, ctx, entry: FileEntry) -> None:
 
 def _cloud_items(menu: QMenu, ctx, entries: List[FileEntry]) -> None:
     """ "Always keep on this device" / "Free up space" for files in a cloud folder."""
-    roots = [ctx.cloud.find(e.path) for e in entries]
-    if not roots or not all(r is not None and r.can_pin for r in roots):
-        return
+    root = None
+    for path in dict.fromkeys(e.path if e.is_dir or not e.parent else e.parent for e in entries):
+        root = ctx.cloud.find(path)
+        if root is None or not root.can_pin:
+            return
     menu.addSeparator()
-    badge = ctx.icons.cloud_app(roots[0])
+    badge = ctx.icons.cloud_app(root)
     _add(menu, "Always keep on this device", lambda: ctx.commands.set_keep_on_device(entries, True), badge)
     _add(menu, "Free up space", lambda: ctx.commands.set_keep_on_device(entries, False))
 
 
-def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
-    cmds = ctx.commands
-    a = ctx.actions.qaction
+def build_item_menu(ctx, tab, entries: List[FileEntry], own: Optional[Callable] = None, keep: bool = False,
+                    look: bool = False) -> QMenu:
+    """The menu of ``entries``, the same in every list of files. ``tab``: where they are shown (a folder tab, or a tool:
+    file_rows.py). ``own(menu)`` puts a tool's own actions at the top. ``keep``: nothing in it takes the files away
+    (send_to.Picked). ``look``: only looking at them (a list of what is going to happen)."""
     menu = QMenu(tab)
-    dirs = [e for e in entries if e.is_dir]
-    single = entries[0] if len(entries) == 1 else None
-    paths = [e.path for e in entries]
-    local = all(ctx.vfs.resolve(p).is_local for p in paths)
-    read_only = any(getattr(ctx.vfs.resolve(p), "read_only", False) for p in paths)   # inside an archive, in the trash
-    in_archive = all(is_archive_path(p) for p in paths) and ops_can_change(ctx, paths[0])      # ...that can be changed
-    fixed = read_only and not in_archive
-    split = ctx.main.panel_area.is_split
-    ops = ctx.archive_ops
+    if own is not None:
+        own(menu)
+    if entries:
+        menu.addSeparator()
+        p = Picked(ctx, entries, keep)
+        for part in (_looking,) if look else (_opening, _passing_on, _marks, _changing, _tools):
+            part(menu, ctx, tab, p)
+            menu.addSeparator()
+        if not look:
+            _add(menu, "Properties", lambda: ctx.commands.properties(entries), ctx.actions.qaction("file.properties").icon(),
+                 "file.properties", _keys(ctx, tab))
+    return menu
 
+
+def _keys(ctx, tab):
+    """The keys are shown where they work: in a list that is a file view."""
+    return ctx if tab.view is not None else None
+
+
+def _looking(menu: QMenu, ctx, _tab, p: Picked) -> None:
+    files = [e.path for e in p.entries if not e.is_dir][:FILES_AT_ONCE]
+    if files:
+        _add(menu, "Open", lambda: [ctx.commands.open_file(path) for path in files])
+    if p.single and not p.single.is_dir:
+        _open_with_menu(menu, ctx, p.single)
+    _add(menu, "Copy path", lambda: ctx.commands.copy_path(p.paths))
+
+
+def _opening(menu: QMenu, ctx, tab, p: Picked) -> None:
+    cmds, a, ops = ctx.commands, ctx.actions.qaction, ctx.archive_ops
+    single, dirs, paths, entries = p.single, p.dirs, p.paths, p.entries
     _add(menu, "Open", lambda: tab.on_view_activate(entries, False))
     if dirs:
         _add(menu, "Open in new tab", lambda: tab.on_view_activate(dirs, True), a("tab.new").icon())
-        if split:
+        if ctx.main.panel_area.is_split:
             _add(menu, "Open in other panel", lambda: cmds.open_in_other_panel(dirs[0].path))
     if single and single.parent == "computer://":         # Computer view: a drive -> Mount / Unmount / Eject
         for label, fn, icon in cmds.drive_actions(single.path):
             _add(menu, label, fn, icon)
         if single.is_dir and (single.extra or {}).get("mounted", True) and \
-                not single.path.startswith(("device://", "computer://")) and \
-                ctx.vfs.resolve(single.path).is_local:
+                not single.path.startswith(("device://", "computer://")) and p.local:
             _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
             _add(menu, "Find duplicates", lambda: cmds.open_duplicates([single.path]), a("tools.duplicates").icon())
     if single and not single.is_dir:
@@ -148,102 +159,106 @@ def build_item_menu(ctx, tab, entries: List[FileEntry]) -> QMenu:
         _add(menu, "Open as folder", lambda: ops.browse(single.path, tab), ctx.icons.folder())
     if archives_here:
         _archive_items(menu, ctx, archives_here)
-    in_trash = is_trash_path(paths[0])
-    if in_trash and tab.path == TRASH:
+    if p.in_trash and tab.path == TRASH:
         menu.addSeparator()
-        _add(menu, "Restore", lambda: cmds.restore_from_trash(paths), a("edit.restore").icon(), "edit.restore", ctx)
+        _add(menu, "Restore", lambda: cmds.restore_from_trash(paths), a("edit.restore").icon(), "edit.restore", _keys(ctx, tab))
         _add(menu, "Restore to…", lambda: cmds.restore_to(paths))
-    if read_only and not in_trash:
+    if p.read_only and not p.in_trash:
         menu.addSeparator()
         _add(menu, "Extract…", lambda: ops.extract_selection(entries), a("file.extract").icon())
-    if single and single.is_link and local:
+    if single and single.is_link and p.local:
         _add(menu, "Show the original", lambda: cmds.show_original(single.path), ctx.icons.symbol("link-arrow"))
-    if tab.search_mode and single:
-        _add(menu, "Open containing folder", lambda: tab.navigate(single.parent, select=[single.path]),
-             ctx.icons.folder())
-    if single and single.is_dir and local:
-        _add(menu, "Open terminal here", lambda: cmds.open_external_terminal(single.path),
-             a("tools.terminal_external").icon())
-    menu.addSeparator()
-    if not fixed:
-        _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", ctx)
-    _add(menu, "Copy", lambda: cmds.copy(paths), a("edit.copy").icon(), "edit.copy", ctx)
-    if not fixed and not any(e.extra and e.extra.get("kind") for e in entries):      # (not drives and shares)
-        _add(menu, "Duplicate", lambda: cmds.duplicate(paths), a("edit.duplicate").icon(), "edit.duplicate", ctx)
-    if single and single.is_dir and not fixed:
-        _add(menu, "Paste into folder", lambda: cmds.paste(single.path), a("edit.paste").icon(),
-             enabled=cmds.can_paste())
-    _add(menu, "Copy path", lambda: cmds.copy_path(paths), None, "edit.copy_path", ctx)
-    if split:
-        _add(menu, "Copy to other panel", lambda: cmds.transfer_to_other_panel(paths, move=False), None,
-             "edit.copy_other", ctx)
-        if not fixed:
-            _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None,
-                 "edit.move_other", ctx)
-    if not in_trash and not any(e.parent == "computer://" for e in entries):          # (drives keep their own order)
-        pinned = [e for e in entries if ctx.pins.contains(e)]
-        menu.addSeparator()
-        if len(pinned) < len(entries):
-            _add(menu, "Pin to top", lambda: cmds.set_pinned(paths, True), ctx.icons.symbol("pin", force=True),
-                 "edit.pin", ctx)
-        if pinned:
-            _add(menu, "Unpin", lambda: cmds.set_pinned([e.path for e in pinned], False),
-                 ctx.icons.symbol("unpin", force=True))
-        if not read_only:
-            _tags_menu(menu, ctx, paths)
-    if in_trash and tab.path == TRASH:
-        menu.addSeparator()
-        _add(menu, "Delete permanently", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", ctx)
-    if in_archive:
-        menu.addSeparator()
-        if single:
-            _add(menu, "Rename", lambda: cmds.rename(tab, single), a("edit.rename").icon(), "edit.rename", ctx)
-        _add(menu, "Delete from the archive", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", ctx)
-    if read_only:
-        menu.addSeparator()
-        _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
-        return menu
-    menu.addSeparator()
-    if single:
-        _add(menu, "Rename", lambda: cmds.rename(tab, single), a("edit.rename").icon(), "edit.rename", ctx)
-    else:
-        _add(menu, f"Bulk rename {len(entries)} items…", lambda: cmds.open_rename(paths), a("tools.rename").icon(),
-             "tools.rename", ctx)
-    if local:
-        _add(menu, "Move to trash", lambda: cmds.delete(paths), a("edit.trash").icon(), "edit.trash", ctx)
-    _add(menu, "Delete permanently", lambda: cmds.delete(paths, permanent=True), a("edit.delete").icon(),
-         "edit.delete", ctx)
-    _cloud_items(menu, ctx, entries)
+    if single and single.parent and tab.is_utility:
+        _add(menu, "Open containing folder", lambda: tab.navigate(single.parent, select=[single.path]), ctx.icons.folder())
+    if single and single.is_dir and p.local:
+        _add(menu, "Open terminal here", lambda: cmds.open_external_terminal(single.path), a("tools.terminal_external").icon())
+
+
+def _passing_on(menu: QMenu, ctx, tab, p: Picked) -> None:
+    """The clipboard, the other panel, and the other tools."""
+    cmds, a, keys = ctx.commands, ctx.actions.qaction, _keys(ctx, tab)
+    single, paths = p.single, p.paths
+    if p.may_go:
+        _add(menu, "Cut", lambda: cmds.cut(paths), a("edit.cut").icon(), "edit.cut", keys)
+    _add(menu, "Copy", lambda: cmds.copy(paths), a("edit.copy").icon(), "edit.copy", keys)
+    if not p.fixed:
+        _add(menu, "Duplicate", lambda: cmds.duplicate(paths), a("edit.duplicate").icon(), "edit.duplicate", keys)
+    if single and single.is_dir and (p.in_archive or not p.read_only):
+        _add(menu, "Paste into folder", lambda: cmds.paste(single.path), a("edit.paste").icon(), enabled=cmds.can_paste())
+    _add(menu, "Copy path", lambda: cmds.copy_path(paths), None, "edit.copy_path", keys)
+    if ctx.main.panel_area.is_split:
+        _add(menu, "Copy to other panel", lambda: cmds.transfer_to_other_panel(paths, move=False), None, "edit.copy_other", keys)
+        if p.may_go:
+            _add(menu, "Move to other panel", lambda: cmds.transfer_to_other_panel(paths, move=True), None, "edit.move_other", keys)
+    if not p.drives:
+        send_to.fill(menu.addMenu(ctx.icons.symbol("send"), "Send to"), ctx, p)
+
+
+def _marks(menu: QMenu, ctx, tab, p: Picked) -> None:
+    cmds = ctx.commands
+    if p.in_trash or any(e.parent == "computer://" for e in p.entries):              # (drives keep their own order)
+        return
+    pinned = [e for e in p.entries if ctx.pins.contains(e)]
+    if len(pinned) < len(p.entries):
+        _add(menu, "Pin to top", lambda: cmds.set_pinned(p.paths, True), ctx.icons.symbol("pin", force=True), "edit.pin", _keys(ctx, tab))
+    if pinned:
+        _add(menu, "Unpin", lambda: cmds.set_pinned([e.path for e in pinned], False), ctx.icons.symbol("unpin", force=True))
+    if not p.read_only:
+        _tags_menu(menu, ctx, p.paths)
+
+
+def _changing(menu: QMenu, ctx, tab, p: Picked) -> None:
+    cmds, a, keys = ctx.commands, ctx.actions.qaction, _keys(ctx, tab)
+    single, paths = p.single, p.paths
+    if p.in_trash and tab.path == TRASH:
+        _add(menu, "Delete permanently", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", keys)
+    if single and not p.fixed:
+        _add(menu, "Rename", lambda: cmds.rename(tab, single), a("edit.rename").icon(), "edit.rename", keys)
+    if p.in_archive and p.may_go:
+        _add(menu, "Delete from the archive", lambda: cmds.delete(paths), a("edit.delete").icon(), "edit.trash", keys)
+    if p.read_only:
+        return
+    if not single and not p.fixed:
+        _add(menu, f"Bulk rename {len(paths):,} items…", lambda: cmds.open_rename(paths), a("tools.rename").icon(), "tools.rename", keys)
+    if p.may_go:
+        if p.local:
+            _add(menu, "Move to trash", lambda: cmds.delete(paths), a("edit.trash").icon(), "edit.trash", keys)
+        _add(menu, "Delete permanently", lambda: cmds.delete(paths, permanent=True), a("edit.delete").icon(), "edit.delete", keys)
+    _cloud_items(menu, ctx, p.entries)
+
+
+def _tools(menu: QMenu, ctx, _tab, p: Picked) -> None:
+    if p.read_only:
+        return
+    cmds, a, ops = ctx.commands, ctx.actions.qaction, ctx.archive_ops
+    single, dirs, paths, local = p.single, p.dirs, p.paths, p.local
     if local and ops is not None:
-        menu.addSeparator()
-        name = ops.default_archive_name(outermost(paths)) + _quick_ext(ctx)
+        name = ops.default_archive_name(outermost(paths) if dirs else paths) + _quick_ext(ctx)
         _add(menu, f"Compress to “{_named(menu, name)}”", lambda: ops.quick_compress(paths), a("tools.compress").icon())
         _add(menu, "Compress…", lambda: cmds.compress_selected(paths))
-    if not any(e.extra and e.extra.get("kind") for e in entries):
+    if not p.drives:
         verify = single is not None and not single.is_dir and is_list(single.name)
         _add(menu, "Verify the checksums in it" if verify else "Checksums…", lambda: cmds.open_checksums(paths),
              a("tools.checksums").icon())
     if local and single:
         _add(menu, "Show in system file manager", lambda: cmds.reveal_in_system(single.path))
-    if dirs:
-        menu.addSeparator()
-        dir_paths = [d.path for d in dirs]
-        _color_menu(menu, ctx, dir_paths)
-        _category_menu(menu, ctx, dir_paths)
-        _add(menu, "Search in " + ("this folder…" if single else "these folders…"),
-             lambda: cmds.open_search(dir_paths), a("edit.search").icon())
-        if single and local:
-            _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
-        if local:
-            _add(menu, "Find duplicates" + (" in these folders" if not single else ""),
-                 lambda: cmds.open_duplicates(dir_paths), a("tools.duplicates").icon())
-        if 2 <= len(dir_paths) <= MOST and len(dirs) == len(entries):
-            _add(menu, "Synchronise these folders", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
-        elif single:
-            _add(menu, "Synchronise this folder…", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
+    if not dirs:
+        return
     menu.addSeparator()
-    _add(menu, "Properties", lambda: cmds.properties(entries), a("file.properties").icon(), "file.properties", ctx)
-    return menu
+    dir_paths = [d.path for d in dirs]
+    _color_menu(menu, ctx, dir_paths)
+    _category_menu(menu, ctx, dir_paths)
+    _add(menu, "Search in " + ("this folder…" if single else "these folders…"), lambda: cmds.open_search(dir_paths),
+         a("edit.search").icon())
+    if single and local:
+        _add(menu, "Analyse disk usage", lambda: cmds.open_disk_usage(single.path), a("tools.usage").icon())
+    if local:
+        _add(menu, "Find duplicates" + (" in these folders" if not single else ""), lambda: cmds.open_duplicates(dir_paths),
+             a("tools.duplicates").icon())
+    if 2 <= len(dir_paths) <= MOST and len(dirs) == len(p.entries):
+        _add(menu, "Synchronise these folders", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
+    elif single:
+        _add(menu, "Synchronise this folder…", lambda: cmds.open_sync(dir_paths), a("tools.sync").icon())
 
 
 def ops_can_change(ctx, path: str) -> bool:
@@ -283,7 +298,7 @@ def build_background_menu(ctx, tab) -> QMenu:
             _add(menu, "Empty the trash…", cmds.empty_trash, a("edit.empty_trash").icon())
             menu.addSeparator()
         folder = None
-    if folder and getattr(ctx.vfs.resolve(folder), "read_only", False):      # inside an archive
+    if folder and ctx.vfs.resolve(folder).read_only:      # inside an archive
         archive = ctx.vfs.archive.archive_file(folder)
         _add(menu, "Extract everything…", lambda: ctx.archive_ops.extract_dialog(archive), a("file.extract").icon())
         _add(menu, "Extract here (next to the archive)", lambda: ctx.archive_ops.extract_here([archive]))

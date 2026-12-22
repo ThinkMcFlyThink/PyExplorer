@@ -17,10 +17,11 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QColorDialog
 
 from . import APP_NAME, APP_VERSION
+from .core.changes import RENAME
 from .core.events import Topics
 from .core.fileinfo import FileEntry
-from .core.formatting import plural
-from .core.paths import is_inside, outermost
+from .core.formatting import plural, reason
+from .core.paths import folder_of, is_inside, outermost
 from .core.platform_info import IS_WINDOWS, home
 from .core.settings import DEFAULTS
 from .services import platform_ops
@@ -33,6 +34,8 @@ from .vfs.trash import ROOT as TRASH, id_of, is_trash_path
 from .services.sync.model import MOST
 from .ui import dialogs, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
+from .ui.utility.hosted import PanelWindow
+from .ui.utility.window import SINGLE, UtilityWindow
 from .ui.views.registry import view_class
 
 
@@ -43,8 +46,8 @@ class Commands:
         # showing the destination, with what was selected in each when it started.
         self._select_on_arrival: Dict[str, list] = {}
         self._take_out: Dict[str, List[str]] = {}      # moved out of an archive: transfer -> what goes from it
-        if getattr(ctx, "bus", None) is not None:
-            ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_transfer_event)
+        ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_transfer_event)
+        self._sent_to = ""                              # the folder files were last sent to (transfer_to_a_folder)
 
     # ======================================================================
     # Helpers
@@ -57,9 +60,13 @@ class Commands:
         main = self.ctx.main
         if main is None or self.area.active_panel is None:
             return None
-        if self.area.covered_by is not None:              # (a utility in place of the panels: nothing is done to
-            return self.area.covered_by.tab               #  what is selected underneath)
         return self.area.active_panel.active_tab
+
+    def tab_in_use(self):
+        """The tab the user works in: the tool in the active window, if it has one of its own, else the active tab."""
+        window = QApplication.activeWindow()
+        tool = window.tab if isinstance(window, UtilityWindow) else None
+        return tool if tool is not None else self.active_tab()
 
     def all_tabs(self):
         """Every tab: in the panels, and utilities open in windows of their own."""
@@ -68,13 +75,25 @@ class Commands:
         if self.ctx.utilities is not None:
             yield from self.ctx.utilities.tabs()
 
+    def folder_tabs(self):
+        """Those that show a folder."""
+        return [tab for tab in self.all_tabs() if not tab.is_utility]
+
+    def _select_in(self, tab, paths: List[str]) -> None:
+        """Once something has been made or renamed there. (The tab may be closed by then.)"""
+        if tab in self.all_tabs():
+            tab.select_when_listed(paths)
+
     def focus_in_files(self) -> bool:
-        """Is the keyboard focus in the file panels (not the sidebar/terminal)?"""
+        """Is the keyboard focus in the file panels, or in a tool's own window (not the sidebar/terminal)?"""
         focus = QApplication.focusWidget()
-        return focus is None or focus is self.ctx.main or self.area.isAncestorOf(focus)
+        if focus is None or focus is self.ctx.main or self.area.isAncestorOf(focus):
+            return True
+        tab = self.tab_in_use()
+        return tab is not None and tab.isAncestorOf(focus)
 
     def _selection(self) -> List[FileEntry]:
-        tab = self.active_tab()
+        tab = self.tab_in_use()
         return tab.selected_entries() if tab else []
 
     def _selected_paths(self, paths: Optional[Iterable[str]] = None) -> List[str]:
@@ -98,7 +117,7 @@ class Commands:
 
     def _read_only(self, path: str) -> bool:
         try:
-            return bool(getattr(self.ctx.vfs.resolve(path), "read_only", False))
+            return self.ctx.vfs.resolve(path).read_only
         except OSError:
             return False
 
@@ -106,7 +125,9 @@ class Commands:
         self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=text, level=level)
 
     def _window(self):
-        return self.ctx.main
+        """What a question goes on top of: the window the user works in. (For the UI thread.)"""
+        window = QApplication.activeWindow()
+        return window if isinstance(window, (UtilityWindow, PanelWindow)) else self.ctx.main
 
     # ======================================================================
     # Tabs, panels, window
@@ -130,7 +151,7 @@ class Commands:
 
     def duplicate_tab(self) -> None:
         tab = self.active_tab()
-        if tab:
+        if tab and tab.KIND not in SINGLE:
             tab.panel.open_tab(state=tab.get_state(), activate=True)
 
     def next_tab(self, delta: int) -> None:
@@ -235,7 +256,7 @@ class Commands:
         self.open_location(TRASH)
 
     def refresh(self) -> None:
-        tab = self.active_tab()
+        tab = self.tab_in_use()
         if tab:
             if tab.current_folder:
                 self.ctx.search.folder_changed(tab.current_folder)   # keep the search index current
@@ -243,7 +264,7 @@ class Commands:
 
     def edit_location(self) -> None:
         tab = self.active_tab()
-        if tab and hasattr(tab, "breadcrumb"):
+        if tab and not tab.is_utility:
             tab.breadcrumb.start_edit()
 
     # ======================================================================
@@ -252,7 +273,7 @@ class Commands:
     def _utility_here(self, kind: str):
         """The current tab if it is already this utility."""
         tab = self.active_tab()
-        return tab if getattr(tab, "KIND", None) == kind else None
+        return tab if tab and tab.KIND == kind else None
 
     def open_search(self, locations: Optional[List[str]] = None, name: str = "") -> None:
         """Ctrl+F: the Search tab, set to search the current folder (or focus the
@@ -273,25 +294,24 @@ class Commands:
 
     def open_rename(self, paths: Optional[List[str]] = None) -> None:
         """Ctrl+F2: the Rename tab for the current folder - or for exactly the
-        selected items when several are selected (also from search results)."""
+        selected items, when several are selected or they are in other folders."""
         tab = self._utility_here("rename")
         if tab is not None and paths is None:
             tab.focus_view()
             return
-        current = self.active_tab()
-        if paths is None:
-            paths = [e.path for e in self._selection()]
+        current = self.tab_in_use()
+        paths = self._selected_paths(paths)
         folder = current.current_folder if current else None
         target = paths[0] if paths else folder
         if target and not self._writable(target):
             return
-        if len(paths) > 1 or not folder:
-            if not paths:
-                self.status("Select some files to rename, or open a folder first")
-                return
+        if len(paths) > 1 or paths and self.ctx.vfs.resolve(paths[0]).parent(paths[0]) != folder:
             state = {"files": paths}
-        else:
+        elif folder:
             state = {"folder": folder, "checked": paths}
+        else:
+            self.status("Select some files to rename, or open a folder first")
+            return
         self.area.active_panel.open_utility("rename", state)
 
     # ======================================================================
@@ -357,7 +377,7 @@ class Commands:
         dev = self.device(path)
         label = dev.label if dev else device
         target = None if new_tab else (tab or self.active_tab())
-        if target is not None and getattr(target, "is_utility", False):
+        if target is not None and target.is_utility:
             target = None                                  # (utility tabs can't show a folder)
         self.status(f"Mounting {label}…")
 
@@ -383,9 +403,7 @@ class Commands:
         if dev is None or not dev.source.startswith("/dev/"):
             self.status("This drive can't be unmounted from here", "error")
             return
-        for tab in list(self.all_tabs()):                  # don't keep the drive busy ourselves
-            if not getattr(tab, "is_utility", False) and is_inside(tab.path, dev.path):
-                tab.navigate("computer://")
+        self._leave_drive(dev.path)
         self.status(f"{'Ejecting' if eject else 'Unmounting'} {dev.label}…")
 
         def work() -> None:
@@ -488,16 +506,16 @@ class Commands:
                                "Changes that aren't saved there yet can be lost.", "Disconnect anyway", danger=True)
 
     def _leave_drive(self, root: str) -> None:
-        """Our own tabs mustn't keep a drive busy while it is disconnected."""
-        for tab in list(self.all_tabs()):
-            if not getattr(tab, "is_utility", False) and is_inside(tab.path, root):
+        """Our own tabs mustn't keep a drive busy while it is unmounted or disconnected."""
+        for tab in self.folder_tabs():
+            if is_inside(tab.path, root):
                 tab.navigate("computer://")
 
     def _connect_then_open(self, dev, path: str, tab, login=None) -> None:
         """``login``: (user, password, remember), once Windows' own attempt was refused."""
         from .services import network_drives
         drive = dev.net_drive
-        if tab is not None and getattr(tab, "is_utility", False):
+        if tab is not None and tab.is_utility:
             tab = None
         self.status(f"Connecting {drive.label}…")
 
@@ -553,12 +571,7 @@ class Commands:
     def _tabs_showing(self, folder: str) -> list:
         """[(tab, what is selected in it)] for every folder tab showing ``folder`` (a Tree view: also
         as an open folder in it)."""
-        out = []
-        for tab in self.all_tabs():
-            if not getattr(tab, "is_utility", False) and getattr(tab, "view", None) is not None and \
-                    tab.shows_folder(folder):
-                out.append((tab, frozenset(e.path for e in tab.selected_entries())))
-        return out
+        return [(tab, frozenset(e.path for e in tab.selected_entries())) for tab in self.folder_tabs() if tab.shows_folder(folder)]
 
     def _on_transfer_event(self, event: str = "", transfer=None, **_) -> None:
         if event != "finished" or transfer is None:
@@ -601,22 +614,44 @@ class Commands:
             return
         name = dialogs.ask_string(self._window(), "New Pod", "A Pod holds links to files and folders that stay "
                                   "where they are.\n\nName:", "New pod")
-        if not name or not name.strip():
-            return
+        path = self._make_pod(folder, name or "", tab)
+        if path:
+            self.status(f"Pod “{name.strip()}” made: copy or drop files and folders into it to link them")
+
+    def pod_of(self, paths: List[str]) -> None:
+        """Send to → New Pod…: one with links to these files, and opened."""
+        tab = self.active_tab()
+        folder = tab.current_folder if tab else None
+        if not folder or not self.ctx.vfs.resolve(folder).is_local or self._read_only(folder) or self.ctx.pods.is_pod(folder):
+            folder = home()
+        what = f"“{self.ctx.vfs.resolve(paths[0]).basename(paths[0])}”, which stays" if len(paths) == 1 else \
+            f"these {len(paths):,} items, which stay"
+        answer = dialogs.ask_name_and_folder(self._window(), "New Pod", f"A Pod with links to {what} where "
+                                             f"{'it is' if len(paths) == 1 else 'they are'}.", "New pod", folder)
+        path = self._make_pod(answer[1], answer[0]) if answer else ""
+        if path:
+            self.add_to_pod(path, paths, show=True)
+
+    def _make_pod(self, folder: str, name: str, tab=None) -> str:
+        """Its path, or "" if there is none (then why not is in the status bar). It is selected in ``tab``."""
         from .services.pod_links import create_pod
+        if not name.strip():
+            return ""
         try:
             path = create_pod(folder, name.strip())
         except OSError as exc:
-            self.status(f"Cannot create the Pod: {exc.strerror or exc}", "error")
-            return
+            self.status(f"Cannot create the Pod: {reason(exc)}", "error")
+            return ""
         self.ctx.pods.add(path)
         self.ctx.history.record("create", [{"src": None, "dst": path, "dir": True}], source="New Pod")
-        tab._select_after_load = [path]
         self.ctx.bus.publish(Topics.FS_CHANGED, paths=[folder])
-        self.status(f"Pod “{name.strip()}” made: copy or drop files and folders into it to link them")
+        if tab is not None:
+            tab.select_when_listed([path])
+        return path
 
-    def add_to_pod(self, pod: str, paths: List[str]) -> None:
-        """Links in the Pod to ``paths`` (pasted / dropped into it): the originals don't move."""
+    def add_to_pod(self, pod: str, paths: List[str], show: bool = False) -> None:
+        """Links in the Pod to ``paths`` (pasted / dropped into it, sent to it): the originals don't move. ``show``:
+        the Pod in a new tab, once they are there."""
         from .services.pod_links import add_to_pod
 
         def done(result) -> None:
@@ -625,8 +660,12 @@ class Commands:
                 self.ctx.history.record("create", [{"src": None, "dst": p, "dir": False} for p in result.made],
                                         source=f"Linked into the Pod {os.path.basename(pod)}")
                 tab = self.active_tab()
-                if tab is not None and getattr(tab, "path", None) == pod:
-                    tab._select_after_load = list(result.made)
+                if tab is not None and tab.path == pod:
+                    tab.select_when_listed(result.made)
+            if show:
+                self.new_tab(pod)
+                self.ctx.main.raise_()
+                self.ctx.main.activateWindow()
             text = f"Linked {plural(len(result.made), 'item')} into the Pod " \
                    f"(the originals stay where they are)"
             if result.errors:
@@ -649,7 +688,7 @@ class Commands:
             try:
                 result = remove_pod(pod)
             except OSError as exc:
-                errors.append(f"{pod}: {exc.strerror or exc}")
+                errors.append(f"{pod}: {reason(exc)}")
                 continue
             kept += result.kept
             errors += result.errors
@@ -669,7 +708,7 @@ class Commands:
         target = link_target(path) or os.path.realpath(path)
         if not os.path.isabs(target):
             target = os.path.normpath(os.path.join(os.path.dirname(path), target))
-        tab = self.active_tab()
+        tab = self.tab_in_use()
         folder = os.path.dirname(target.rstrip("/\\")) or target
         if tab is not None:
             tab.navigate(folder, select=[target])
@@ -710,6 +749,7 @@ class Commands:
         if not paths:
             self.status("Checksums can't be made of this", "error")
             return
+        paths = self.ctx.pods.originals(paths)
         fs = self.ctx.vfs.resolve(paths[0])
         check = len(paths) == 1 and is_list(fs.basename(paths[0])) and not fs.is_dir(paths[0])
         self.area.active_panel.open_utility("checksums", {"list": paths[0], "scan": True} if check else {"paths": outermost(paths), "scan": True})
@@ -717,22 +757,17 @@ class Commands:
     def open_sync(self, paths: Optional[List[str]] = None, saved: str = "") -> None:
         """Sync: two or more folders side by side, and making them the same - the selected folders, or
         (one selected, or none) with the folders open in the panels. Opened again without any, it is as it was."""
-        open_now = next((t for t in self.ctx.utilities.tabs() if t.KIND == "sync"), None)
         picked = list(paths) if paths is not None else [e.path for e in self._selection() if e.is_dir]
-        if open_now is not None and not saved and len(picked) < 2 and paths is None:
-            self.area.active_panel.open_utility("sync")
+        if paths is None and not saved and len(picked) < 2 and (self._open_now("sync") is not None or self.ctx.sync_runs):
+            running = self.ctx.sync_runs[-1:]                 # (one that goes on since it was closed: that one is shown)
+            self._open_the_one("sync", {"folders": running[0].found.setup.folders} if running and self._open_now("sync") is None else None)
             return
         here = [p.active_tab.current_folder for p in self.area.panels if p.active_tab is not None and p.active_tab.current_folder]
         if len(picked) < 2:                               # the other one: what another panel shows
             others = [f for f in here if not any(is_inside(f, p) or is_inside(p, f) for p in picked)]
             picked = picked + others if picked else list(dict.fromkeys(here))
         picked = [p for p in picked if not p.startswith(("computer://", "archive://", "merged://", "trash://"))][:MOST]
-        state = {"saved": saved} if saved else {"folders": picked, "scan": paths is not None and len(picked) > 1}
-        if open_now is None:
-            self.area.active_panel.open_utility("sync", state)
-            return
-        self.area.active_panel.open_utility("sync")
-        open_now.restore(state)
+        self._open_the_one("sync", {"saved": saved} if saved else {"folders": picked, "scan": paths is not None and len(picked) > 1})
 
     def compress_selected(self, paths: Optional[List[str]] = None) -> None:
         """The Compress window / tab with the selected items (or empty, to add some)."""
@@ -743,7 +778,7 @@ class Commands:
         """Extract… : the selected archive (or the selected items inside an archive)."""
         entries = self._selection()
         ops = self.ctx.archive_ops
-        if entries and getattr(self.ctx.vfs.resolve(entries[0].path), "read_only", False):
+        if entries and self._read_only(entries[0].path):
             ops.extract_selection(entries)
             return
         archive = next((e for e in entries if ops.is_archive(e)), None)
@@ -756,13 +791,19 @@ class Commands:
         else:
             self.status("Select an archive (zip, 7z, tar…) to extract", "error")
 
-    def _open_the_one(self, kind: str) -> None:
-        """A utility there is only one of: if it is open somewhere, go to it."""
-        for tab in self.all_tabs():
-            if getattr(tab, "KIND", None) == kind:
-                tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
-                return
-        self.area.active_panel.open_utility(kind)
+    def _open_now(self, kind: str):
+        """The utility of this kind that is open somewhere, in a tab or in a window."""
+        return next((t for t in self.all_tabs() if t.KIND == kind), None)
+
+    def _open_the_one(self, kind: str, state: Optional[dict] = None) -> None:
+        """A utility there is only one of: if it is open somewhere, go to it (``state``: what to show in it)."""
+        tab = self._open_now(kind)
+        if tab is None:
+            self.area.active_panel.open_utility(kind, state)
+            return
+        tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
+        if state:
+            tab.restore(state)
 
     def open_history(self) -> None:
         """Ctrl+H: what was done to files, and undoing it."""
@@ -771,6 +812,17 @@ class Commands:
     def open_activity(self) -> None:
         """Ctrl+Shift+J: every operation running, and the last ones that finished."""
         self._open_the_one("activity")
+
+    def follow(self, kind: str, items: List[dict], renamed: Optional[List[dict]] = None) -> None:
+        """What was done to files, as History records it: what PyExplorer knows of them goes along - their tags, and
+        when they were ``renamed`` their pins, a folder's colour, and that it is a Pod."""
+        if renamed is None:
+            renamed = items if kind == "rename" else [it for it in items if it.get("act") == RENAME]
+        pairs = [(it["src"], it["dst"]) for it in renamed]
+        if pairs:
+            for known in (self.ctx.folder_colors, self.ctx.pins, self.ctx.pods):
+                known.renamed(pairs)
+        self.ctx.tagging.follow(kind, items)
 
     def undo_history(self, record_ids: List[str], indexes: Optional[dict] = None,
                      on_done: Optional[Callable[[], None]] = None) -> None:
@@ -809,17 +861,13 @@ class Commands:
             def finished(results: dict, rec=rec, todo=todo, items=items) -> None:
                 ok = [todo[n] for n, err in results.items() if not err]
                 history.mark_undone(rec.id, ok)
-                if rec.kind in ("rename", "move"):
-                    for n, err in results.items():
-                        if not err:
-                            self.ctx.folder_colors.rename(items[n]["dst"], items[n]["src"])
-                            self.ctx.pins.rename(items[n]["dst"], items[n]["src"])
-                    self.ctx.tagging.follow(rec.kind, [{"src": items[n]["dst"], "dst": items[n]["src"]}
-                                                       for n, err in results.items() if not err])
+                back = [{"src": items[n]["dst"], "dst": items[n]["src"]} for n, err in results.items() if not err and
+                        (rec.kind in ("rename", "move") or items[n].get("act") == RENAME)]
+                self.follow("move" if rec.kind == "move" else "rename", back, renamed=back)
                 totals["ok"] += len(ok)
                 totals["failed"].extend(err for err in results.values() if err)
                 next_one()
-            self.ctx.fileops.undo(rec.kind, items, on_done=finished, when=rec.time)
+            self.ctx.fileops.undo(rec.kind, items, on_done=finished, when=rec.time, about=rec.about)
         next_one()
 
     def update_search_index(self) -> None:
@@ -915,7 +963,7 @@ class Commands:
     def toggle_changes_only(self) -> None:
         """Git: only what changed since the last commit, or everything again."""
         tab = self.active_tab()
-        if not hasattr(tab, "set_changes_only"):
+        if tab is None or tab.is_utility:
             return
         repo = self.ctx.git.repo_of(tab.path)
         if tab.changes_only or (repo is not None and not repo.problem):
@@ -941,7 +989,7 @@ class Commands:
 
     def fold_groups(self, folded: bool) -> None:
         tab = self.active_tab()
-        if tab is not None and hasattr(tab, "fold_groups"):
+        if tab is not None:
             tab.fold_groups(tab.group_titles() if folded else ())
 
     def set_sort(self, key: str, toggle: bool = True) -> None:
@@ -1130,7 +1178,7 @@ class Commands:
     def copy_path(self, paths: Optional[List[str]] = None) -> None:
         paths = self._selected_paths(paths)
         if not paths:
-            tab = self.active_tab()
+            tab = self.tab_in_use()
             paths = [tab.path] if tab else []
         if paths:
             system_clipboard.put_text("\n".join(paths))
@@ -1168,9 +1216,10 @@ class Commands:
     # File operations
     # ======================================================================
     def rename(self, tab=None, entry: Optional[FileEntry] = None) -> None:
-        """Start an inline rename (the view's editor calls rename_to when done)."""
-        tab = tab or self.active_tab()
-        if tab is None or tab.view is None:
+        """Start an inline rename (the view's editor calls rename_to when done). In a tool that shows files in a way of
+        its own, the new name is asked for."""
+        tab = tab or self.tab_in_use()
+        if tab is None:
             return
         if entry is None:
             sel = tab.selected_entries()
@@ -1182,7 +1231,12 @@ class Commands:
             entry = sel[0]
         if not self._changeable(entry.path):
             return
-        tab.view.begin_rename(entry.path)
+        if tab.view is not None:
+            tab.view.begin_rename(entry.path)
+            return
+        name = dialogs.ask_string(self._window(), "Rename", "New name:", entry.name, select_stem=not entry.is_dir)
+        if name and name.strip() and name != entry.name:
+            self.rename_to(tab, entry.path, name)
 
     def rename_to(self, tab, old: str, new_name: str) -> None:
         if is_archive_path(old):
@@ -1190,11 +1244,10 @@ class Commands:
             return
 
         def done(new_path: str) -> None:
-            self.ctx.folder_colors.rename(old, new_path)
-            self.ctx.pins.rename(old, new_path)
-            self.ctx.pods.rename(old, new_path)
-            tab._select_after_load = [new_path]
-            tab.on_folder_changed(tab.path)
+            if tab.view is not None:
+                self._select_in(tab, [new_path])
+            else:
+                tab.renamed(old, new_path)
         self.ctx.fileops.rename(old, new_name, on_done=done,
                                 on_error=lambda exc: self.status(f"Rename failed: {exc}", "error"))
 
@@ -1329,7 +1382,7 @@ class Commands:
 
         def ask(item, dest: str):                          # (worker thread)
             theirs = FileEntry(item.name, item.id, "", item.is_dir, item.size, item.mtime)
-            return self.ctx.dispatcher.call_and_wait(dialogs.ask_conflict, self._window(), theirs, local.stat(dest))
+            return self.ctx.dispatcher.call_and_wait(dialogs.ask_conflict, self.ctx.main, theirs, local.stat(dest))
 
         def done(back) -> None:
             if not back:
@@ -1386,34 +1439,27 @@ class Commands:
         self._erase_from_trash(None)
 
     def new_folder(self, tab=None) -> None:
-        tab = tab or self.active_tab()
-        folder = tab.current_folder if tab else None
-        if not folder or not self._changeable(folder):
-            return
-        name = dialogs.ask_string(self._window(), "New folder", "Folder name:", "New folder")
-        if name and name.strip() and is_archive_path(folder):
-            self.ctx.archive_ops.make(folder, name, True)
-        elif name and name.strip():
-            self.ctx.fileops.make_folder(folder, name.strip(),
-                                         on_done=lambda p: setattr(tab, "_select_after_load", [p]),
-                                         on_error=lambda exc: self.status(f"Cannot create folder: {exc}", "error"))
+        self._make_new("folder", "New folder", self.ctx.fileops.make_folder, tab)
 
     def new_file(self, tab=None) -> None:
+        self._make_new("file", "New file.txt", self.ctx.fileops.make_file, tab)
+
+    def _make_new(self, what: str, name: str, make: Callable, tab) -> None:
         tab = tab or self.active_tab()
         folder = tab.current_folder if tab else None
         if not folder or not self._changeable(folder):
             return
-        name = dialogs.ask_string(self._window(), "New file", "File name:", "New file.txt", select_stem=True)
-        if name and name.strip() and is_archive_path(folder):
-            self.ctx.archive_ops.make(folder, name, False)
-        elif name and name.strip():
-            self.ctx.fileops.make_file(folder, name.strip(),
-                                       on_done=lambda p: setattr(tab, "_select_after_load", [p]),
-                                       on_error=lambda exc: self.status(f"Cannot create file: {exc}", "error"))
+        asked = dialogs.ask_string(self._window(), f"New {what}", f"{what.capitalize()} name:", name, select_stem=True)
+        name = (asked or "").strip()
+        if name and is_archive_path(folder):
+            self.ctx.archive_ops.make(folder, name, what == "folder")
+        elif name:
+            make(folder, name, on_done=lambda p: self._select_in(tab, [p]),
+                 on_error=lambda exc: self.status(f"Cannot create {what}: {exc}", "error"))
 
     def _list_call(self, method: str) -> None:
         """For the tab's file view - or the tab itself, if it has a list of its own (Sync)."""
-        tab = self.active_tab()
+        tab = self.tab_in_use()
         call = getattr((tab.view or tab) if tab else None, method, None)
         if call is not None:
             call()
@@ -1478,22 +1524,39 @@ class Commands:
         if paths:
             self.start_transfer(paths, target, move=move)
 
+    def transfer_to_a_folder(self, paths: List[str], move: bool = False) -> None:
+        """Send to → Copy / Move to a folder…: one you choose. (Copies of what is in a Pod are copies of the files.)"""
+        from PySide6.QtWidgets import QFileDialog
+        paths = paths if move else self.ctx.pods.originals(paths)
+        first = self.ctx.vfs.resolve(paths[0])
+        start = self._sent_to or (folder_of(paths[0]) if first.is_local else home())
+        what = f"“{first.basename(paths[0])}”" if len(paths) == 1 else f"{len(paths):,} items"
+        folder = QFileDialog.getExistingDirectory(self._window(), f"{'Move' if move else 'Copy'} {what} to", start)
+        if folder:
+            self._sent_to = folder
+            self.start_transfer(paths, folder, move)
+
     def properties(self, entries: Optional[List[FileEntry]] = None, page: str = "") -> None:
         """``page``: "permissions" to start there."""
-        from .ui.properties import PropertiesDialog
         entries = entries if entries is not None else self._selection()
         if not entries:
-            tab = self.active_tab()
+            tab = self.tab_in_use()
             if tab:
                 self.properties_of_path(tab.path, page)
-            return
-        PropertiesDialog(self._window(), self.ctx, entries, page).show()
+        elif len(entries) == 1 and not entries[0].mtime and not entries[0].parent.startswith("computer://"):
+            self.properties_of_path(entries[0].path, page)       # (from a tool that only knows its name: file_rows.py)
+        else:
+            self._show_properties(entries, page)
+
+    def _show_properties(self, entries: List[FileEntry], page: str) -> None:
+        from .ui.properties import PropertiesDialog
+        PropertiesDialog(self.ctx.main, self.ctx, entries, page).show()
 
     def properties_of_path(self, path: str, page: str = "") -> None:
         if path.startswith("computer://") or path == TRASH:
             return
         self.ctx.runner.submit(lambda: self.ctx.vfs.resolve(path).stat(path), pool="misc",
-                               on_done=lambda e: self.properties([e], page),
+                               on_done=lambda e: self._show_properties([e], page),
                                on_error=lambda exc: self.status(str(exc), "error"))
 
     def reveal_in_system(self, path: str) -> None:
@@ -1614,13 +1677,14 @@ class Commands:
         self.status("Disconnected")
 
     # ======================================================================
-    # Search index
-    # ======================================================================
-    # ======================================================================
     # Menus & dialogs
     # ======================================================================
-    def show_context_menu(self, tab, global_pos, entries: List[FileEntry]) -> None:
-        menu = build_item_menu(self.ctx, tab, entries) if entries else build_background_menu(self.ctx, tab)
+    def show_context_menu(self, tab, global_pos, entries: List[FileEntry], own=None, keep: bool = False,
+                          look: bool = False) -> None:
+        """The right-click menu, of every list of files there is. ``tab``: a folder tab, or a tool (ui/file_rows.py);
+        the rest: see ui/context_menu.py."""
+        menu = build_item_menu(self.ctx, tab, entries, own, keep, look) if entries or own is not None else \
+            build_background_menu(self.ctx, tab)
         menu.exec(global_pos)
         menu.deleteLater()
 
@@ -1628,15 +1692,8 @@ class Commands:
     # Settings (the Settings tab: ui/settings/, described by core/settings_schema.py)
     # ======================================================================
     def open_settings(self, page: Optional[str] = None) -> None:
-        """Ctrl+, : the Settings tab (there is only one - if it is open, go to it)."""
-        for tab in self.all_tabs():
-            if getattr(tab, "KIND", None) == "settings":
-                tab.panel.activate(tab.panel.tab_widget.indexOf(tab))
-                if page:
-                    tab.show_page(page)
-                return
-        if self.area.active_panel is not None:
-            self.area.active_panel.open_utility("settings", {"page": page} if page else None)
+        """Ctrl+, : the Settings (there is only one of them: if it is open, go to it)."""
+        self._open_the_one("settings", {"page": page} if page else None)
 
     def clear_history(self) -> None:
         if len(self.ctx.history) and dialogs.confirm(

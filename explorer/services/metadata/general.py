@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Optional
 
-from ...core.formatting import human_size, human_time
+from ...core.formatting import human_size, human_time, reason
 from ...core.query import tags_of
 from .base import Section, Source
 
@@ -148,7 +148,7 @@ def folder_contents(src: Source) -> Optional[Section]:
                     hidden += 1
     except OSError as exc:
         s = Section("Contents")
-        s.add("Can't read", exc.strerror or str(exc))
+        s.add("Can't read", reason(exc))
         return s
     more = "" if complete else "+"
     s = Section("Contents")

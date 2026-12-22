@@ -6,7 +6,9 @@ Qt first: it is quick, and decodes a JPEG straight at the small size. Then Pillo
 JPEG XL when their Pillow plugins are installed (pillow-heif, pillow-jxl-plugin).
 
     read(path or bytes, pixels, orientation=0)   a QImage no bigger than pixels x pixels, or None
-    picture_exts()                               the extensions Qt or Pillow can read, here
+    picture_exts()                               the extensions worth a try, here
+    can_read(ext)                                does Qt or Pillow read them? (For worker threads: Pillow has to load
+                                                 all its plugins to say, 40 ms.)
 
 Only QImage and QImageReader are used: safe in worker threads.
 """
@@ -15,10 +17,14 @@ from __future__ import annotations
 import io
 import logging
 from functools import lru_cache
-from typing import FrozenSet, Optional, Union
+from importlib import import_module
+from importlib.util import find_spec
+from typing import FrozenSet, List, Optional, Union
 
 from PySide6.QtCore import QBuffer, QByteArray, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader, QTransform
+
+from ...core.pace import give_way
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +33,7 @@ log = logging.getLogger(__name__)
 PICTURE_EXTS = frozenset(
     "png apng jpg jpeg jfif jpe gif bmp dib webp tif tiff ico cur icns svg svgz avif avifs heic heif hif jxl "
     "jp2 j2k jpf jpx jpm j2c jpc psd tga dds qoi pcx xpm xbm pbm pgm ppm pnm pfm sgi rgb rgba bw ras wbmp".split())
+PLUGINS = (("pillow_heif", "register_heif_opener"), ("pillow_avif", ""), ("pillow_jxl", ""))      # Pillow's, if installed
 
 
 @lru_cache(maxsize=1)
@@ -46,19 +53,38 @@ def pillow_formats() -> FrozenSet[str]:
         from PIL import Image
     except ImportError:
         return frozenset()
-    for plugin, register in (("pillow_heif", "register_heif_opener"), ("pillow_avif", ""), ("pillow_jxl", "")):
+    for plugin, register in PLUGINS:
         try:
             module = __import__(plugin)
             if register:
                 getattr(module, register)()
         except Exception:  # noqa: BLE001 - a missing or broken plugin just means fewer formats
             pass
+    for name in getattr(Image, "_plugins", ()):          # (what init() loads: forty modules, with turns for the window in between)
+        give_way()
+        try:
+            import_module(f"PIL.{name}")
+        except ImportError:
+            pass
     Image.init()
     return frozenset(e.lstrip(".").lower() for e in Image.registered_extensions()) & PICTURE_EXTS
 
 
 def picture_exts() -> FrozenSet[str]:
-    return qt_formats() | pillow_formats()
+    return PICTURE_EXTS if find_spec("PIL") is not None else qt_formats()
+
+
+def can_read(ext: str) -> bool:
+    return ext in qt_formats() or ext in pillow_formats()
+
+
+def abilities() -> List[str]:
+    """What there is to read pictures with, as words (makers.abilities)."""
+    words = sorted(qt_formats())
+    if find_spec("PIL") is not None:
+        import PIL
+        words += [f"pillow={PIL.__version__}", *(plugin for plugin, _register in PLUGINS if find_spec(plugin) is not None)]
+    return words
 
 
 def read(source: Union[str, bytes], pixels: int, orientation: int = 0) -> Optional[QImage]:

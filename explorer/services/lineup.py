@@ -28,14 +28,15 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from ..core.cloud import state_from_stat
+from ..core.formatting import reason
 from ..core.platform_info import IS_MAC, IS_WINDOWS
 from ..core.tasks import Cancelled, Pause
 from ..vfs.local import is_link_entry
 from . import hashing
 from .disk_kind import AT_ONCE, SERVER, Disk, disk_of
+from .safe_replace import SAME_TIME
 from .walker import auto_workers, walk_folders
 
-SAME_TIME = 2.0                          # seconds: FAT and some copy tools and servers keep times to 2 s
 UNREADABLE = b"unreadable:"              # a "checksum" that equals no other
 
 LINK, SPECIAL, MOUNTED = "It is a link", "It is neither a file nor a folder", "Another drive is mounted here"
@@ -190,7 +191,7 @@ def line_up(sides: Sequence[Side], token=None, make: Callable[..., Entry] = Entr
             except OSError as exc:
                 if folder is top:
                     raise
-                why = exc.strerror or str(exc) or exc.__class__.__name__
+                why = reason(exc)
                 with lock:
                     folder.versions[i].odd = f"Couldn't be read: {why}"
                     unread.append((i, path, why))
@@ -260,7 +261,7 @@ def _list(fs, path: str, device: Optional[int]) -> Iterator[Tuple[str, bool, Ver
             except FileNotFoundError:
                 continue                                         # (gone while we were listing)
             except OSError as exc:
-                yield de.name, False, Version(base, de.name, odd=f"Couldn't be read: {exc.strerror or exc}")
+                yield de.name, False, Version(base, de.name, odd=f"Couldn't be read: {reason(exc)}")
                 continue
             if link:
                 yield de.name, False, Version(base, de.name, 0, st.st_mtime, odd=LINK)
@@ -331,7 +332,7 @@ def read_checksums(jobs: Iterable[Tuple[Side, Version]], token=None,
             v.digest = hashing.checksum(v.path, token, read, pause, reads, remote)
         except OSError as exc:
             if errors is not None:
-                errors.append(f"{v.path}: {exc.strerror or exc}")
+                errors.append(f"{v.path}: {reason(exc)}")
             v.digest = UNREADABLE + v.path.encode("utf-8", "replace")
 
     pools = {disk: ThreadPoolExecutor(AT_ONCE[kinds[disk]], thread_name_prefix="px-checksum") for disk in by_disk}

@@ -427,10 +427,7 @@ class Git:
         def failed(_exc: BaseException) -> None:
             self._asking.pop(asking, None)
             self._remember(folder, "", "")
-        try:
-            self._runner.submit(work, pool="misc", on_done=done, on_error=failed)
-        except RuntimeError:                                   # (closing down)
-            self._asking.pop(asking, None)
+        self._runner.submit(work, pool="misc", on_done=done, on_error=failed)
 
     def _remember(self, folder: str, root: str, inside: str) -> None:
         if len(self._places) > 5000:

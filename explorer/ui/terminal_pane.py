@@ -32,6 +32,7 @@ class TerminalPane(QWidget):
         self.shown = False
         self._pending_cd: Optional[str] = None
         self._start_queued = False
+        self._shell = 0                         # which shell this is: what an earlier one still says isn't heard
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -59,6 +60,7 @@ class TerminalPane(QWidget):
         self.term = TerminalWidget(ctx, self)
         self.term.on_input = self._send
         self.term.on_resize = lambda cols, rows: self.backend.resize(cols, rows) if self.backend else None
+        self.term.on_read = lambda letters: self.backend.shown(letters) if self.backend else None
         layout.addWidget(self.term, 1)
         self._unsubs = [ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.term.update_style()),
                         ctx.bus.subscribe(Topics.SETTINGS_CHANGED, lambda key="", **_: self.term.update_style()
@@ -99,23 +101,22 @@ class TerminalPane(QWidget):
     def start(self, cwd: Optional[str]) -> None:
         cwd = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")
         self.term.sync_size()                   # the shell starts at the pane's real rows x columns
-        post = self.ctx.dispatcher.post
-        self.backend = create_backend(lambda text: post(self._output, text),
-                                      lambda code: post(self._exited, code),
+        self._shell += 1
+        post, shell = self.ctx.dispatcher.post, self._shell
+        self.backend = create_backend(lambda text: post(self._output, shell, text),
+                                      lambda code: post(self._exited, shell, code),
                                       self.ctx.settings.get("terminal.shell", ""))
         self.term.line_mode = self.backend.line_mode
         self.cwd = cwd
         try:
             self.backend.start(cwd, self.term.cols, self.term.rows)
         except OSError as exc:
-            self._output(f"Could not start the shell: {exc}\r\n")
+            self.term.feed(f"Could not start the shell: {exc}\r\n")
             self.backend = None
         self._set_title()
 
     def restart(self) -> None:
-        if self.backend is not None:
-            self.backend.close()
-            self.backend = None
+        self.shutdown()
         self.term.clear()
         self.start(self.cwd)
         self.term.setFocus()
@@ -125,9 +126,10 @@ class TerminalPane(QWidget):
             self.backend.close()
             self.backend = None
 
-    def _exited(self, code: int) -> None:
-        self.backend = None
-        self._output(f"\r\n[shell exited with code {code} — press Restart]\r\n")
+    def _exited(self, shell: int, code: int) -> None:
+        if shell == self._shell:
+            self.backend = None
+            self.term.feed(f"\r\n[shell exited with code {code} — press Restart]\r\n")
 
     def _clear(self) -> None:
         self.term.clear()
@@ -153,8 +155,9 @@ class TerminalPane(QWidget):
         else:
             self.backend.write(text)
 
-    def _output(self, text: str) -> None:
-        self.term.feed(text)
+    def _output(self, shell: int, text: str) -> None:
+        if shell == self._shell and self.backend is not None:
+            self.term.feed(text)
 
     # -- following the active folder ------------------------------------------
     def _is_local(self, path: str) -> bool:

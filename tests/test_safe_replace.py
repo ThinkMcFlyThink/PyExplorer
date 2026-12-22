@@ -65,7 +65,7 @@ def ask(src, dst):
 
 options = {"verify": True, "algorithm": "blake2b", "small_files": "auto"}
 engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: dict(options), ask,
-                        lambda folders: None, lambda kind, items: None, lambda ev, t: None)
+                        lambda folders: None, lambda kind, items, *more: None, lambda ev, t: None)
 ops = FileOperations(vfs, runner, jobs, lambda title, errors: problems.extend(errors), lambda folders: None)
 
 

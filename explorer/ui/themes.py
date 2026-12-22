@@ -26,7 +26,8 @@ Plain Python - no Qt - so tests can check contrast without a display.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from functools import wraps
+from typing import Callable, Dict, Iterator, List, Mapping, Tuple
 
 # ---------------------------------------------------------------------------
 # Colour helpers (sRGB hex strings)
@@ -62,6 +63,22 @@ def contrast(a: str, b: str) -> float:
     """WCAG contrast ratio, 1 (none) .. 21 (black on white). Text wants >= 4.5."""
     la, lb = sorted((luminance(a), luminance(b)), reverse=True)
     return (la + 0.05) / (lb + 0.05)
+
+
+def per_palette(work: Callable) -> Callable:
+    """For a function that works colours out from a theme's palette: once, until there is another theme (which comes
+    with a new dict). What it returns is shared: not to be changed."""
+    last = [None, {}]
+
+    @wraps(work)
+    def asked(pal: Dict[str, str], *more):
+        if last[0] is not pal:
+            last[:] = pal, {}
+        found = last[1].get(more)
+        if found is None:
+            found = last[1][more] = work(pal, *more)
+        return found
+    return asked
 
 
 def is_dark(color: str) -> bool:
@@ -369,7 +386,25 @@ def _ansi(spec: dict, dark: bool, term_bg: str) -> Dict[str, str]:
     return out
 
 
-PALETTES: Dict[str, Dict[str, str]] = {key: build(spec) for key, spec in SPECS.items()}
+class _Palettes(Mapping):
+    """{theme: its palette}, each worked out when it is first asked for."""
+
+    def __init__(self) -> None:
+        self._made: Dict[str, Dict[str, str]] = {}
+
+    def __getitem__(self, key: str) -> Dict[str, str]:
+        if key not in self._made:
+            self._made[key] = build(SPECS[key])
+        return self._made[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(SPECS)
+
+    def __len__(self) -> int:
+        return len(SPECS)
+
+
+PALETTES = _Palettes()
 
 
 def display_name(key: str) -> str:

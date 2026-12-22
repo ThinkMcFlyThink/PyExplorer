@@ -241,8 +241,13 @@ print("the side panes and the terminal")
 docks = (main.sidebar_dock, main.terminal_dock, main.info_dock)
 check(all(d.features() & QDockWidget.DockWidgetFeature.DockWidgetMovable for d in docks),
       "the sidebar, terminal and Info panel can be dragged elsewhere")
+check("terminal" not in main.__dict__ and "info" not in main.__dict__ and main.info_dock.widget() is None,
+      "the terminal and the Info panel aren't made before they are shown")
+terminal, info_panel = main.terminal, main.info
 check(main.sidebar_dock.titleBarWidget() is main._sidebar_title and main.terminal_dock.titleBarWidget()
-      is main.terminal.bar and main.info_dock.titleBarWidget() is main.info.bar, "...by their title bars")
+      is terminal.bar and main.info_dock.titleBarWidget() is info_panel.bar, "...all three by their title bars")
+check(main.terminal is terminal and main.terminal_dock.widget() is terminal and main.info_dock.widget() is info_panel,
+      "...and are made once")
 ctx.settings.set("appearance.lock_panes", True)
 ctx.commands.apply_docks()
 check(all(not (d.features() & QDockWidget.DockWidgetFeature.DockWidgetMovable) for d in docks)
@@ -262,9 +267,8 @@ spin(timeout=0.2)
 ctx.commands.status("Streaming " + "a long media file name " * 12 + "with VLC")
 spin(timeout=0.2)
 check(main.width() == 900, "a long message doesn't make the window wider")
-from PySide6.QtWidgets import QLabel  # noqa: E402
 label = main.statusBar().message
-check("…" in QLabel.text(label) and label.toolTip() == label.text() and label.text().endswith("with VLC"),
+check("…" in label.shown_text() and label.toolTip() == label.text() and label.text().endswith("with VLC"),
       "...it is shortened, the full text in its tooltip")
 # Regression: the item count is set after the bar is laid out; the label kept its empty
 # width (4 px) and showed nothing.
@@ -272,8 +276,8 @@ tab = ctx.commands.active_tab()
 tab.view.clearSelection()
 spin(timeout=0.2)
 info = main.statusBar().info
-check(info.text().endswith("items") and QLabel.text(info) == info.text() and info.isVisible(),
-      f"the item count shows in full on the left ({QLabel.text(info)!r}, {info.width()} px)")
+check(info.text().endswith("items") and info.shown_text() == info.text() and info.isVisible(),
+      f"the item count shows in full on the left ({info.shown_text()!r}, {info.width()} px)")
 
 print("the Badges column")
 tab = ctx.commands.active_tab()
@@ -303,18 +307,18 @@ check("badges" not in tab.qmodel.columns and tab.qmodel.badge_overlays, "without
 ctx.settings.set("view.visible_columns", columns)
 
 print("the speed graph")
-from explorer.ui.transfers.speed_plot import clean_samples, monotone_path  # noqa: E402
+from explorer.ui.transfers.gauges import clean_samples, monotone_path  # noqa: E402
 samples = [(0, 10), (1, 50), (1, 60), (2, -40), (3, float("inf")), (4, 30), (5, 0), (6, 80)]
 clean = clean_samples(samples)
-check([t for t, _v in clean] == [0, 1, 2, 4, 5, 6] and min(v for _t, v in clean) >= 0,
+check([t for t, *_v in clean] == [0, 1, 2, 4, 5, 6] and min(v for _t, *speeds in clean for v in speeds) >= 0,
       "samples: times only forwards, speeds never below zero, no infinities")
-points = [QPointF(t * 20, 100 - v) for t, v in clean]
+points = [QPointF(t * 20, 100 - v) for t, v, _checked in clean]
 path = monotone_path(points)
 box = path.boundingRect()
 check(box.top() >= 100 - 80 - 0.01 and box.bottom() <= 100 + 0.01,
       "the smooth curve never overshoots (no dip below zero, nothing above the peak)")
 from PySide6.QtGui import QColor  # noqa: E402
-from explorer.ui.transfers.speed_plot import SpeedPlot  # noqa: E402
+from explorer.ui.transfers.gauges import SpeedPlot  # noqa: E402
 for style in ("smooth", "lines"):
     ctx.settings.set("transfers.plot", style)
     plot = SpeedPlot(ctx)
@@ -457,6 +461,8 @@ ctx.commands.open_rename([os.path.join(root, "notes.txt")])
 ctx.commands.open_transfers()
 ctx.commands.open_disk_usage(root)
 ctx.commands.open_duplicates([root])
+ctx.commands.open_checksums([root])
+ctx.commands.open_sync([root, os.path.join(root, "nowhere")])
 compress = PanelWindow(ctx, "Compress", "archives.window_geometry")
 compress.set_panel(CompressPanel(ctx, compress))
 compress.show()
@@ -472,11 +478,12 @@ for top in app.topLevelWidgets():
         lists.append((type(view).__name__, view.window().windowTitle() or type(view.window()).__name__, header))
 odd = [(kind, where) for kind, where, header in lists
        if not (header.sectionsMovable() and header.isFirstSectionMovable() and
-               header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu and header.font().bold() and
+               header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu and
+               header.font().bold() and header.viewport().font().bold() and
                not header.stretchLastSection() and header.sectionsClickable() and header.isSortIndicatorShown() and
                all(header.sectionResizeMode(i) == QHeaderView.ResizeMode.Interactive for i in range(header.count())))]
 check(any(where == "Compress" for _k, where, _h in lists), "(the Compress window's list is among them)")
-check(len(lists) >= 8 and not odd, f"{len(lists)} lists with columns in the utilities: each can move every column (the first too), resize every column, sort by "
+check(len(lists) >= 11 and not odd, f"{len(lists)} lists with columns in the utilities: each can move every column (the first too), resize every column, sort by "
       f"any column with a click, "
       f"choose them with a right-click, and has bold titles {odd}")
 compress.close()

@@ -6,6 +6,7 @@ usage, Duplicates and Sync. What they share:
     * while it reads: a progress row with what it is doing now, and Cancel
     * Rescan in the header
     * reading a folder's tree, shared with Search (read_tree)
+    * noticing that files were changed since (changed_in): it isn't all read again for that
 
 A subclass builds ``self.page`` (what is shown once there is something) and calls
 
@@ -17,7 +18,7 @@ A subclass builds ``self.page`` (what is shown once there is something) and call
 from __future__ import annotations
 
 import os
-from typing import Callable, Optional
+from typing import Callable, List, Optional, Set
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QPushButton, QVBoxLayout, QWidget
@@ -28,12 +29,19 @@ from ..elided_label import ElidedLabel
 from .base import UtilityTab
 
 
+CALM_MS = 600                                     # so long after the last change it looks at what was changed (a copy
+                                                  # can touch hundreds of folders)
+
+
 class ReadingTab(UtilityTab):
     START = "Scan"                                # the button of the start page
     CHOOSE = "Change folder…"
     AGAIN, AGAIN_TIP = "Rescan", ""
+    CHANGED = "files have changed since"          # in the header, once they have (say_changed)
 
     def build(self, body: QVBoxLayout) -> None:
+        self._touched: Set[str] = set()           # folders in which something was changed
+        self._touched_timer = QTimer(self, singleShot=True, interval=CALM_MS, timeout=self._look_at_touched)
         self._token: Optional[CancelToken] = None
         self._scanning = False
         choose = QPushButton(self.CHOOSE, self.header)
@@ -95,6 +103,9 @@ class ReadingTab(UtilityTab):
     def cancelled(self) -> None:
         """Cancel was pressed. (What was on show stays; with nothing on show, the start page is back.)"""
 
+    def changed_in(self, folders: Set[str]) -> None:
+        """Files were changed in these folders since it was read: from here, from a folder tab, by another program..."""
+
     # -- the parts ---------------------------------------------------------------------
     def show_idle(self, text: str) -> None:
         """The start page with ``text`` - or the result, if there is one."""
@@ -115,7 +126,7 @@ class ReadingTab(UtilityTab):
     def folder_here(self) -> str:
         """The folder of the tab it was opened from, else home."""
         tab = self.ctx.commands.active_tab() if self.ctx.commands else None
-        folder = getattr(tab, "current_folder", None) if tab is not None and tab is not self else None
+        folder = tab.current_folder if tab is not None and tab is not self else None
         return folder or os.path.expanduser("~")
 
     # -- one piece of background work at a time ------------------------------------------------
@@ -130,6 +141,7 @@ class ReadingTab(UtilityTab):
         self.rescan_btn.setEnabled(not text)
         if text:
             self.idle.hide()
+            self.header.set_note("")
         return self._token
 
     def reporter(self, token: CancelToken) -> Callable[[str], None]:
@@ -158,14 +170,35 @@ class ReadingTab(UtilityTab):
             self._stopped()
             self.cancelled()
 
+    # -- after it was read ----------------------------------------------------------------------
+    def on_folder_changed(self, folder: str) -> None:
+        self._touched.add(folder)
+        self._touched_timer.start()
+
+    def _look_at_touched(self) -> None:
+        folders, self._touched = self._touched, set()
+        if self.has_result() and not self._scanning:
+            self.changed_in(folders)
+
+    def say_changed(self) -> None:
+        self.header.set_note(self.CHANGED)
+
+    def find_gone(self, paths: List[str], then: Callable[[Set[str]], None]) -> None:
+        """``then(those that are there no more)``, if any aren't."""
+        resolve = self.ctx.vfs.resolve
+        if paths:
+            self.ctx.runner.submit(lambda: {p for p in paths if not resolve(p).exists(p)}, pool="misc", token=self.while_open,
+                                   on_done=lambda gone: then(gone) if gone else None, on_error=lambda exc: None)
+
     def read_tree(self, root: str, token: CancelToken, report: Callable[[str], None], fresh: bool = False,
                   updating: bool = False):
         """(Worker thread) services/disk_usage.load_tree, through the search indexes if Settings says so."""
-        search = getattr(self.ctx, "search", None)
+        search = self.ctx.search
         shared = search is not None and self.ctx.settings.get("usage.share_index", True)
         return load_tree(self.ctx.vfs.resolve(root), root, token, search.indexes if shared else None, report, fresh,
                          updating)
 
     def shutdown(self) -> None:
+        self._touched_timer.stop()
         self.cancel()
         super().shutdown()

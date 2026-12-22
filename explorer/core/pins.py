@@ -97,12 +97,12 @@ class Pins:
             self._save()
             self._bus.publish(Topics.PINS_CHANGED, folders=sorted(folders))
 
-    def rename(self, old: str, new: str) -> None:
-        """A pinned item was renamed or moved inside PyExplorer: the pin goes with it."""
-        if not self.is_pinned(old):
-            return
-        self.set_pinned([old], False)
-        self.set_pinned([new], True)
+    def renamed(self, pairs: Iterable[Tuple[str, str]]) -> None:
+        """Items have other names now, (old, new): the pins go with them. (Two may have changed places.)"""
+        pairs = [(old, new) for old, new in pairs if self.is_pinned(old)]
+        if pairs:
+            self.set_pinned([old for old, _new in pairs], False)
+            self.set_pinned([new for _old, new in pairs], True)
 
     def _save(self) -> None:
         self._store.save({k: sorted(v) for k, v in self._pins.items()})

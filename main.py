@@ -7,11 +7,8 @@ Run with:
     python main.py /some/path   # opens an extra tab at that path
 
 Everything interesting lives in the ``explorer`` package. This file only
-starts the application. The ``if __name__ == "__main__"`` guard matters:
-on Windows/macOS, worker *processes* re-import this file, and the guard
-stops them from opening a second window.
+starts the application.
 """
-import multiprocessing
 import sys
 
 
@@ -21,5 +18,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    multiprocessing.freeze_support()   # needed if you ever bundle with PyInstaller
     sys.exit(main())

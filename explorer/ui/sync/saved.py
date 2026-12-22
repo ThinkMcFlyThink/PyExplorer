@@ -16,7 +16,7 @@ from ...services.old_versions import FOLDER, NOWHERE
 from ...services.sync.model import MIRROR, NEWEST, TWO_WAY, SyncSetup
 from .. import dialogs
 from ..columns import manage_columns
-from ..elided_label import path_columns
+from ..views.cells import path_columns
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 

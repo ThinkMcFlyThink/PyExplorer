@@ -36,13 +36,12 @@ class RemoteOpener:
         fs = self._vfs.resolve(path)
         if fs.is_local:
             return OpenTarget("path", path)
-        if getattr(fs, "open_via_temp", False):           # inside an archive: a temporary copy
+        if fs.open_via_temp:                              # inside an archive: a temporary copy
             return OpenTarget("download")
         mode = self._settings.get("network.open_files", "stream")
         if mode == "download":
             return OpenTarget("download")
-        conn = getattr(fs, "conn", {}) or {}
-        local = network_paths.local_path_for(path, conn.get("user") or "", conn.get("password") or "",
+        local = network_paths.local_path_for(path, fs.conn.get("user") or "", fs.conn.get("password") or "",
                                               allow_mount=bool(self._settings.get("network.mount_shares", True)))
         if local:
             return OpenTarget("path", local)

@@ -14,14 +14,20 @@ it is slower on gigantic folders (still fine for normal ones).
 """
 from __future__ import annotations
 
-from typing import List
+from typing import List, NamedTuple, Optional
 
-from PySide6.QtCore import QModelIndex, QRect, Qt, QTimer
-from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView, QTreeView
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QItemSelectionRange, QModelIndex, QRect, Qt, QTimer
+from PySide6.QtGui import QBrush, QFont, QFontMetrics, QPainter
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QStyle, QTableView, QTreeView
 
 from ...core.events import Topics
-from .base import _ACTIVE_I, _ENABLED_I, _SELECTED_I, CellRect, ViewBehaviour
+from ...core.pace import window_first
+from ..table_rows import QuickSelection
+from .base import ViewBehaviour
+from .cells import ACTIVE_I, CHILDREN_I, ENABLED_I, OPEN_I, SELECTED_I
+from .delegate import MatchLineDelegate
+from .header import own_selection
+
 OPTIONAL_COLUMNS = ["badges", "tags", "size", "type", "modified", "status"]
 DEFAULT_ORDER = ["name", "badges", "size", "type", "modified", "tags", "status"]
 
@@ -53,8 +59,25 @@ class FileViewColumns:
         self.ctx.settings.set("view.visible_columns", shown)
 
 
-class _ColumnsMixin:
+class _RowLook(NamedTuple):
+    columns: list                                # [(column, x, width)] of those on show
+    left: int                                    # where they start, and how wide they are together
+    width: int
+    delegate: object
+    hover: object                                # colours
+    alternate: Optional[QBrush]
+    font: QFont
+    metrics: QFontMetrics
+    decoration: int                              # the icons' size
+    state: int                                   # QStyle's flags every row has
+
+
+class _ColumnsMixin(QuickSelection):
     """Header behaviour shared by DetailsView and TreeView."""
+    shows_columns = True
+    _arranged: Optional[tuple] = None              # (columns, widths) as they were set last
+    _match_column: Optional[int] = None
+    _match_delegate: Optional[MatchLineDelegate] = None
 
     def setup_columns(self) -> None:
         from ..columns import FillColumn, prepare_header
@@ -80,18 +103,65 @@ class _ColumnsMixin:
     def column_header(self) -> QHeaderView:
         raise NotImplementedError
 
+    def configure_model(self, model) -> None:
+        own_selection(self)
+        self.connect_model(model.modelReset, self._arrange_columns)
+        self._arrange_columns()
+
+    # -- drawing ------------------------------------------------------------------------
+    # The rows are drawn here, all in one go, rather than by Qt calling the delegate once per
+    # cell: each of those calls copies a style option into Python and draws a row panel through
+    # the style sheet's style - more than the cell's own drawing. The cells look exactly as the
+    # delegate draws them (FileDelegate.draw_cell, which this uses). Qt draws instead whenever
+    # something here is unusual: the "system" theme, the drives view, a
+    # column with a delegate of its own (Search's matching line).
+
+    def _draws_rows(self) -> bool:
+        return self._match_column is None and self.model() is not None and self.ctx.theme.name != "system" \
+            and self.host.path != "computer://"
+
+    def set_match_column(self, column: Optional[int]) -> None:
+        if column == self._match_column:
+            return
+        if self._match_column is not None:
+            self.setItemDelegateForColumn(self._match_column, None)
+        self._match_column = column
+        if column is not None:
+            self._match_delegate = self._match_delegate or MatchLineDelegate(self)
+            self.setItemDelegateForColumn(column, self._match_delegate)
+
+    def _row_look(self, clip: QRect) -> Optional["_RowLook"]:
+        """What drawing the rows of one frame needs, asked once. None: no column is in ``clip``."""
+        header, columns = self.column_header(), []
+        for logical in range(header.count()):
+            if header.isSectionHidden(logical):
+                continue
+            x, width = header.sectionViewportPosition(logical), header.sectionSize(logical)
+            if x + width > clip.left() and x <= clip.right():
+                columns.append((logical, x, width))
+        if not columns:
+            return None
+        left = min(x for _l, x, _w in columns)                   # (columns can be in any order on screen)
+        delegate = self.itemDelegate()
+        return _RowLook(columns, left, max(x + w for _l, x, w in columns) - left, delegate, delegate.colours().hover,
+                        self.palette().alternateBase() if self.alternatingRowColors() else None, self.font(), self.fontMetrics(),
+                        self.iconSize().width(), ENABLED_I | (ACTIVE_I if self.isActiveWindow() else 0))
+
     def columns(self) -> List[str]:
         return self.model().columns if self.model() is not None else []
 
-    def apply_column_widths(self) -> None:
-        widths = self.ctx.settings.get("view.columns", {})
-        self._applying_widths = True
-        for i, col in enumerate(self.columns()):
-            self.column_header().setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
-            self.setColumnWidth(i, int(widths.get(col, 120)))
-        self.place_name()
-        self._filler.fill()
-        self._applying_widths = False
+    def _arrange_columns(self) -> None:
+        """The rows are others now, and the columns may be. (Setting a width again makes Qt draw the whole list once
+        more: only when there is something new to set.)"""
+        columns, widths = self.columns(), self.ctx.settings.get("view.columns", {})
+        if self._arranged != (columns, widths):
+            self._arranged = list(columns), dict(widths)
+            self._applying_widths = True
+            for i, col in enumerate(columns):
+                self.column_header().setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
+                self.setColumnWidth(i, int(widths.get(col, 120)))
+            self.place_name()
+            self._applying_widths = False
         self.update_sort_indicator()
 
     def place_name(self) -> None:
@@ -187,12 +257,6 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
     def column_header(self) -> QHeaderView:
         return self.horizontalHeader()
 
-    def configure_model(self, model) -> None:
-        model.set_tree_enabled(False)
-        model.shows_columns = True              # a Badges column, if shown, takes the badges off the icons
-        self.connect_model(model.modelReset, self.apply_column_widths)
-        self.apply_column_widths()
-
     def prepare_headings(self) -> None:
         self.clearSpans()
         columns = self.model().columnCount()
@@ -203,22 +267,7 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
         super().apply_zoom()
         self.verticalHeader().setDefaultSectionSize(self.row_height())
 
-    # -- drawing ------------------------------------------------------------------------
-    # The rows are drawn here, all in one go, rather than by Qt calling the delegate once per
-    # cell: each of those calls copies a style option into Python and draws a row panel through
-    # the style sheet's style - more than the cell's own drawing. The cells look exactly as the
-    # delegate draws them (FileDelegate.draw_cell, which this uses). Qt draws instead whenever
-    # something here is unusual: the "system" theme, the drives view, a
-    # column with a delegate of its own (Search's matching line).
-
-    def _draws_rows(self) -> bool:
-        delegate = self.itemDelegate()
-        model = self.model()
-        if model is None or not hasattr(delegate, "draw_cell") or self.ctx.theme.name == "system" \
-                or self.host.path == "computer://":
-            return False
-        return not any(self.itemDelegateForColumn(c) is not None for c in range(model.columnCount()))
-
+    @window_first()
     def paintEvent(self, event) -> None:
         if not self._draws_rows():
             super().paintEvent(event)
@@ -238,26 +287,12 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
             return                                       # (below the last row: nothing to draw)
         last = vertical.logicalIndexAt(clip.bottom())
         last = rows - 1 if last < 0 else last
-        columns = []
-        for logical in range(header.count()):
-            if header.isSectionHidden(logical):
-                continue
-            x, width = header.sectionViewportPosition(logical), header.sectionSize(logical)
-            if x + width > clip.left() and x <= clip.right():
-                columns.append((logical, x, width))
-        if not columns:
+        look = self._row_look(clip)
+        if look is None:
             return
-        span_left = min(x for _l, x, _w in columns)              # (columns can be in any order on screen)
-        span_width = max(x + w for _l, x, w in columns) - span_left
+        columns, span_left, span_width, delegate, hover_colour, alternate, font, metrics, decoration, base_state = look
         # A heading goes across the whole row, wherever the part to repaint is (its arrow at the left edge).
         heading_left, heading_width = -header.offset(), header.length()
-        delegate = self.itemDelegate()
-        palette = delegate._palette(self)
-        hover_colour = palette[5]
-        alternate = self.palette().alternateBase() if self.alternatingRowColors() else None
-        selection = self.selectionModel()
-        font, metrics, decoration = self.font(), self.fontMetrics(), self.iconSize().width()
-        base_state = _ENABLED_I | (_ACTIVE_I if self.isActiveWindow() else 0)
         hover_row = self._hover_row
         headings = model.heading_rows
         for row in range(first, last + 1):
@@ -268,15 +303,16 @@ class DetailsView(_ColumnsMixin, ViewBehaviour, QTableView):
                 continue
             if alternate is not None and row % 2:
                 painter.fillRect(QRect(span_left, y, span_width, height), alternate)
-            if row == hover_row and not selection.isSelected(model.index(row, 0)):
+            selected = self.row_selected(row)
+            if row == hover_row and not selected:
                 painter.fillRect(QRect(span_left, y, span_width, height), hover_colour)
+            state = base_state | (SELECTED_I if selected else 0)
             for logical, x, width in columns:
                 rect = QRect(x, y, width, height)
                 index = model.index(row, logical)
-                state = base_state | (_SELECTED_I if selection.isSelected(index) else 0)
                 if delegate.draw_cell(self, painter, rect, index, model, state, font, metrics, decoration,
                                       lambda rect=rect: self.cell_option(rect)):
-                    delegate.paint_extras(self, painter, CellRect(rect), index)
+                    delegate.paint_extras(self, painter, rect, index)
 
     def moveCursor(self, action, modifiers):
         """Left/Right don't wander between columns (a row is one item), and
@@ -322,6 +358,7 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
     here, after the row, and clicks on them are taken here; Qt's own place for them is plain row.)"""
     ZOOM_SIZES = [16, 20, 24, 32, 48, 64]
     mode = "tree"
+    opens_folders = True
     ITEM_LEFT = 5                                # an open folder's arrow (a closed one's is narrower, at 7 - 10 px)
 
     def __init__(self, ctx, host, zoom: int = 1, parent=None) -> None:
@@ -339,6 +376,7 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
         self.setTreePosition(0)                  # the arrows go with Name (column 0), wherever it is shown
         self.setup_columns()
         self._expanded = set()
+        self._frame: Optional[_RowLook] = None   # while a frame is drawn (None: Qt draws it)
         self._arrow_held = False                 # the left button went down on a moved arrow (its release is ours)
         self.expanded.connect(self._on_expanded)
         self.collapsed.connect(self._on_collapsed)
@@ -347,19 +385,20 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
         return self.header()
 
     def configure_model(self, model) -> None:
-        model.shows_columns = True
-        model.set_tree_enabled(True)
-        self.connect_model(model.modelReset, self.apply_column_widths)
+        super().configure_model(model)
         self.connect_model(model.rowsInserted, self._on_rows_inserted)
-        self.apply_column_widths()
 
     def apply_zoom(self) -> None:
         super().apply_zoom()
-        self.doItemsLayout()
+        self.scheduleDelayedItemsLayout()        # (when it is needed: laying out visits every row)
 
     def prepare_headings(self) -> None:
         for row in self.model().headings:
             self.setFirstColumnSpanned(row, QModelIndex(), True)
+
+    def doItemsLayout(self) -> None:                         # noqa: N802
+        with window_first():
+            super().doItemsLayout()
 
     # -- groups: headings at the left edge, the rows a little further in -------------
     def heading_rect(self, rect: QRect) -> QRect:
@@ -380,12 +419,62 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
         box = QRect(cell.left() - step + (self.group_indent if moved else 0), cell.top(), step, cell.height())
         return index if box.contains(pos) else QModelIndex()
 
+    @window_first()
+    def paintEvent(self, event) -> None:
+        self._frame = self._row_look(event.rect()) if self._draws_rows() else None
+        super().paintEvent(event)
+
+    def drawRow(self, painter, option, index) -> None:       # noqa: N802
+        """A row, as Details draws them (_ColumnsMixin); Qt says which and where."""
+        look, model, gid, row = self._frame, self.model(), index.internalId(), index.row()
+        if look is None or not gid and row in model.heading_rows:
+            self._draw_row_by_qt(painter, option, index)
+            return
+        columns, left, width, delegate, hover, alternate, font, metrics, decoration, state = look
+        y, height = option.rect.y(), option.rect.height()
+        if row == self._hover_item and gid == self._hover_group:
+            painter.fillRect(QRect(left, y, width, height), hover)
+        elif alternate is not None and (self.verticalScrollBar().value() + y // height) % 2:
+            painter.fillRect(QRect(left, y, width, height), alternate)
+        flags = option.state.value
+        state |= flags & OPEN_I
+        if self.row_selected(row, gid):
+            state |= SELECTED_I
+        for logical, x, wide in columns:
+            rect = QRect(x, y, wide, height)
+            if logical == 0:
+                indent = (model.depth(gid) + 1) * self.indentation()
+                delegate.draw_indent(painter, QRect(x, y, min(indent, wide), height), state)
+                rect.setLeft(x + indent)
+            cell = model.index_at(gid, row, logical)
+            if delegate.draw_cell(self, painter, rect, cell, model, state, font, metrics, decoration,
+                                  lambda rect=rect: self.cell_option(rect)):
+                delegate.paint_extras(self, painter, rect, cell)
+            if logical == 0 and flags & CHILDREN_I:
+                self._draw_arrow(painter, QRect(x, y, wide, height), rect.left() - self.indentation() + self.group_indent, flags)
+
+    def _draw_arrow(self, painter, column: QRect, x: int, flags: int) -> None:
+        """A folder's arrow, at ``x``: over its cell, whose background - selected, under the mouse - goes further left
+        in groups. Never into the next column."""
+        option = self.cell_option(QRect(x, column.y(), self.indentation(), column.height()))
+        option.state = QStyle.StateFlag.State_Item | QStyle.StateFlag.State_Children | QStyle.StateFlag.State_Enabled
+        if flags & OPEN_I:
+            option.state |= QStyle.StateFlag.State_Open
+        inside = column.contains(option.rect)
+        if not inside:
+            painter.save()
+            painter.setClipRect(column, Qt.ClipOperation.IntersectClip)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorBranch, option, painter, self)
+        if not inside:
+            painter.restore()
+
+    # (Qt's own drawing: the "system" theme, headings, the drives, Search's matching line.)
     def drawBranches(self, painter, rect, index) -> None:    # noqa: N802
         if not self.group_indent:
             super().drawBranches(painter, rect, index)
-        # (in groups: drawn by drawRow, over the cell)
+        # (in groups: drawn by _draw_row_by_qt, over the cell)
 
-    def drawRow(self, painter, option, index) -> None:       # noqa: N802
+    def _draw_row_by_qt(self, painter, option, index) -> None:
         """In groups, the row's arrows further right. Drawn after the row: Qt draws them before
         the cells, so the cell's background - selected, under the mouse - would cover them."""
         super().drawRow(painter, option, index)
@@ -455,8 +544,18 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
             if e is not None and e.path in self._expanded and not self.isExpanded(idx):
                 self.expand(idx)
 
-    def reset_tree(self) -> None:
-        """The tab navigated elsewhere."""
+    def selectAll(self) -> None:                             # noqa: N802
+        """Every row there is to see. (Qt looks at each of them: half a second for 50,000.)"""
+        model, chosen = self.model(), QItemSelection()
+        for folder in (QModelIndex(), *filter(QModelIndex.isValid, map(model.index_for_path, self._expanded))):
+            above, rows = folder, model.rowCount(folder)
+            while above.isValid() and self.isExpanded(above):
+                above = above.parent()
+            if rows and not above.isValid():                 # (it is open, and so is every folder it is in)
+                chosen.append(QItemSelectionRange(model.index(0, 0, folder), model.index(rows - 1, model.columnCount() - 1, folder)))
+        self.selectionModel().select(chosen, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+
+    def on_navigate(self) -> None:
         self._expanded.clear()
 
     def expand_paths(self, paths) -> None:

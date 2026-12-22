@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from typing import List
 
+from ..core.formatting import reason
 from ..core.paths import name_of, numbered
 from ..core.platform_info import IS_WINDOWS
 from ..core.pods import MARKER, write_marker
@@ -64,7 +65,7 @@ def make_link(target: str, link: str) -> None:
             os.link(target, link)                            # same drive: a hard link
         except OSError as exc:
             raise OSError(f"Windows allows links to files on another drive only in Developer Mode "
-                          f"(Settings → System → For developers): {exc.strerror or exc}") from exc
+                          f"(Settings → System → For developers): {reason(exc)}") from exc
 
 
 def add_to_pod(pod: str, sources: List[str]) -> PodResult:
@@ -86,7 +87,7 @@ def add_to_pod(pod: str, sources: List[str]) -> PodResult:
             make_link(os.path.realpath(src), link)
             result.made.append(link)
         except OSError as exc:
-            result.errors.append(f"{os.path.basename(src)}: {getattr(exc, 'strerror', None) or exc}")
+            result.errors.append(f"{os.path.basename(src)}: {reason(exc)}")
     return result
 
 
@@ -106,7 +107,7 @@ def remove_pod(pod: str) -> PodResult:
                 else:
                     os.remove(path)                           # the link only
             except OSError as exc:
-                result.errors.append(f"{name}: {exc.strerror or exc}")
+                result.errors.append(f"{name}: {reason(exc)}")
         else:
             result.kept.append(path)
     if not result.kept and not result.errors:

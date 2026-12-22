@@ -5,7 +5,7 @@ Stored as {"/path/to/folder": "#e57373", ...} in folder_colors.json.
 """
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional, Tuple
 
 from .events import EventBus, Topics
 from .paths import folder_key
@@ -39,9 +39,11 @@ class FolderColors:
         self._store.save(self._colors)
         self._bus.publish(Topics.FOLDER_COLORS_CHANGED, path=path)
 
-    def rename(self, old: str, new: str) -> None:
-        """Keep the colour when a folder is renamed/moved inside the app."""
-        color = self._colors.pop(folder_key(old), None)
-        if color:
-            self._colors[folder_key(new)] = color
-            self._store.save(self._colors)
+    def renamed(self, pairs: Iterable[Tuple[str, str]]) -> None:
+        """Folders have other names now, (old, new): each keeps its colour. (Two may have changed places.)"""
+        if self._colors:
+            there = {folder_key(new): self._colors.pop(folder_key(old), None) for old, new in pairs}
+            there = {key: colour for key, colour in there.items() if colour}
+            if there:
+                self._colors.update(there)
+                self._store.save(self._colors)

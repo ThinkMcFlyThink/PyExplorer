@@ -25,14 +25,13 @@ from typing import Dict, List, Optional
 
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QMenu, QPushButton, QStyle, QStyledItemDelegate,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QPushButton, QStyle, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from ...core.events import Topics
 from ...core.formatting import human_time, time_taken
 from ...core.tasks import Job
 from ..columns import SORT_ROLE, manage_columns
-from ..elided_label import path_columns
+from ..views.cells import CellDelegate, path_columns
 from .base import UtilityTab
 
 JOB_ROLE = Qt.ItemDataRole.UserRole           # the job's id
@@ -53,20 +52,19 @@ def describe(job: Job, now: float) -> tuple:
     return "✓", f"Done · {took}", "ok"
 
 
-class ProgressDelegate(QStyledItemDelegate):
+class ProgressDelegate(CellDelegate):
     """The Progress column: a slim bar with the percentage after it. A job that can't
     say how far it is (e.g. "Counting…") gets a short segment sliding along."""
 
     def __init__(self, tab: "ActivityTab") -> None:
-        super().__init__(tab.tree)
-        self.tab = tab
+        super().__init__(tab.tree, tab.ctx)
 
     def paint(self, painter, option, index) -> None:
         super().paint(painter, option, index)          # background: stripes, hover, selection
         value = index.data(PROGRESS_ROLE)
         if value is None:
             return
-        pal = self.tab.ctx.theme.palette
+        pal = self.ctx.theme.palette
         fm = option.fontMetrics
         text = "" if value < 0 else f"{value * 100:.0f} %"
         text_w = fm.horizontalAdvance("100 %") + 8

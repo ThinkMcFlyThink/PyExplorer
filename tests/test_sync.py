@@ -39,7 +39,7 @@ from explorer.services.sync import compare, memory  # noqa: E402
 from explorer.services.sync.compare import LEAVE, read  # noqa: E402
 from explorer.services.sync.memory import MARKER, Memories  # noqa: E402
 from explorer.services.sync.model import SavedSyncs, SyncSetup, problem_with, short_names  # noqa: E402
-from explorer.services.sync.work import Work  # noqa: E402
+from explorer.services.sync.work import STALE, Work  # noqa: E402
 from explorer.services.transfer_engine import TransferEngine  # noqa: E402
 from explorer.vfs.registry import VfsRegistry  # noqa: E402
 from explorer.vfs.sftp import CredentialsProvider  # noqa: E402
@@ -61,10 +61,10 @@ class Now:
 
 
 bus = EventBus()
-vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json")), bus), CredentialsProvider())
+vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json"))), CredentialsProvider())
 options = {"verify": True, "algorithm": "blake2b"}
 engine = TransferEngine(vfs, Now, JobManager(UIDispatcher(lambda ms, fn: None), bus), tm.TransferLog(None),
-                        lambda: dict(options), None, lambda folders: None, lambda kind, items: None, lambda event, t: None)
+                        lambda: dict(options), None, lambda folders: None, lambda kind, items, *more: None, lambda event, t: None)
 memories = Memories(os.path.join(cfg, "sync"))
 bin_dir = tempfile.mkdtemp(prefix="pyx-sync-bin-")
 trashed = []
@@ -165,7 +165,7 @@ p.compare()
 check(p.kinds() == {"docs": "new", "docs/plan.txt": "new", "notes": "new", "notes/idea.txt": "new", "differs.txt": "decide",
                     "empty": "new"}, f"what is in one folder only is new; what differs is asked about {p.kinds()}")
 check(p.found.counts["new"] == 3 and p.found.counts["decide"] == 1 and p.found.counts["same"] == 1 and
-      p.found.counts["deleted"] == 0, f"...and counted: files, and folders with nothing in them {p.found.counts}")
+      p.found.counts["delete"] == 0, f"...and counted: files, and folders with nothing in them {p.found.counts}")
 check("haven't been synchronised yet" in p.item("differs.txt").why, "...and it says why it asks")
 check(not os.path.exists(p.path("A/" + MARKER)), "comparing leaves nothing in the folders")
 t = p.sync()
@@ -178,7 +178,7 @@ check(p.kinds() == {"differs.txt": "decide"}, f"what is shown is brought up to d
 p.compare()
 check(p.found.memory.sure and p.kinds() == {"differs.txt": "decide"}, "compared again: nothing else is left to do")
 p.found.choose([p.item("differs.txt")], 0)
-check(p.item("differs.txt").kind == "replaced" and p.found.totals[1].replaced == 1 and p.found.counts["decide"] == 0,
+check(p.item("differs.txt").kind == "overwrite" and p.found.totals[1].overwrite == 1 and p.found.counts["decide"] == 0,
       "a version chosen: it replaces the other")
 t = p.sync(compare_first=False)
 check(t.ok and p.get("B/differs.txt") == "A's" and trashed == [p.path("B/differs.txt")] and p.alike(),
@@ -202,15 +202,15 @@ p.rename("A/film.mkv", "A/films/film.mkv")
 p.remove("A/old")
 p.compare()
 kinds = p.kinds()
-check(kinds["edit.txt"] == "replaced" and p.item("edit.txt").acts == ["", "replaced"], "changed in A: replaced in B")
+check(kinds["edit.txt"] == "overwrite" and p.item("edit.txt").acts == ["", "overwrite"], "changed in A: replaced in B")
 check(kinds["new.txt"] == "new" and p.item("new.txt").acts == ["new", ""], "new in B: copied to A")
-check(kinds["gone.txt"] == "deleted" and p.item("gone.txt").acts == ["deleted", ""], "deleted in B: deleted in A")
-check(kinds["photos/beach.jpg"] == "renamed" and p.item("photos/beach.jpg").was is p.item("photos/a.jpg") and
+check(kinds["gone.txt"] == "delete" and p.item("gone.txt").acts == ["delete", ""], "deleted in B: deleted in A")
+check(kinds["photos/beach.jpg"] == "rename" and p.item("photos/beach.jpg").was is p.item("photos/a.jpg") and
       "photos/a.jpg" not in kinds, "renamed in A: renamed in B, not copied")
-check(kinds["films/film.mkv"] == "renamed" and p.item("films/film.mkv").acts == ["", "renamed"], "moved to another folder: too")
-check(kinds["old"] == "deleted" and kinds["old/sub/two.txt"] == "deleted", "a folder deleted in A goes from B, with what is in it")
+check(kinds["films/film.mkv"] == "rename" and p.item("films/film.mkv").acts == ["", "rename"], "moved to another folder: too")
+check(kinds["old"] == "delete" and kinds["old/sub/two.txt"] == "delete", "a folder deleted in A goes from B, with what is in it")
 c, totals = p.found.counts, p.found.totals
-check((c["new"], c["replaced"], c["renamed"], c["deleted"]) == (1, 1, 2, 3) and totals[1].deleted == 2 and totals[0].deleted == 1
+check((c["new"], c["overwrite"], c["rename"], c["delete"]) == (1, 1, 2, 3) and totals[1].delete == 2 and totals[0].delete == 1
       and totals[1].copy == len("new text from A"), f"the figures {c}")
 check(p.item("photos").sums == [[0, 0], [1, 0], [0]] and p.found.top.sums == [[1, 1], [3, 2], [0]],
       f"...and those of each folder {p.item('photos').sums} {p.found.top.sums}")
@@ -241,11 +241,11 @@ check(p.kinds() == {"x.txt": "decide", "y.txt": "decide"}, f"asked about, if not
 check(p.item("x.txt").why == "Changed in A and B" and p.item("y.txt").why == "Changed in A, deleted in B", "...saying what happened")
 p.setup.rule = "newest"
 p.found.decide_again()
-check(p.item("x.txt").acts == ["replaced", ""] and p.item("y.txt").acts == ["", "new"], "...or the newest version is used")
+check(p.item("x.txt").acts == ["overwrite", ""] and p.item("y.txt").acts == ["", "new"], "...or the newest version is used")
 p.setup.rule = "ask"
 p.found.decide_again()
 p.found.choose([p.item("y.txt")], 1)
-check(p.item("y.txt").acts == ["deleted", ""], "B's version of a file it doesn't have: deleted in the others")
+check(p.item("y.txt").acts == ["delete", ""], "B's version of a file it doesn't have: deleted in the others")
 p.found.choose([p.item("y.txt")], None)
 check(p.item("y.txt").kind == "decide", "a choice can be taken back")
 p.found.choose([p.item("x.txt"), p.item("y.txt")], LEAVE)
@@ -275,13 +275,13 @@ p = filled()
 shutil.move(p.roots[1], p.roots[1] + " (the stick)")
 os.makedirs(p.roots[1])                                      # another, empty stick at the same place
 p.compare()
-check(not p.found.memory.sure and p.found.totals[0].deleted == 0 and p.found.counts["new"] == 4,
+check(not p.found.memory.sure and p.found.totals[0].delete == 0 and p.found.counts["new"] == 4,
       "another stick at the same place: its files weren't deleted, they were never there")
 shutil.rmtree(p.roots[1])
 shutil.move(p.roots[1] + " (the stick)", p.roots[1])
 p.remove("B/one.txt")
 p.compare()
-check(p.found.memory.sure and p.item("one.txt").acts == ["deleted", ""], "...and the right one is still known when it is back")
+check(p.found.memory.sure and p.item("one.txt").acts == ["delete", ""], "...and the right one is still known when it is back")
 backup = p.roots[1] + " (backup)"
 shutil.copytree(p.roots[1], backup)
 p.sync()
@@ -302,7 +302,7 @@ shutil.move(half, p.roots[1])                                # (a copy of the fo
 p.compare()
 real_number = memory._number
 if real_number(Side(vfs.local, p.roots[1])) is not None:
-    check(not p.found.memory.sure and p.found.counts["deleted"] == 0 and p.found.counts["new"] == 3,
+    check(not p.found.memory.sure and p.found.counts["delete"] == 0 and p.found.counts["new"] == 3,
           f"a copy of a synchronised folder isn't that folder: what it lacks wasn't deleted {p.kinds()}")
 else:
     print("  (skipped: the disk of the temporary folder gives folders no lasting number)")
@@ -327,7 +327,7 @@ def no_docs(path="."):
 os.scandir = no_docs
 p.compare()
 os.scandir = real_list
-check(p.kinds() == {"one.txt": "deleted", "docs": "left", "docs/three.txt": "left", "docs/four.txt": "left"} and
+check(p.kinds() == {"one.txt": "delete", "docs": "skip", "docs/three.txt": "skip", "docs/four.txt": "skip"} and
       "Permission denied" in p.item("docs/four.txt").why and len(p.found.unread) == 1,
       f"a folder that can't be read: what is in it is left alone, and it says why {p.kinds()}")
 p.sync(compare_first=False)
@@ -339,13 +339,13 @@ p.put("A/one more.txt", "x")
 p.sync()
 os.scandir = real_list
 p.compare()
-check(p.kinds() == {"docs/three.txt": "deleted"}, f"...also what was deleted in it meanwhile {p.kinds()}")
+check(p.kinds() == {"docs/three.txt": "delete"}, f"...also what was deleted in it meanwhile {p.kinds()}")
 
 from explorer.services import lineup  # noqa: E402
 real_device = lineup._device
 lineup._device = lambda path: -5                             # (every folder inside looks like another drive)
 p = filled()
-check(p.item("docs").kind == "left" and "Another drive is mounted" in p.item("docs").why and p.found.files == 2,
+check(p.item("docs").kind == "skip" and "Another drive is mounted" in p.item("docs").why and p.found.files == 2,
       "another drive mounted inside isn't entered: unplugged, its files would look deleted")
 lineup._device = real_device
 
@@ -362,7 +362,7 @@ check(p.get("B/one.txt") == "just changed in B" and "changed in the meantime" in
 check(p.has("B/two.txt") and p.has("B/docs/four.txt") and not trashed and all(f.state == tm.SKIPPED for f in bad[1:]),
       "...and when something went wrong, nothing is deleted")
 p.compare()
-check(p.kinds()["one.txt"] == "decide" and p.kinds()["two.txt"] == "deleted", "...it all comes up again")
+check(p.kinds()["one.txt"] == "decide" and p.kinds()["two.txt"] == "delete", "...it all comes up again")
 p.found.choose([p.item("one.txt")], 1)
 p.put("B/docs/brand new.txt", "made while you were looking")
 p.put("B/two.txt", "touched", T0 + 900)
@@ -421,7 +421,7 @@ p.sync(compare_first=False)
 engine._begin = real_begin
 check(p.t.state == tm.CANCELLED and p.has("A/one.txt") and p.get("B/two.txt") == "text of two.txt", "cancelled: nothing was done")
 p.compare()
-check(p.kinds() == {"one.txt": "deleted", "two.txt": "replaced"}, "...and all of it comes up again")
+check(p.kinds() == {"one.txt": "delete", "two.txt": "overwrite"}, "...and all of it comes up again")
 
 p = filled()
 real_write = memory.write_marker
@@ -445,7 +445,7 @@ check(p.item("more.txt").kind == "new", "...and the next time doesn't claim to k
 with open(p.path("A/" + MARKER), "w") as fh:
     fh.write("not what PyExplorer wrote")
 p.compare()
-check(not p.found.memory.sure and p.found.counts["deleted"] == 0, "a broken note in a folder: the same")
+check(not p.found.memory.sure and p.found.counts["delete"] == 0, "a broken note in a folder: the same")
 p = filled()
 where = memories._path(p.found.memory.id)
 with open(where, "wb") as fh:
@@ -460,7 +460,7 @@ p.setup.folders.reverse()
 p.roots.reverse()
 p.remove("A/one.txt")                                        # (A is now what was B)
 p.compare()
-check(p.found.memory.sure and p.item("one.txt").acts == ["", "deleted"], "the folders given in another order are known all the same")
+check(p.found.memory.sure and p.item("one.txt").acts == ["", "delete"], "the folders given in another order are known all the same")
 for folders, words in ((["/a", "/a"], "are the same folder"), (["/a/b", "/a"], "A is inside B"), (["/a"], "at least two")):
     check(words in problem_with(folders), f"refused: {folders}")
 link = os.path.join(p.top, "link")
@@ -478,6 +478,55 @@ try:
 except Cancelled:
     check(True, "comparing can be cancelled")
 
+print("undone, and folders that are in two syncs")
+
+
+def part(p, letters):
+    """Two of its three folders, as a sync of their own."""
+    q = Pair.__new__(Pair)
+    q.top, q.t, q.roots = p.top, None, [p.roots["ABC".index(letter)] for letter in letters]
+    q.setup = SyncSetup(list(q.roots))
+    return q
+
+
+p = Pair(3)
+for side in "ABC":
+    p.put(f"{side}/keep.txt", "keep")
+ab, ac, again = part(p, "AB"), part(p, "AC"), part(p, "AB")
+ab.sync()
+ac.sync()
+p.put("B/new.txt", "new in B")
+recorded = []
+engine._record, really_record = lambda kind, items, *more: recorded.append((items, more)), engine._record
+ab.sync()
+engine._record = really_record
+ac.sync()
+check(p.has("A/new.txt") and p.has("C/new.txt") and ab.found.memory.sure and ac.found.memory.sure, "a new file in B: to A by one sync, and from there to C by another")
+ab.compare()
+items, about = recorded[0][0], next(more for more in recorded[0][1] if isinstance(more, dict))
+afterwards = memories.undoing(about, items)
+p.remove("A/new.txt")                                        # (what undoing does with it: tests/test_plans.py)
+afterwards([])
+check(not memories.still(ab.found.memory), "the first one is undone: what was compared before that isn't how it is any more")
+try:
+    Work(ab.found, OldVersions(vfs), memories).plan()
+    said = ""
+except OSError as exc:
+    said = str(exc)
+check(said == STALE, f"...and isn't carried out: {said}")
+ab.compare()
+check(ab.item("new.txt").acts == ["new", ""], "compared again: the file is new in B, as it was before")
+ac.compare()
+check(ac.item("new.txt").acts == ["new", ""], "...and new in C for the other sync: it doesn't look deleted in A, or C would lose it")
+ab.compare()
+again.sync()
+try:
+    Work(ab.found, OldVersions(vfs), memories).plan()
+    said = ""
+except OSError as exc:
+    said = str(exc)
+check(said == STALE and p.has("A/new.txt"), "the folders were synchronised elsewhere since they were compared: this comparison isn't used either")
+
 print("mirror and update")
 p = Pair(mode="mirror", source=0)
 p.put("A/both.txt", "A's", T0)
@@ -489,9 +538,9 @@ film = big()
 p.put("A/films/film.mkv", film)
 p.put("B/film old.mkv", film)                                # (the same file, under another name)
 p.compare()
-check(p.item("both.txt").acts == ["", "replaced"] and p.found.totals[1].older == 1, "mirror: B gets A's version, though its own is newer")
-check(p.kinds()["only here.txt"] == "deleted" and p.kinds()["more"] == "deleted", "...and what only B has goes")
-check(p.item("films/film.mkv").kind == "renamed" and p.item("film old.mkv").into is p.item("films/film.mkv"),
+check(p.item("both.txt").acts == ["", "overwrite"] and p.found.totals[1].older == 1, "mirror: B gets A's version, though its own is newer")
+check(p.kinds()["only here.txt"] == "delete" and p.kinds()["more"] == "delete", "...and what only B has goes")
+check(p.item("films/film.mkv").kind == "rename" and p.item("film old.mkv").into is p.item("films/film.mkv"),
       "...a file it has under another name is renamed, without any memory (looked inside: the same)")
 check(p.found.much_goes(1) == "" and p.found.much_goes(0) == "", "a few deletions are nothing out of the ordinary")
 p.sync(compare_first=False)
@@ -500,7 +549,7 @@ twin = big(1000)
 p.put("B/made by hand.bin", twin)
 p.put("A/another.bin", big(1000))                            # (the same size and date, something else in it)
 p.compare()
-check(p.kinds() == {"made by hand.bin": "deleted", "another.bin": "new"}, "size and date aren't enough to call it renamed")
+check(p.kinds() == {"made by hand.bin": "delete", "another.bin": "new"}, "size and date aren't enough to call it renamed")
 for name in os.listdir(p.roots[0]):
     p.remove("A/" + name)
 p.compare()
@@ -516,8 +565,8 @@ p.put("A/only here.txt", "only in A")
 p.put("A/unclear.txt", "this")
 p.put("B/unclear.txt", "or that")
 p.compare()
-check(p.kinds() == {"newer.txt": "replaced", "older.txt": "left", "fresh": "new", "fresh/f.txt": "new", "only here.txt": "left",
-                    "unclear.txt": "left"}, f"update, from B: only new and newer files {p.kinds()}")
+check(p.kinds() == {"newer.txt": "overwrite", "older.txt": "skip", "fresh": "new", "fresh/f.txt": "new", "only here.txt": "skip",
+                    "unclear.txt": "skip"}, f"update, from B: only new and newer files {p.kinds()}")
 check(p.item("older.txt").why == "The one in A is newer" and "Only in A" in p.item("only here.txt").why and
       "same date" in p.item("unclear.txt").why, "...and why the others are left alone")
 p.found.choose([p.item("only here.txt")], 0)
@@ -563,7 +612,7 @@ compare._system = lambda side: "vfat"                        # as if both were o
 p.compare()
 kinds = p.kinds()
 check("Report.txt" not in kinds and "report.txt" not in kinds, "Report.txt and report.txt: one file, where a drive can't tell them apart")
-check(kinds["a:b.txt"] == kinds["what?"] == kinds["what?/x.txt"] == "left" and "Names can't contain :" in p.item("a:b.txt").why,
+check(kinds["a:b.txt"] == kinds["what?"] == kinds["what?/x.txt"] == "skip" and "Names can't contain :" in p.item("a:b.txt").why,
       f"names a stick can't hold are left alone {p.item('what?/x.txt').why}")
 p.put("B/one hour.txt", "h", T0 + 3600)
 p.put("A/one hour.txt", "h")
@@ -571,15 +620,15 @@ p.compare()
 check("one hour.txt" not in p.kinds(), "FAT: an hour apart is the clocks having changed")
 p.put("A/REPORT.txt", "2")
 p.compare()
-check([k for r, k in p.kinds().items() if r.lower() == "report.txt"] == ["left", "left"],
+check([k for r, k in p.kinds().items() if r.lower() == "report.txt"] == ["skip", "skip"],
       f"two names in A that B can't tell apart: both are left alone {p.kinds()}")
 compare._system = real_system
 p.compare()
 kinds = p.kinds()
 check(kinds["Report.txt"] == kinds["report.txt"] == kinds["REPORT.txt"] == "new", "where they can be told apart they are three files")
-check([i.kind for i in p.found.top.walk() if i.rel.startswith("dir")] == ["left"] * 3 and "a folder in another" in p.item("dir").why,
+check([i.kind for i in p.found.top.walk() if i.rel.startswith("dir")] == ["skip"] * 3 and "a folder in another" in p.item("dir").why,
       "a file in one folder and a folder in the other: left alone, with what is in it")
-check(kinds["link"] == "left" and "link in A" in p.item("link").why, "links are left alone")
+check(kinds["link"] == "skip" and "link in A" in p.item("link").why, "links are left alone")
 check(kinds["logs"] == kinds["Thumbs.db"] == kinds["~$open.docx"] == "out" and "logs/today.log" not in kinds, "names on the list are left out")
 check(not any(".part" in rel for rel in kinds), "our own temporary files don't show at all")
 p.sync(compare_first=False)
@@ -591,7 +640,7 @@ p.put("B/Report.txt", "now")
 os.remove(p.path("A/Report.txt"))
 os.makedirs(p.path("A/Report.txt"))
 p.compare()
-check({p.item("Report.txt").kind} == {"left"}, "a file became a folder: left alone")
+check({p.item("Report.txt").kind} == {"skip"}, "a file became a folder: left alone")
 
 print("choices")
 p = filled()
@@ -601,21 +650,21 @@ p.put("A/docs/three.txt", "changed", T0 + 500)
 p.rename("A/one.txt", "A/uno.txt")
 p.compare()
 p.found.choose([p.item("mine")], LEAVE)
-check({k for r, k in p.kinds().items() if r.startswith("mine")} == {"left"} and p.found.counts["new"] == 0,
+check({k for r, k in p.kinds().items() if r.startswith("mine")} == {"skip"} and p.found.counts["new"] == 0,
       "a folder left alone: everything in it")
 p.found.choose([p.item("mine/3.txt")], None)
 check(p.item("mine/3.txt").kind == "new" and p.item("mine").acts == ["", "new"] and p.found.counts["new"] == 1,
       "...but for one file: its folder is made for it")
 p.found.choose([p.item("uno.txt")], LEAVE)
-check(p.item("uno.txt").kind == p.item("one.txt").kind == "left", "a renamed file left alone: under both its names")
+check(p.item("uno.txt").kind == p.item("one.txt").kind == "skip", "a renamed file left alone: under both its names")
 p.found.choose([p.item("uno.txt")], None)
-check(p.item("uno.txt").kind == "renamed" and p.found.counts["renamed"] == 1, "...and back")
+check(p.item("uno.txt").kind == "rename" and p.found.counts["rename"] == 1, "...and back")
 p.found.choose([p.item("uno.txt")], 1)
-check(p.item("one.txt").kind == "renamed" and p.item("one.txt").acts == ["renamed", ""] and p.item("one.txt").was is p.item("uno.txt"),
+check(p.item("one.txt").kind == "rename" and p.item("one.txt").acts == ["rename", ""] and p.item("one.txt").was is p.item("uno.txt"),
       "B's version of a renamed file: A gets the old name back")
 before = [list(map(list, p.found.top.sums)), dict(p.found.counts), p.found.totals[1].copy]
 p.found.choose([p.item("docs/three.txt")], 1)
-check(p.item("docs/three.txt").acts == ["replaced", ""] and p.found.totals[0].older == 1, "the older version, if you say so")
+check(p.item("docs/three.txt").acts == ["overwrite", ""] and p.found.totals[0].older == 1, "the older version, if you say so")
 p.found.choose([p.item("docs/three.txt")], None)
 check(before == [list(map(list, p.found.top.sums)), dict(p.found.counts), p.found.totals[1].copy], "the figures are what they were")
 p.sync(compare_first=False)
@@ -687,7 +736,7 @@ else:
         p.put("A/docs/one.txt", "one, changed", time.time())
         p.remove("B/there.txt")
         p.compare()
-        check(p.kinds() == {"films": "new", "films/holiday.mkv": "renamed", "docs/one.txt": "replaced", "there.txt": "deleted"},
+        check(p.kinds() == {"films": "new", "films/holiday.mkv": "rename", "docs/one.txt": "overwrite", "there.txt": "delete"},
               f"{how}: what changed is found, a renamed file too {p.kinds()}")
         p.sync(compare_first=False)
         check(p.t.ok and p.alike() and trashed == [p.path("A/there.txt")] and p.has("B/" + old_versions.BIN),
@@ -707,7 +756,7 @@ again = SavedSyncs(store)
 check(len(again.syncs) == 1 and again.get(mine.id).mode == "mirror" and again.get(mine.id).last["text"] == "3 files", "kept, with how it went")
 mine.name = "Work to stick"
 again.put(mine)
-check([s.name for s in SavedSyncs(store).syncs] == ["Work to stick"], "renamed")
+check([s.name for s in SavedSyncs(store).syncs] == ["Work to stick"], "rename")
 again.remove(mine.id)
 check(not SavedSyncs(store).syncs, "forgotten")
 check(short_names(["D:\\Work", "\\\\nas\\backup\\Work"]) == ["Work (D:)", "Work (backup)"] and
@@ -717,7 +766,7 @@ check(SyncSetup.from_dict({"folders": ["/a", 5]}) is None and SyncSetup.from_dic
 
 # ======================================================================
 print("in the interface")
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QModelIndex, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
@@ -725,7 +774,8 @@ from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 app = QApplication.instance() or QApplication(sys.argv)
 from explorer.app import build_context  # noqa: E402
 from explorer.core.fileinfo import FileEntry  # noqa: E402
-from explorer.ui import dialogs  # noqa: E402
+from explorer.core.settings import Settings  # noqa: E402
+from explorer.ui import context_menu, dialogs  # noqa: E402
 from explorer.ui.context_menu import build_item_menu  # noqa: E402
 from explorer.ui.sync import look  # noqa: E402
 from explorer.ui.sync import tab as sync_tab  # noqa: E402
@@ -773,10 +823,10 @@ action = next((a for a in menu.actions() if a.text() == "Synchronise these folde
 check(action is not None, "two folders selected: 'Synchronise these folders' on their menu")
 ctx.sync_memories = memories                                 # (what the tests above remembered)
 action.trigger()
-tab = ctx.commands.active_tab()
-check(tab.KIND == "sync" and main.panel_area.covered_by is not None and not main.panel_area.splitter.isVisible(),
-      "Sync opens in place of the panels, and is the active tab")
-check(tab.selected_entries() == [] and tab.current_folder is None, "...so Delete or Paste do nothing to what is underneath")
+window = ctx.utilities.windows[-1]
+tab = window.tab
+check(tab.KIND == "sync" and window.isVisible() and window is not main and ctx.commands.active_tab() is folder_tab and
+      main.panel_area.isVisible(), "Sync opens in a window of its own; the panels and their tabs are as they were")
 check(spin(lambda: tab.found is not None), "it compares them at once")
 rows = tab.sides.rows
 names = [i.rel for i in rows.items]
@@ -784,7 +834,7 @@ check(names[:3] == ["docs", "docs/three.txt", "many"] and names[-2:] == ["new.tx
       f"the changes, folders first {names[:3]} {names[-2:]}")
 check(tab.filter.buttons["changes"].text() == "Changes 63" and tab.filter.buttons["decide"].text() == "To decide 1" and
       tab.filter.buttons["same"].text() == "The same 2", f"how many of each {[b.text() for b in tab.filter.buttons.values()]}")
-check(tab.figures.text() == "A: 1 new      B: 60 new, 1 replaced", f"what changes in each folder: {tab.figures.text()}")
+check(tab.figures.text() == "A: 1 new      B: 60 new, 1 overwrite", f"what changes in each folder: {tab.figures.text()}")
 check(tab.header.subtitle_label.text().startswith("65 files · compared: Today ") and "last synchronised: Today" in
       tab.header.subtitle_label.text(), f"how many, when they were compared and last the same: {tab.header.subtitle_label.text()}")
 left, right = (pane.view for pane in tab.sides.panes)
@@ -819,17 +869,17 @@ def click_strip(rel):
 
 print("  ...clicking")
 click(right, "docs/three.txt")
-check(item_of("docs/three.txt").acts == ["replaced", ""] and not tab.decide_btn.isVisible(), "a click on B's version uses it everywhere")
+check(item_of("docs/three.txt").acts == ["overwrite", ""] and not tab.decide_btn.isVisible(), "a click on B's version uses it everywhere")
 click(left, "docs/three.txt")
-check(item_of("docs/three.txt").acts == ["", "replaced"], "...a click on A's that one")
+check(item_of("docs/three.txt").acts == ["", "overwrite"], "...a click on A's that one")
 click_strip("docs/three.txt")
-check(item_of("docs/three.txt").kind == "left" and "docs/three.txt" in [i.rel for i in rows.items], "a click on the arrow leaves it alone (still shown)")
+check(item_of("docs/three.txt").kind == "skip" and "docs/three.txt" in [i.rel for i in rows.items], "a click on the arrow leaves it alone (still shown)")
 click_strip("docs/three.txt")
 check(item_of("docs/three.txt").kind == "decide" and tab.decide_btn.text() == "1 file to decide", "...another one undoes that")
 opened = []
 ctx.commands.open_file = lambda path, app=None: opened.append(path)
 click(right, "one.txt", double=True)
-check(opened == [p.path("B/one.txt")] and item_of("one.txt").choice is None and item_of("one.txt").acts == ["", "replaced"],
+check(opened == [p.path("B/one.txt")] and item_of("one.txt").choice is None and item_of("one.txt").acts == ["", "overwrite"],
       f"a double-click opens the file, and chooses nothing {opened} {item_of('one.txt').acts}")
 click(left, "new.txt")
 check(item_of("new.txt").acts == ["new", ""], "a click where the file isn't does nothing (deleting is on the menu)")
@@ -843,22 +893,22 @@ def menu_texts(number, rel, pick=None):
     """The menu on a line: its texts; ``pick``: trigger the one that starts like this."""
     shown = []
 
-    class FakeMenu(sync_tab.QMenu):
+    class FakeMenu(context_menu.QMenu):
         def exec(self, _pos):
             shown.extend(a.text() for a in self.actions() if a.text())
             for a in self.actions():
                 if pick and a.text().startswith(pick):
                     a.trigger()
-    real, sync_tab.QMenu = sync_tab.QMenu, FakeMenu
+    real, context_menu.QMenu = context_menu.QMenu, FakeMenu
     tab._menu(number, item_of(rel), QPoint(0, 0))
-    sync_tab.QMenu = real
+    context_menu.QMenu = real
     settle()
     return shown
 
 
 texts = menu_texts(0, "new.txt", "Use A's version")
 check(any(t == "Use A's version of 2 files in every folder (1 of them is not in A: deleted)" for t in texts) and
-      item_of("new.txt").acts == ["", "deleted"], f"the menu works on all that is selected {texts[:2]}")
+      item_of("new.txt").acts == ["", "delete"], f"the menu works on all that is selected {texts[:2]}")
 menu_texts(0, "new.txt", "Undo")
 check(item_of("new.txt").acts == ["new", ""] and item_of("one.txt").choice is None, "...and undoes")
 click(left, "many")
@@ -866,7 +916,7 @@ check(len(rows.items) == 5 and left.model().rowCount() == right.model().rowCount
 click(left, "many")
 click(left, "many/05.txt")
 texts = menu_texts(0, "many", "Leave 60 files alone")
-check(item_of("many/05.txt").kind == "left" and tab.found.counts["new"] == 1, f"a folder's menu is about all that is in it {texts[:3]}")
+check(item_of("many/05.txt").kind == "skip" and tab.found.counts["new"] == 1, f"a folder's menu is about all that is in it {texts[:3]}")
 menu_texts(0, "many", "Undo")
 left.verticalScrollBar().setValue(300)
 settle()
@@ -888,16 +938,13 @@ check(order[0] == "many/00.txt" and [i.rel for i in rows.items][0] == "docs" and
 left.columns.forget_sort()
 tab.sides.sort_by(0, None)
 
-ctx.commands.select_all()
+tab.select_all()
 check(len(tab.sides.selected()) == len(rows.items), "Ctrl+A selects all lines")
-ctx.commands.duplicate_tab()
-check(ctx.commands.active_tab() is tab and not any(getattr(t, "KIND", "") == "sync" for panel in main.panel_area.panels for t in panel.tabs),
-      "there is one Sync, and it is never squeezed into a panel")
 
 print("  ...showing")
 tab._show("same")
 check([i.rel for i in rows.items] == ["docs", "docs/four.txt", "two.txt"], "Show: the same")
-tab._show("deleted")
+tab._show("delete")
 check(not rows.items and tab.idle.isVisible() and tab.idle_label.text() == "Nothing of this kind", "Show: something there is none of")
 tab._show("changes")
 check(not tab.idle.isVisible() and len(rows.items) == 65, "...and back")
@@ -912,41 +959,95 @@ check(shade == QColor(pal["new"]), f"new files are in the theme's accent {shade.
 
 print("  ...how, and where")
 tab._set_mode("mirror")
-check(spin(lambda: not tab.sides.locked) and item_of("new.txt").acts == ["", "deleted"] and tab.sources.isVisible() and
+check(spin(lambda: not tab.sides.locked) and item_of("new.txt").acts == ["", "delete"] and tab.sources.isVisible() and
       item_of("docs/three.txt").choice is None, "mirror: worked out anew, your choices are forgotten")
 tab._set_source(1)
 check(spin(lambda: not tab.sides.locked) and item_of("new.txt").acts == ["new", ""] and "A becomes an exact copy of B" in tab.explain.text(),
       f"...from B {tab.explain.text()}")
-dialog = ReviewDialog(tab, ctx, tab.found)
-check(dialog.sure.isVisibleTo(dialog) and dialog.sure.text() == "Yes, delete 60 of the 64 files in A" and not dialog.start_btn.isEnabled(),
+
+
+def looked_through(cls=ReviewDialog):
+    """The dialog that shows what will happen, once it has worked it out."""
+    dialog = cls(tab, ctx, tab.found)
+    check(spin(lambda: dialog._ready), f"what will happen is worked out: {dialog.bar.summary.text()}")
+    return dialog
+
+
+def plan_rows(dialog):
+    """Everything on its list, as it says it: [(how deep, name, what happens)]"""
+    model, out = dialog.view.model, []
+
+    def go(parent, depth):
+        for n in range(model.rowCount(parent)):
+            index = model.index(n, 0, parent)
+            out.append((depth, index.data(), index.siblingAtColumn(2).data()))
+            go(index, depth + 1)
+    go(QModelIndex(), 0)
+    return out
+
+
+dialog = looked_through()
+check(dialog.sure.isVisibleTo(dialog) and dialog.sure.text() == "Yes, delete 60 of the 64 files in A" and not dialog.bar.button.isEnabled(),
       f"deleting most of a folder needs a tick first: {dialog.sure.text()}")
 dialog.sure.setChecked(True)
-check(dialog.start_btn.isEnabled(), "...then it can start")
-was = tab.found.setup.old
-tab.found.setup.old, tab.found.setup.old_folder = "folder", p.path("B/docs")
-dialog._update()
-check(not dialog.start_btn.isEnabled() and "is inside B" in dialog.where.text(), "old versions can't go into one of the folders")
-tab.found.setup.old, tab.found.setup.old_folder = was, ""
+check(dialog.bar.button.isEnabled() and dialog.bar.button.text() == "Run 63 changes" and
+      dialog.bar.summary.text().startswith("1 new, 2 overwrite, 60 delete"),
+      f"...then it can start: {dialog.bar.button.text()}: {dialog.bar.summary.text()}")
+lines = plan_rows(dialog)
+check(lines[0] == (0, f"A   {p.roots[0]}", "1 new, 2 overwrite, 60 delete") and (1, "many", "✕ Delete: with the 60 files in it") in lines and
+      (2, "three.txt", "↻ Overwrite") in lines and (1, "new.txt", "+ New") in lines,
+      f"each folder with what happens in it, file by file; a folder that goes in one piece is one line {lines}")
+dialog.old.setCurrentIndex(dialog.old.findData("none"))
+check(spin(lambda: dialog._ready) and not any("in it" in what for _d, _n, what in plan_rows(dialog)) and
+      sum(1 for _d, name, _w in plan_rows(dialog) if name.endswith(".txt")) == 63 and dialog.view.counts["delete"] == 60,
+      "...file by file where they are deleted for good, and just as many")
+dialog.setup.old_folder = p.path("B/docs")
+dialog.old.setCurrentIndex(dialog.old.findData("folder"))
+check(spin(lambda: dialog._ready) and not dialog.bar.button.isEnabled() and "is inside B" in dialog.bar.summary.text() and
+      dialog.where.text() == p.path("B/docs"), "old versions can't go into one of the folders")
+dialog.setup.old_folder = ""
+dialog.old.setCurrentIndex(dialog.old.findData("trash"))
+check(spin(lambda: dialog._ready) and dialog.bar.button.isEnabled(), "...back to the trash")
 dialog.deleteLater()
 tab._set_mode("two")
 spin(lambda: not tab.sides.locked)
-tab._to_the_panels()
-check(main.panel_area.splitter.isVisible() and ctx.commands.active_tab() is folder_tab, "'Back to the panels': they are as they were")
-ctx.commands.open_sync()
-check(ctx.commands.active_tab() is tab and tab.found is not None, "...and Sync is as it was, when it is opened again")
-main.sidebar.setFocus()
-ctx.commands.open_location(p.roots[0])
-settle()
-shown = ctx.commands.active_tab()
-check(shown.KIND if hasattr(shown, "KIND") else shown.path == p.roots[0], "a folder opened from elsewhere (the sidebar): in the panels")
-check(not getattr(shown, "is_utility", False) and main.panel_area.covered_by is None, "...which are back for it")
-ctx.commands.open_sync()
+found = tab.found
+
+
+def syncs():
+    return [t for t in ctx.commands.all_tabs() if getattr(t, "KIND", "") == "sync"]
+
+
+check(tab.mode_btn.text() == "Open as tab", "its window has the button every utility has")
 tab.mode_btn.click()
 settle()
-check(tab.window() is not main and tab.window().isVisible() and not tab.back_btn.isVisible(), "it can be a window of its own")
+check(tab.window() is main and ctx.commands.active_tab() is tab and folder_tab in tab.panel.tabs and not ctx.utilities.windows and
+      tab.mode_btn.text() == "Open in a window", "'Open as tab': a tab like any other, next to the folders")
+ctx.commands.duplicate_tab()
+check(syncs() == [tab], "there is only one Sync")
+tab.panel.activate(tab.panel.tab_widget.indexOf(folder_tab))
+ctx.commands.open_sync()
+check(ctx.commands.active_tab() is tab and tab.found is found and syncs() == [tab], "opened again: that tab, as it was")
 tab.mode_btn.click()
 settle()
-check(main.panel_area.covered_by is not None and main.panel_area.covered_by.tab is tab and tab.back_btn.isVisible(), "...and back")
+check(tab.window() is not main and tab.window().isVisible() and tab not in main.panel_area.active_panel.tabs and tab.found is found,
+      "'Open in a window': a window again, with what it had")
+ctx.settings.set("utilities.sync", "tab")
+other = Pair()
+ctx.commands.open_sync(other.roots)
+check(syncs() == [tab] and tab.window() is not main and tab.setup.folders == other.roots, "other folders: in the one that is open")
+tab.window().close()
+settle()
+ctx.commands.open_sync(p.roots)
+tab = ctx.commands.active_tab()
+check(syncs() == [tab] and tab.window() is main, "Settings says a tab: it opens as one")
+older = JsonStore(os.path.join(cfg, "older settings.json"))
+older.save({"utilities": {"sync": "panels"}})
+check(Settings(older).get("utilities.sync") == ctx.settings.default("utilities.sync") == "window",
+      "a window is the default, also for who had it in place of the panels")
+spin(lambda: tab.found is not None)
+rows, strip = tab.sides.rows, tab.sides.panes[1].strip
+left, right = (pane.view for pane in tab.sides.panes)
 check(before == (p.files("A"), p.files("B")), "nothing has been changed so far")
 
 print("  ...doing it")
@@ -958,19 +1059,26 @@ asked = []
 
 class Accept(ReviewDialog):
     def exec(self):
+        spin(lambda: self._ready)
         asked.append(self.note.text())
+        asked.append([what for _d, name, what in plan_rows(self) if name == "three.txt"])
         return QDialog.DialogCode.Accepted
 
 
 sync_tab.ReviewDialog = Accept
 tab.go_btn.click()
-check(asked == ["Nothing is deleted. 1 newer file is replaced by an older version."], f"before it starts you see what happens {asked}")
-check(tab._running and not tab.go_btn.isEnabled() and not tab.sides.may_choose(item_of("docs/four.txt")), "while it runs nothing can be chosen")
+check(asked == ["Nothing is deleted. 1 newer file is replaced by an older version.", ["↻ Overwrite: with an older version"]],
+      f"before it starts you see what happens {asked}")
+check(tab._running and tab.bottom.currentWidget() is tab.foot and not tab.modes.isEnabled() and not tab.sides.may_choose(item_of("docs/four.txt")),
+      "while it runs nothing can be chosen")
 check(spin(lambda: not tab._running), "it runs in Transfers")
 t = ctx.transfer_log.transfers[-1]
 check(t.ok and t.kind == "sync" and p.alike() and t.file_count == 63, f"and makes them the same {t.message} {t.file_count}")
-check(not rows.items and tab.idle_label.text() == "The folders are the same" and tab.found.counts["same"] == 65,
-      f"the list is up to date without reading the folders again {tab.found.counts}")
+check(len(rows.items) == 65 and tab.foot.headline.text() == "✓ The folders are the same" and tab.run_filter.buttons["done"].text() == "Done 63" and
+      tab.found.counts["same"] == 65, f"what was done stays on show; the comparison is up to date {tab.foot.headline.text()} {tab.found.counts}")
+tab._leave_run()
+tab._update()
+check(not rows.items and tab.idle_label.text() == "The folders are the same", "...without reading the folders again")
 from explorer.ui.transfers.panel import title_of  # noqa: E402
 check(title_of(t).startswith("Synchronised Work (A) ⇄ Work (B)") and "63 copied" in t.outcome(), f"{title_of(t)}; {t.outcome()}")
 ctx.transfer_ui.show(t)
@@ -989,11 +1097,11 @@ tab.saved.save_btn.click()
 check(len(ctx.syncs.syncs) == 1, "...under the same name again: the one there is replaced")
 p.remove("B/two.txt")
 tab.saved.open_btn.click()
-check(spin(lambda: tab.found is not None and not tab._scanning) and item_of("two.txt").acts == ["deleted", ""] and "My work" in tab.title,
+check(spin(lambda: tab.found is not None and not tab._scanning) and item_of("two.txt").acts == ["delete", ""] and "My work" in tab.title,
       "opened: it compares, and knows what was deleted")
 tab.synchronise()
 spin(lambda: not tab._running)
-check(not p.has("A/two.txt") and ctx.syncs.syncs[0].last["ok"] and ctx.syncs.syncs[0].last["text"] == "1 removed, no problems",
+check(not p.has("A/two.txt") and ctx.syncs.syncs[0].last["ok"] and ctx.syncs.syncs[0].last["text"] == "1 deleted, no problems",
       f"how it went is kept with it: {ctx.syncs.syncs[0].last['text']}")
 gone = p.roots[1] + " (unplugged)"
 os.rename(p.roots[1], gone)

@@ -55,7 +55,7 @@ class Answers(CredentialsProvider):
 bus = EventBus()
 cfg = os.environ["PYEXPLORER_CONFIG_DIR"]
 answers = Answers([(USER, "wrong-password"), (USER, PASS)])
-vfs = VfsRegistry(Connections(JsonStore(cfg + "/c.json"), bus), answers)
+vfs = VfsRegistry(Connections(JsonStore(cfg + "/c.json")), answers)
 
 print("logging in")
 root = f"smb://{HOST}/"
@@ -105,7 +105,7 @@ def pump_until(cond, timeout=30):
 
 errors = []
 engine = TransferEngine(vfs, runner, JobManager(disp, bus), TransferLog(None), lambda: {"verify": True},
-                        lambda s, d: ("rename", True), lambda folders: None, lambda kind, items: None, lambda event, t: None)
+                        lambda s, d: ("rename", True), lambda folders: None, lambda kind, items, *more: None, lambda event, t: None)
 
 
 def transfer(sources, dest):

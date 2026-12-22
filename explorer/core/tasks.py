@@ -16,12 +16,12 @@ So the pattern everywhere in PyExplorer is:
 Long jobs can also *stream* partial results with ``dispatcher.post(fn, ...)``
 which is how folder listings and search results appear progressively.
 
-Threads vs processes
---------------------
+Threads, not processes
+----------------------
 Listing folders, reading files and talking to servers is I/O: Python
 releases the GIL while waiting on the disk/network, so threads run truly in
 parallel for this work and need no copying of results between processes.
-CPU-heavy work (e.g. checksums of huge files) can go to the "process" pool.
+Checksums do too: hashlib and xxhash let the GIL go while they compute.
 """
 from __future__ import annotations
 
@@ -30,9 +30,10 @@ import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Optional
 
+from . import pace
 from .events import Topics
 
 log = logging.getLogger(__name__)
@@ -44,21 +45,20 @@ class Cancelled(Exception):
 
 class CancelToken:
     """A flag shared between the UI and a worker. The UI calls ``cancel()``;
-    the worker checks ``cancelled`` (or calls ``check()``) regularly and stops."""
+    the worker checks ``cancelled`` (or calls ``check()``) regularly and stops.
+    ``check()`` also lets the window go first while it draws (pace.py)."""
 
     def __init__(self) -> None:
-        self._event = threading.Event()
+        self.cancelled = False
 
     def cancel(self) -> None:
-        self._event.set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._event.is_set()
+        self.cancelled = True
 
     def check(self) -> None:
-        if self._event.is_set():
+        if self.cancelled:
             raise Cancelled()
+        if pace.first:
+            pace.give_way()
 
 
 class Pause:
@@ -99,25 +99,30 @@ class UIDispatcher:
         self._budget = budget_ms / 1000.0
         self._main_thread = threading.current_thread()
         self._running = False
+        self._closed = False
 
     def start(self) -> None:
         if not self._running:
-            self._running = True
+            self._running, self._closed = True, False
             self._schedule(self._interval, self._pump)
 
     def stop(self) -> None:
-        self._running = False
+        """The window is closing: what threads still have to say, nobody hears."""
+        self._running, self._closed = False, True
 
     def is_ui_thread(self) -> bool:
         return threading.current_thread() is self._main_thread
 
     def post(self, fn: Callable, *args, **kwargs) -> None:
         """Thread-safe: ask the UI thread to call ``fn(*args, **kwargs)`` soon."""
-        self._queue.put((fn, args, kwargs))
+        if not self._closed:
+            self._queue.put((fn, args, kwargs))
 
     def call_and_wait(self, fn: Callable, *args, timeout: Optional[float] = None, **kwargs) -> Any:
         """From a worker thread: run ``fn`` on the UI thread and wait for its
-        result. Used for things like "file exists - overwrite?" prompts."""
+        result. Used for things like "file exists - overwrite?" prompts.
+        Raises ``Cancelled`` if the window closes meanwhile (the thread waited
+        for ever, and with it the whole app: gone from the screen, still running)."""
         if self.is_ui_thread():
             return fn(*args, **kwargs)
         done = threading.Event()
@@ -132,8 +137,12 @@ class UIDispatcher:
                 done.set()
 
         self.post(runner)
-        if not done.wait(timeout):
-            raise TimeoutError("UI did not answer in time")
+        end = None if timeout is None else time.monotonic() + timeout
+        while not done.wait(1.0 if end is None else min(1.0, max(0.0, end - time.monotonic()))):
+            if self._closed:
+                raise Cancelled()
+            if end is not None and time.monotonic() >= end:
+                raise TimeoutError("UI did not answer in time")
         if "error" in box:
             raise box["error"]
         return box.get("result")
@@ -178,7 +187,8 @@ class TaskRunner:
     POOL_SIZES = {"io": 8, "search": 4, "ops": 3, "thumb": 3, "misc": 4, "transfer": 4,
                   "thumb_slow": 2,   # thumbnails made by other programs (video frames...): never ahead of pictures
                   "usage": 3,     # drive fill bars: kept apart, a stuck network mount may block one
-                  "info": 2}      # the Info panel's details + previews (old work is cancelled, so 2 is plenty)
+                  "info": 2,      # the Info panel's details + previews (old work is cancelled, so 2 is plenty)
+                  "rubbish": 1}   # long lists that nobody needs any more are freed slowly (pace.let_go)
 
     def __init__(self, dispatcher: UIDispatcher) -> None:
         self.dispatcher = dispatcher
@@ -190,12 +200,8 @@ class TaskRunner:
         with self._lock:
             pool = self._pools.get(name)
             if pool is None:
-                if name == "process":
-                    pool = ProcessPoolExecutor(max_workers=2)
-                else:
-                    pool = ThreadPoolExecutor(max_workers=self.POOL_SIZES.get(name, 4),
-                                              thread_name_prefix=f"px-{name}")
-                self._pools[name] = pool
+                pool = self._pools[name] = ThreadPoolExecutor(max_workers=self.POOL_SIZES.get(name, 4),
+                                                              thread_name_prefix=f"px-{name}")
             return pool
 
     def submit(self, fn: Callable, *args, pool: str = "misc",
@@ -205,10 +211,18 @@ class TaskRunner:
         """Run ``fn(*args, **kwargs)`` in a pool. ``on_done(result)`` /
         ``on_error(exc)`` are called on the UI thread - unless ``token`` was
         cancelled in the meantime, in which case nobody is told (the result
-        is stale and nobody wants it)."""
+        is stale and nobody wants it, or whoever asked is gone). Once the app
+        is closing nothing is started any more."""
         if self._closed:
-            raise RuntimeError("TaskRunner is shut down")
+            never: Future = Future()
+            never.cancel()
+            return never
         future = self._pool(pool).submit(fn, *args, **kwargs)
+
+        def tell(who: Callable[[Any], None], what: Any) -> None:
+            """(UI thread: it may have been cancelled while this was on its way.)"""
+            if token is None or not token.cancelled:
+                who(what)
 
         def finished(fut: Future) -> None:
             if token is not None and token.cancelled:
@@ -219,12 +233,12 @@ class TaskRunner:
                 return
             except BaseException as exc:  # noqa: BLE001
                 if on_error:
-                    self.dispatcher.post(on_error, exc)
+                    self.dispatcher.post(tell, on_error, exc)
                 else:
                     log.error("Background task failed: %r", exc)
                 return
             if on_done:
-                self.dispatcher.post(on_done, result)
+                self.dispatcher.post(tell, on_done, result)
 
         future.add_done_callback(finished)
         return future

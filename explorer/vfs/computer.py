@@ -28,7 +28,7 @@ class ComputerFileSystem(FileSystem):
         self._devices: Optional[Callable[[], list]] = None
 
     def set_device_source(self, source: Callable[[], list]) -> None:
-        """``source()`` returns objects with label, path, kind, type_label (services.devices.Device)."""
+        """``source()`` returns the drives there are now (services.devices.Device)."""
         self._devices = source
 
     def list_dir(self, path: str) -> Iterator[FileEntry]:
@@ -36,10 +36,9 @@ class ComputerFileSystem(FileSystem):
             for dev in self._devices():
                 yield FileEntry(dev.label, dev.path, ROOT, True,
                                 extra={"kind": dev.kind, "type_label": dev.type_label,
-                                       "mounted": getattr(dev, "mounted", True),
+                                       "mounted": dev.mounted,
                                        # an eject button on the row (ui/eject_button.py)
-                                       "unmountable": getattr(dev, "can_unmount", False),
-                                       "removable": getattr(dev, "removable", False)})
+                                       "unmountable": dev.can_unmount, "removable": dev.removable})
         else:
             for label, drive_path, kind in os_drives():
                 yield FileEntry(label, drive_path, ROOT, True,

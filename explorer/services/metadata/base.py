@@ -116,7 +116,7 @@ class Source:
         self.fs = fs
         self.token = token
         self.options = options or {}
-        self.local: bool = bool(getattr(fs, "is_local", False))
+        self.local: bool = fs.is_local
 
     def check(self) -> None:
         """Raise ``Cancelled`` if the user has already moved on to another file."""
@@ -168,6 +168,7 @@ class InfoProvider:
     exts: FrozenSet[str] = frozenset()      # lower-case extensions this provider understands
     priority: int = 50                      # higher runs first when several match
     local_only: bool = True                 # needs a real path (external tools, QtPdf...)
+    final: bool = True                      # False: the next one that matches is asked too
     max_remote_size: int = 32 * 1024 * 1024  # remote files bigger than this are skipped
 
     def matches(self, entry) -> bool:

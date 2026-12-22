@@ -1,11 +1,10 @@
 """
 Terminal back-ends: something that runs a shell and streams its output.
 
-The F4 pane (ui/terminal_widget.py) draws the screen with the ``pyte``
-terminal emulator, so programs that move the cursor or use colours
-(top, htop, nano, vim, git log...) display properly. This module only
-starts the shell and moves bytes in and out. Three back-ends share one
-interface:
+What the shell and its programs send is made into a screen by terminal_screen.py
+(colours, moving the cursor...: top, htop, nano, vim, git log) and painted by
+ui/terminal_widget.py. This module only starts the shell and moves bytes in and
+out. Three back-ends share one interface:
 
 * PtyBackend (Linux, macOS, BSD): your real shell (bash, zsh, fish...) in a
   pseudo-terminal - exactly like a normal terminal window.
@@ -17,7 +16,10 @@ interface:
   do its own line editing and echo.
 
 Callbacks ``on_output(text)`` and ``on_exit(code)`` are called from a
-background READER THREAD - the pane hands them to the UI thread.
+background READER THREAD - the pane hands them to the UI thread, and tells the
+back-end how much of the output is on the screen (``shown``). A program that writes
+faster than that is held back: no more than ``AHEAD`` letters are ever on their way.
+So Ctrl+C stops it at once, instead of after all it had written by then.
 
 Following the folder you browse (``change_directory``) TYPES a cd command into
 the shell. A folder's name is chosen by whoever made it (an archive, a USB
@@ -35,10 +37,13 @@ from __future__ import annotations
 
 import codecs
 import os
+import queue
 import re
 import shlex
+import signal
 import subprocess
 import threading
+import time
 from typing import Callable, Optional
 
 from ..core.platform_info import IS_WINDOWS, NO_WINDOW
@@ -78,6 +83,9 @@ def cd_command(shell: str, path: str) -> Optional[str]:
     return "cd " + path if shlex.quote(path) == path else None
 
 
+AHEAD = 64 * 1024          # letters read before the screen has shown them: a blink's worth
+
+
 class TerminalBackend:
     line_mode = False      # True: the pane collects a whole line before sending
     name = "terminal"
@@ -87,6 +95,30 @@ class TerminalBackend:
         self._on_output = on_output
         self._on_exit = on_exit
         self.shell = shell
+        self._ahead = 0                         # letters handed on that aren't on the screen yet
+        self._room = threading.Condition()      # (guards it, and what is typed)
+        self._closed = False
+
+    def _hand_on(self, text: str) -> None:
+        """(The reader's thread.) Hand output on, then wait while there is more on its way than
+        the screen takes in at once. The system holds the program back meanwhile."""
+        with self._room:
+            self._ahead += len(text)
+        self._on_output(text)
+        with self._room:
+            while self._ahead > AHEAD and not self._closed:
+                self._room.wait()
+
+    def shown(self, letters: int) -> None:
+        """So many letters of the output are on the screen now."""
+        with self._room:
+            self._ahead = max(0, self._ahead - letters)
+            self._room.notify_all()
+
+    def _close(self) -> None:
+        with self._room:
+            self._closed = True
+            self._room.notify_all()
 
     def start(self, cwd: str, cols: int, rows: int) -> None: ...
     def write(self, data: str) -> None: ...
@@ -106,10 +138,18 @@ class TerminalBackend:
 
 # ---------------------------------------------------------------------------
 class PtyBackend(TerminalBackend):
+    """One thread does all the reading and writing (``_talk``), and neither ever waits for the
+    program: what is typed or pasted is kept until the program takes it (a long paste into one
+    that reads nothing would stop the window otherwise). It alone closes the terminal: that hangs up on
+    the shell, and no other file can have got the same number before the last read."""
+
     def __init__(self, *a, **kw) -> None:
         super().__init__(*a, **kw)
         self._proc: Optional[subprocess.Popen] = None
         self._master: Optional[int] = None
+        self._program_side = ""                 # the terminal's name, as the programs in it have it open
+        self._typed = bytearray()               # for the program, as soon as it takes it
+        self._wake: Optional[int] = None        # writing to it makes the thread look again
 
     def start(self, cwd: str, cols: int = 100, rows: int = 24) -> None:
         import fcntl
@@ -126,43 +166,115 @@ class PtyBackend(TerminalBackend):
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        self._master = master
+        self._master, self._program_side = master, os.ttyname(slave)
         self.resize(cols, rows)
-        self._proc = subprocess.Popen(shlex.split(shell), stdin=slave, stdout=slave, stderr=slave,
-                                      cwd=cwd, env=env, preexec_fn=make_controlling_tty, close_fds=True)
-        os.close(slave)
-        threading.Thread(target=self._reader, name="px-pty", daemon=True).start()
+        try:
+            self._proc = subprocess.Popen(shlex.split(shell), stdin=slave, stdout=slave, stderr=slave,
+                                          cwd=cwd, env=env, preexec_fn=make_controlling_tty, close_fds=True)
+        except OSError:
+            self._master = None
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        woken, self._wake = os.pipe()
+        for end in (master, woken, self._wake):
+            os.set_blocking(end, False)
+        threading.Thread(target=self._talk, args=(master, woken), name="px-pty", daemon=True).start()
 
-    def _reader(self) -> None:
+    def _talk(self, master: int, woken: int) -> None:
+        from select import select
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        master = self._master            # (its own copy: close() sets self._master to None meanwhile)
-        while True:
+        while not self._closed:
+            ready, free, _ = select([woken, master] if self._ahead <= AHEAD else [woken],
+                                    [master] if self._typed else [], [])
+            if woken in ready:
+                os.read(woken, 4096)
+            if free:
+                self._write_on(master)
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    break                               # (everybody who had the terminal open is gone)
+                if not data:
+                    break
+                text = decoder.decode(data)
+                with self._room:
+                    self._ahead += len(text)
+                self._on_output(text)
+        with self._room:
+            wake, self._master, self._wake = self._wake, None, None
+        for end in (master, woken, wake):
+            os.close(end)
+        code = self._proc.wait()
+        if not self._closed:
+            self._on_exit(code)
+
+    def _write_on(self, master: int) -> None:
+        with self._room:
+            data = bytes(self._typed[:4096])
+        try:
+            done = os.write(master, data)
+        except BlockingIOError:
+            done = 0
+        except OSError:
+            done = len(data)
+        if not done:
+            time.sleep(0.01)                            # (it said there was room, and there wasn't)
+        with self._room:
+            del self._typed[:done]
+
+    def _look_again(self) -> None:
+        """(With ``_room``.) Wake the thread that reads and writes."""
+        if self._wake is not None:
             try:
-                data = os.read(master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            self._on_output(decoder.decode(data))
-        code = self._proc.wait() if self._proc else 0
-        self._on_exit(code)
+                os.write(self._wake, b".")
+            except BlockingIOError:                     # (full of wake-up calls)
+                pass
+
+    def shown(self, letters: int) -> None:
+        with self._room:
+            before, self._ahead = self._ahead, max(0, self._ahead - letters)
+            if before > AHEAD >= self._ahead:
+                self._look_again()
 
     def write(self, data: str) -> None:
-        if self._master is not None:
+        with self._room:
+            if self._master is None:
+                return
+            if data == "\x03" and self._typed:
+                self._forget_typed()
+            self._typed += data.encode("utf-8", "replace")
+            self._look_again()
+
+    def _forget_typed(self) -> None:
+        """Ctrl+C while the program hasn't taken all of a paste: the rest isn't wanted any more. What
+        waits in the system would keep Ctrl+C itself from getting through, and only goes when it
+        is told so from the program's side."""
+        import termios
+        self._typed.clear()
+        try:
+            end = os.open(self._program_side, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
             try:
-                os.write(self._master, data.encode("utf-8"))
-            except OSError:
-                pass
+                termios.tcflush(end, termios.TCIFLUSH)
+            finally:
+                os.close(end)
+        except (OSError, termios.error):
+            pass
 
     def at_prompt(self) -> bool:
         """Is the shell itself in the foreground (not vim, a Python prompt, ssh...)? The
         terminal's foreground process group is the shell's own then. True if we can't tell."""
-        if self._master is None or self._proc is None:
-            return False
-        try:
-            return os.tcgetpgrp(self._master) == self._proc.pid    # (setsid: the shell leads its group)
-        except OSError:
-            return True
+        with self._room:
+            if self._master is None or self._proc is None:
+                return False
+            try:
+                return os.tcgetpgrp(self._master) == self._proc.pid    # (setsid: the shell leads its group)
+            except OSError:
+                return True
 
     def change_directory(self, path: str) -> bool:
         command = cd_command(self.name, path)
@@ -174,25 +286,23 @@ class PtyBackend(TerminalBackend):
         return True
 
     def resize(self, cols: int, rows: int) -> None:
-        if self._master is None:
-            return
         import fcntl
         import struct
         import termios
-        try:
-            fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-        except OSError:
-            pass
+        with self._room:
+            if self._master is not None:
+                try:
+                    fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+                except OSError:
+                    pass
 
     def close(self) -> None:
-        if self._proc and self._proc.poll() is None:
+        """Hang up: shells go then (they take no notice of being asked to end), and the programs in them."""
+        with self._room:
+            self._closed = True
+            self._look_again()
+        if self.alive:
             self._proc.terminate()
-        if self._master is not None:
-            try:
-                os.close(self._master)
-            except OSError:
-                pass
-            self._master = None
 
     @property
     def alive(self) -> bool:
@@ -206,6 +316,7 @@ class WinPtyBackend(TerminalBackend):
     def __init__(self, *a, **kw) -> None:
         super().__init__(*a, **kw)
         self._proc = None
+        self._typed: queue.SimpleQueue = queue.SimpleQueue()     # for the console; None: that was all
 
     def _is_powershell(self) -> bool:
         return "powershell" in self.name.lower() or "pwsh" in self.name.lower()
@@ -215,26 +326,34 @@ class WinPtyBackend(TerminalBackend):
         shell = self.shell or os.environ.get("COMSPEC", "cmd.exe")
         self.name = os.path.basename(shell.split()[0])
         self._proc = PtyProcess.spawn(shell, cwd=cwd, dimensions=(rows, cols))
-        threading.Thread(target=self._reader, name="px-winpty", daemon=True).start()
+        for work in (self._reader, self._writer):
+            threading.Thread(target=work, name="px-winpty", daemon=True).start()
 
     def _reader(self) -> None:
-        while True:
+        while not self._closed:
             try:
                 data = self._proc.read(65536)
             except (EOFError, OSError):
                 break
             if data:
-                self._on_output(data)
+                self._hand_on(data)
             elif not self._proc.isalive():
                 break
-        self._on_exit(self._proc.exitstatus or 0)
+        self._typed.put(None)
+        if not self._closed:
+            self._on_exit(self._proc.exitstatus or 0)
 
-    def write(self, data: str) -> None:
-        if self._proc is not None:
+    def _writer(self) -> None:
+        """(A thread of its own: the console may take its time with a long paste.)"""
+        while (data := self._typed.get()) is not None:
             try:
                 self._proc.write(data)
             except (EOFError, OSError):
                 pass
+
+    def write(self, data: str) -> None:
+        if self._proc is not None:
+            self._typed.put(data)
 
     def change_directory(self, path: str) -> bool:
         command = cd_command("powershell" if self._is_powershell() else self.name, path)
@@ -251,6 +370,7 @@ class WinPtyBackend(TerminalBackend):
                 pass
 
     def close(self) -> None:
+        self._close()
         if self._proc is not None and self._proc.isalive():
             try:
                 self._proc.terminate(force=True)
@@ -323,6 +443,8 @@ class SimpleShellBackend(TerminalBackend):
                   "stdin": subprocess.DEVNULL}
         if IS_WINDOWS:
             kwargs["creationflags"] = NO_WINDOW
+        else:
+            kwargs["start_new_session"] = True              # (a group of its own: see interrupt)
         shell_lower = (self.shell or "").lower()
         if "powershell" in shell_lower or "pwsh" in shell_lower:
             args, use_shell = [self.shell, "-NoProfile", "-Command", line], False
@@ -331,11 +453,9 @@ class SimpleShellBackend(TerminalBackend):
         try:
             self._proc = subprocess.Popen(args, shell=use_shell, **kwargs)
             decoder = codecs.getincrementaldecoder(self._encoding)(errors="replace")
-            while True:
-                chunk = self._proc.stdout.read1(4096)
-                if not chunk:
-                    break
-                self._on_output(decoder.decode(chunk).replace("\r\n", "\n").replace("\n", "\r\n"))
+            with self._proc.stdout as output:
+                while not self._closed and (chunk := output.read1(4096)):
+                    self._hand_on(decoder.decode(chunk).replace("\r\n", "\n").replace("\n", "\r\n"))
             self._proc.wait()
         except OSError as exc:
             self._on_output(f"{exc}\r\n")
@@ -344,9 +464,19 @@ class SimpleShellBackend(TerminalBackend):
             self._prompt()
 
     def interrupt(self) -> None:
-        if self.busy:
-            self._proc.terminate()
-            self._on_output("^C\r\n")
+        """End the command, and the programs it started."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if IS_WINDOWS:
+                subprocess.Popen(["taskkill", "/F", "/T", "/PID", str(proc.pid)], creationflags=NO_WINDOW,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+        self._on_output("^C\r\n")
 
     def change_directory(self, path: str) -> bool:
         self.cwd = path                                     # (nothing is typed: no quoting needed)
@@ -356,6 +486,7 @@ class SimpleShellBackend(TerminalBackend):
         return True
 
     def close(self) -> None:
+        self._close()
         self.interrupt()
 
     @property

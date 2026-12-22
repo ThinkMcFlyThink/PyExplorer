@@ -63,8 +63,8 @@ Each gesture is one small function in `core/gestures.py`. See
 ## Where settings live
 
 `%APPDATA%\PyExplorer` (Windows) · `~/Library/Application Support/PyExplorer` (macOS) · `~/.config/pyexplorer` (Linux).
-They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `tags.json`, `connections.json`, `session.json`, `syncs.json`.
-The `sync` folder there holds what folders had in them after their last [sync](sync.md).
+They are all plain JSON: `settings.json`, `categories.json`, `folder_colors.json`, `pins.json`, `pods.json`, `tags.json`, `connections.json`, `session.json`, `syncs.json`, `history.json`, `transfers.json`.
+The `transfers` folder there holds the files of each [transfer](transfers.md) in the list, and `sync` what folders had in them after their last [sync](sync.md).
 `saved_logins.json` lists which servers have a remembered login (no passwords; those are in
 the system keyring, or in `credentials.json` if there is no keyring).
 `known_hosts` and `ftps_certificates.json` hold the SFTP servers and FTPS certificates you

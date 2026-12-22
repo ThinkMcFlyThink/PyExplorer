@@ -50,8 +50,11 @@ check(pins.names_in("/home/me") == {"b.txt", "Projects"} and pins.names_in("/hom
 check(pins.is_pinned("/home/me/b.txt") and not pins.is_pinned("/home/other/b.txt"), "only in its own folder")
 check(heard == [["/home/me"]], "the change is announced with its folder")
 check(Pins(JsonStore(store_file), EventBus()).names_in("/home/me") == {"b.txt", "Projects"}, "kept between sessions")
-pins.rename("/home/me/b.txt", "/home/me/c.txt")
+pins.renamed([("/home/me/b.txt", "/home/me/c.txt")])
 check(pins.names_in("/home/me") == {"c.txt", "Projects"}, "a rename takes the pin along")
+pins.renamed([("/home/me/c.txt", "/home/me/d.txt"), ("/home/me/d.txt", "/home/me/c.txt"), ("/home/me/x", "/home/me/y")])
+check(pins.names_in("/home/me") == {"d.txt", "Projects"}, "...also when two change places")
+pins.renamed([("/home/me/d.txt", "/home/me/c.txt")])
 pins.set_pinned(["/home/me/c.txt", "/home/me/Projects"], False)
 check(not pins.has_any(), "unpinning the last one leaves nothing behind")
 check(split("sftp://me@host/srv/www/") == ("sftp://me@host/srv", "www")
@@ -68,23 +71,20 @@ def entry(name, is_dir=False, size=0, hidden=False):
 
 items = [entry("alpha", True), entry("zeta", True), entry("b.txt", size=5), entry("y.txt", size=50),
          entry("a.txt", size=500), entry(".secret", size=1, hidden=True)]
-model = FolderModel("name", False, True, False)
-model.add(items)
-model.set_pinned(frozenset({"zeta", "y.txt", ".secret"}))
+model = FolderModel()
+model.reset(items)
+model.change(pinned=frozenset({"zeta", "y.txt", ".secret"}))
 check([e.name for e in model.visible] == ["zeta", "y.txt", "alpha", "a.txt", "b.txt"],
       "pinned first; among themselves folders first, then by name")
-model.set_sort("size", True, True)
+model.change(sort_key="size", reverse=True)
 check([e.name for e in model.visible][:2] == ["zeta", "y.txt"] and [e.name for e in model.visible][2:] ==
       ["alpha", "a.txt", "b.txt"], "descending by size: pinned still on top")
-model.set_sort("name", False, False)
-model.set_pinned(frozenset({"zeta", "b.txt"}))
+model.change(sort_key="name", reverse=False, folders_first=False, pinned=frozenset({"zeta", "b.txt"}))
 check([e.name for e in model.visible] == ["b.txt", "zeta", "a.txt", "alpha", "y.txt"],
       "folders mixed with files: pinned ones mixed too, still first")
-model.set_show_hidden(True)
-model.set_pinned(frozenset({".secret"}))
+model.change(show_hidden=True, pinned=frozenset({".secret"}))
 check([e.name for e in model.visible][0] == ".secret", "a hidden pinned item, when hidden items are shown")
-model.set_pinned(frozenset({".secret", "y.txt"}))
-model.set_query(compile_query("txt"))
+model.change(pinned=frozenset({".secret", "y.txt"}), query=compile_query("txt"))
 check([e.name for e in model.visible] == ["y.txt", "a.txt", "b.txt"],
       "with a filter: matching pinned items first, the others filtered out")
 

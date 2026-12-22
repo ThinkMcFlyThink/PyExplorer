@@ -34,6 +34,9 @@ Ctrl + mouse wheel, Ctrl +/−/0, or the slider in the status bar. Each view mod
 Rows are as tall as the icon or the text needs, with a little air that grows with the font, the same in Details,
 Tree, List and Columns.
 
+The files you are looking at stay in view when the icons, the window or the view mode change, and so does the one you
+have selected.
+
 **List view** fills **across, then down** (it scrolls up and down), or **down, then across** (it scrolls sideways,
 as Windows Explorer's List does): *Settings → Views → Items in List view*. In a folder shown in
 [groups](#groups), the items always go across.

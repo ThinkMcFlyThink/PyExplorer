@@ -18,7 +18,6 @@ import uuid
 from typing import List, Optional
 from urllib.parse import urlsplit
 
-from .events import EventBus, Topics
 from .storage import JsonStore
 
 DEFAULT_PORTS = {"sftp": 22, "ftp": 21, "ftps": 21, "smb": 445}
@@ -39,9 +38,8 @@ def split_uri(uri: str):
 
 
 class Connections:
-    def __init__(self, store: JsonStore, bus: EventBus) -> None:
+    def __init__(self, store: JsonStore) -> None:
         self._store = store
-        self._bus = bus
         self._items: List[dict] = list(store.load(default=[]) or [])
         self._session_passwords: dict = {}     # typed this session, never written to disk
 
@@ -84,7 +82,6 @@ class Connections:
         else:
             self._items = [conn if c["id"] == conn["id"] else c for c in self._items]
         self._store.save(self._items)
-        self._bus.publish(Topics.CONNECTIONS_CHANGED)
         return dict(conn)
 
     def take_plaintext_passwords(self) -> list:
@@ -100,4 +97,3 @@ class Connections:
     def delete(self, conn_id: str) -> None:
         self._items = [c for c in self._items if c["id"] != conn_id]
         self._store.save(self._items)
-        self._bus.publish(Topics.CONNECTIONS_CHANGED)

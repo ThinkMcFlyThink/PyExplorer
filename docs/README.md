@@ -31,6 +31,7 @@
 | [Checksums](checksums.md) | Lists of checksums for whole folders, made and verified |
 | [Archives](archives.md) | Browse, change, extract and compress zip, 7z, tar and more |
 | [Pods](pods.md) | Folders of links |
+| [The right-click menu, and Send to](send-to.md) | The same menu in every list, and handing files from one utility to another |
 
 ## Network and cloud
 

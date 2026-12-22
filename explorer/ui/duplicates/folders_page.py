@@ -13,15 +13,17 @@ from typing import Optional
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QRadioButton, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton,
+                               QSlider, QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...core.formatting import human_size, plural
 from ...services import duplicates as dup
-from ..columns import KEEP_ORDER_ROLE, SORT_ROLE, manage_columns
+from ...services.merging import LETTERS
+from ..columns import KEEP_ORDER_ROLE, SORT_ROLE, manage_columns, rows_below
 from ..elided_label import ElidedLabel, fit
-from ..utility.usage_tab import PERCENT_ROLE, _PercentDelegate
+from ..file_rows import file_row
+from ..menus import add
+from ..views.cells import PERCENT_ROLE, SELECTED_I, CellDelegate, PercentDelegate, right_columns
 from .common import colours, kind_text
 
 MATCH_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -31,12 +33,8 @@ COLUMNS = ["Match", "Folder", "Copies", "Alike", "Files in every copy", "Size", 
 COPIES = 2
 
 
-class _CopiesDelegate(QStyledItemDelegate):
+class _CopiesDelegate(CellDelegate):
     """The Copies column: the folders, and under them (smaller, dimmed) why the row is where it is."""
-
-    def __init__(self, ctx, parent=None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
 
     def sizeHint(self, option, index) -> QSize:
         size = super().sizeHint(option, index)
@@ -49,28 +47,15 @@ class _CopiesDelegate(QStyledItemDelegate):
         if not note:
             super().paint(painter, option, index)
             return
-        opt = option.__class__(option)
-        self.initStyleOption(opt, index)
-        text = opt.text
-        opt.text = ""
-        style = opt.widget.style() if opt.widget else QApplication.style()
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        colours, selected = self.colours(), option.state.value & SELECTED_I
         r = option.rect.adjusted(4, 2, -4, -2)
         half = r.height() // 2
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        pal = self.ctx.theme.palette
         painter.save()
-        painter.setPen(QColor(pal.get("select_fg" if selected else "fg", "#ddd")))
-        fm = painter.fontMetrics()
-        painter.drawText(QRect(r.left(), r.top(), r.width(), half), int(Qt.AlignmentFlag.AlignVCenter),
-                         fm.elidedText(text, Qt.TextElideMode.ElideMiddle, r.width()))
-        small = QFont(painter.font())
-        small.setPointSizeF(max(7.0, small.pointSizeF() * 0.9))
-        painter.setFont(small)
-        painter.setPen(QColor(pal.get("select_fg" if selected else "fg_dim", "#999")))
-        painter.drawText(QRect(r.left(), r.top() + half, r.width(), r.height() - half),
-                         int(Qt.AlignmentFlag.AlignVCenter),
-                         painter.fontMetrics().elidedText(note, Qt.TextElideMode.ElideRight, r.width()))
+        self.background(painter, option, index)
+        self.write(painter, QRect(r.left(), r.top(), r.width(), half), index.data() or "",
+                   colours.select_fg if selected else colours.fg, self.face(), elide=Qt.TextElideMode.ElideMiddle)
+        self.write(painter, QRect(r.left(), r.top() + half, r.width(), r.height() - half), note,
+                   colours.select_fg if selected else colours.dim, self.face(scale=0.9))
         painter.restore()
 
 
@@ -122,7 +107,7 @@ class FoldersPage(QWidget):
     options_changed = Signal()
 
     def __init__(self, tab) -> None:
-        super().__init__(tab)
+        super().__init__(tab.pages)
         self.tab = tab
         self.ctx = ctx = tab.ctx
         s = ctx.settings
@@ -144,13 +129,11 @@ class FoldersPage(QWidget):
         row1.addWidget(self.by_name)
         row1.addWidget(self.by_content)
         row1.addSpacing(18)
-        self.similar, self.similar_label = self._slider(opts, row1, "Folders match when at least", "duplicates.similar",
-                                                        80, "alike")
+        self.similar = self._slider(opts, row1, "Folders match when at least", "duplicates.similar", 80)
         self.similar.setToolTip("How much of two folders' data (by size) must be identical for them to count as "
                                 "copies of each other")
         row1.addSpacing(18)
-        self.climb, self.climb_label = self._slider(opts, row1, "Match the parent folders instead when they are",
-                                                    "duplicates.climb", 90, "alike")
+        self.climb = self._slider(opts, row1, "Match the parent folders instead when they are", "duplicates.climb", 90)
         self.climb.setToolTip("When two matching folders' parent folders are this alike too, the parents are listed "
                               "instead (the biggest match), with the smaller matches included")
         row1.addStretch(1)
@@ -201,17 +184,18 @@ class FoldersPage(QWidget):
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("DuplicateFolders")
         self.tree.setHeaderLabels(COLUMNS)
+        right_columns(self.tree.headerItem(), (4, 5, 6))
         self.tree.setUniformRowHeights(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tree.setItemDelegateForColumn(COPIES, _CopiesDelegate(ctx, self.tree))
-        self.tree.setItemDelegateForColumn(3, _PercentDelegate(ctx, self.tree))
+        self.tree.setItemDelegateForColumn(COPIES, _CopiesDelegate(self.tree, ctx))
+        self.tree.setItemDelegateForColumn(3, PercentDelegate(self.tree, ctx))
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         self.tree.itemClicked.connect(self._clicked)
         self.tree.itemActivated.connect(lambda item, _c: self._open(item))
         self.columns = manage_columns(self.tree, ctx, "duplicates.folders", fixed=2,
-                                      widths={0: 175, 1: 150, 2: 420, 3: 110, 4: 110, 5: 80, 6: 80}, stretch=COPIES)
+                                      widths={0: 205, 1: 150, 2: 420, 3: 110, 4: 145, 5: 80, 6: 110, 7: 120}, stretch=COPIES)
         body.addWidget(self.tree, 1)
 
         self._changed = QTimer(self, singleShot=True, interval=350, timeout=self._save_options)
@@ -223,17 +207,17 @@ class FoldersPage(QWidget):
             w.valueChanged.connect(lambda *_: self._changed.start())
         self.ignore.editingFinished.connect(self._changed.start)
 
-    def _slider(self, parent, row, text, key, default, after=""):
+    def _slider(self, parent, row, text: str, key: str, default: int) -> QSlider:
         row.addWidget(QLabel(text, parent, objectName="Dim"))
         slider = QSlider(Qt.Orientation.Horizontal, parent, minimum=50, maximum=100)
         slider.setFixedWidth(110)
         slider.setValue(int(self.ctx.settings.get(key, default)))
-        label = QLabel(f"{slider.value()} % {after}", parent)
+        label = QLabel(f"{slider.value()} % alike", parent)
         label.setMinimumWidth(70)
-        slider.valueChanged.connect(lambda v: label.setText(f"{v} % {after}"))
+        slider.valueChanged.connect(lambda v: label.setText(f"{v} % alike"))
         row.addWidget(slider)
         row.addWidget(label)
-        return slider, label
+        return slider
 
     # -- options ---------------------------------------------------------------------------------
     def options(self) -> dup.FolderOptions:
@@ -295,14 +279,13 @@ class FoldersPage(QWidget):
         bold = QFont(self.tree.font())
         bold.setBold(True)
         item.setFont(1, bold)
-        for col in (4, 5, 6):
-            item.setTextAlignment(col, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
+        right_columns(item, (4, 5, 6))
         if m.checked == "content":
             item.setForeground(7, QColor(pal["accent"]))
         if len(m.members) > 2 and m.kind != "shared":
             item.setData(0, KEEP_ORDER_ROLE, True)                       # (the copies stay A, B, C, in order)
             for i, node in enumerate(m.members):
-                kid = QTreeWidgetItem(item, ["", dup.LETTERS[i], node.path, "", f"{node.files:,}", human_size(node.size),
+                kid = QTreeWidgetItem(item, ["", LETTERS[i], node.path, "", f"{node.files:,}", human_size(node.size),
                                              "", "suggested to keep" if i == m.suggested else ""])
                 kid.setData(0, MATCH_ROLE, m)
                 kid.setData(0, MEMBER_ROLE, i)
@@ -310,8 +293,7 @@ class FoldersPage(QWidget):
                 kid.setData(3, SORT_ROLE, m.coverage[i] if i < len(m.coverage) else 0.0)
                 kid.setData(1, SORT_ROLE, i)                            # (copies stay A, B, C by name)
                 kid.setToolTip(3, "How much of all the copies' data this copy has")
-                for col in (4, 5):
-                    kid.setTextAlignment(col, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter))
+                right_columns(kid, (4, 5))
         for child in m.children:
             self._add(item, child, pal)
         return item
@@ -329,37 +311,32 @@ class FoldersPage(QWidget):
             self.open_match.emit(m)
 
     def _menu(self, pos: QPoint) -> None:
+        """Of one copy (A, B, C...), or of all the copies in the row: together they are all there is of what is in them, so
+        then nothing in the menu takes them away."""
         item = self.tree.itemAt(pos)
         m = item.data(0, MATCH_ROLE) if item is not None else None
         if m is None:
             return
-        cmds = self.ctx.commands
-        menu = QMenu(self)
-        menu.addAction("Merge the parent folders…" if m.kind == "shared" else "Compare and merge…").triggered.connect(
-            lambda: self.open_match.emit(m))
-        if m.kind == "inside":
-            menu.addAction("Remove the nested copy…").triggered.connect(lambda: self.remove_inner.emit(m))
-        if m.kind != "shared" and m.checked == "name":
-            menu.addAction("Verify with checksums").triggered.connect(lambda: self.verify.emit(m))
-        menu.addSeparator()
-        opening = menu.addMenu("Open")
-        for i, path in enumerate(m.paths):
-            opening.addAction(fit(opening.fontMetrics(), f"{dup.LETTERS[i]}  {path}", 600)).triggered.connect(
-                lambda _c=False, p=path: self.tab.navigate(p))
-        menu.addAction("Copy paths").triggered.connect(lambda: cmds.copy_path(m.paths))
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        number = item.data(0, MEMBER_ROLE)
+
+        def own(menu) -> None:
+            add(menu, "Merge the parent folders…" if m.kind == "shared" else "Compare and merge…",
+                lambda: self.open_match.emit(m), self.ctx.icons.symbol("duplicates"))
+            if m.kind == "inside":
+                add(menu, "Remove the nested copy…", lambda: self.remove_inner.emit(m))
+            if m.kind != "shared" and m.checked == "name":
+                add(menu, "Verify with checksums", lambda: self.verify.emit(m), self.ctx.icons.symbol("checksum"))
+            if number is None:
+                opening = menu.addMenu("Open one of them")
+                for letter, path in zip(LETTERS, m.paths):
+                    add(opening, fit(opening.fontMetrics(), f"{letter}  {path}", 600).replace("&", "&&"),
+                        lambda p=path: self.tab.navigate(p), self.ctx.icons.folder_for(path))
+        self.tab.show_menu(self.tree.viewport().mapToGlobal(pos), [
+            file_row(node.path, True, node.size) for i, node in enumerate(m.members) if number in (None, i)], own, number is None)
 
     def select_match(self, m: dup.FolderMatch) -> None:
-        def find(item):
-            for i in range(item.childCount()):
-                kid = item.child(i)
-                if kid.data(0, MATCH_ROLE) is m and kid.data(0, MEMBER_ROLE) is None:
-                    return kid
-                hit = find(kid)
-                if hit is not None:
-                    return hit
-            return None
-        hit = find(self.tree.invisibleRootItem())
+        hit = next((row for row in rows_below(self.tree.invisibleRootItem())
+                    if row.data(0, MATCH_ROLE) is m and row.data(0, MEMBER_ROLE) is None), None)
         if hit is not None:
             self.tree.setCurrentItem(hit)
             self.tree.scrollToItem(hit)

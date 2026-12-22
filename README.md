@@ -57,8 +57,7 @@ python main.py
 
 <br>
 
-`PySide6` (the interface) and `pyte` (the terminal) are required. The rest is optional: without it, everything else
-still works.
+Only `PySide6` (the interface) is required. The rest is optional: without it, everything else still works.
 
 | Python package | For |
 |---|---|

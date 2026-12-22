@@ -26,8 +26,10 @@ import zipfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from explorer.core.events import Topics  # noqa: E402
-from explorer.core.tasks import Cancelled  # noqa: E402
+from explorer.core.tasks import Cancelled, CancelToken  # noqa: E402
+from explorer.core.changes import DECIDE, NEW, OVERWRITE, SKIP  # noqa: E402
 from explorer.services import archives as ar  # noqa: E402
+from explorer.services import extracting as ex  # noqa: E402
 
 
 def check(cond, message):
@@ -99,9 +101,9 @@ print("extracting: plan = result")
 zpath = made["zip"]
 index = ar.read_index(zpath)
 dest = os.path.join(work, "out")
-plan = ar.plan_extract(index, dest)
-check(all(i.status == ar.NEW for i in plan.items) and plan.conflicts == 0, "into an empty folder: all new")
-res = ar.extract(plan)
+plan = ex.plan_extract(index, dest)
+check(all(i.status == NEW for i in plan.items) and plan.conflicts == 0, "into an empty folder: all new")
+res = ex.extract(plan)
 check(res.files == len(FILES) and not res.errors and res.created == [os.path.join(dest, "project")],
       "extracted, and the top-level folder is reported")
 for rel, data in FILES.items():
@@ -110,43 +112,43 @@ for rel, data in FILES.items():
 check(os.path.isdir(os.path.join(dest, "project", "empty")), "every file and the empty folder are there")
 with open(os.path.join(dest, "project", "readme.txt"), "wb") as fh:
     fh.write(b"changed")
-for policy, expect in ((ar.SKIP, b"changed"), (ar.REPLACE, b"hello\n")):
-    plan = ar.plan_extract(index, dest, policy=policy)
-    check(plan.count(ar.MERGE, dirs=True) >= 3 and plan.conflicts == len(FILES)
-          and plan.count(policy) == len(FILES), f"{policy}: existing folders merge, every file conflicts")
-    ar.extract(plan)
+for policy, expected, expect in ((ex.LEAVE, SKIP, b"changed"), (ex.REPLACE, OVERWRITE, b"hello\n")):
+    plan = ex.plan_extract(index, dest, policy=policy)
+    check(sum(1 for i in plan.items if i.member.is_dir and not i.status) >= 3 and plan.conflicts == len(FILES) and
+          plan.counts() == {expected: len(FILES)}, f"{policy}: folders that exist stay, every file conflicts")
+    ex.extract(plan)
     with open(os.path.join(dest, "project", "readme.txt"), "rb") as fh:
-        check(fh.read() == expect, f"{policy}: the existing file is {'kept' if policy == ar.SKIP else 'replaced'}")
-plan = ar.plan_extract(index, dest, policy=ar.RENAME)
-renamed = [i.rel for i in plan.items if i.status == ar.RENAME]
+        check(fh.read() == expect, f"{policy}: the existing file is {'kept' if policy == ex.LEAVE else 'replaced'}")
+plan = ex.plan_extract(index, dest, policy=ex.RENAME)
+renamed = [i.rel for i in plan.items if i.renamed and i.status == NEW]
 check("project/readme (2).txt" in renamed and "project/docs/img/logo (2).bin" in renamed,
       "keep both: each conflict gets a free name, shown in the plan")
-ar.extract(plan)
+ex.extract(plan)
 check(os.path.isfile(os.path.join(dest, "project", "readme (2).txt")), "...and that is the name used")
 asked = []
-plan = ar.plan_extract(index, dest, policy=ar.ASK)
-ar.extract(plan, ask=lambda item: (asked.append(item.rel), ("skip", True))[1])
+plan = ex.plan_extract(index, dest, policy=ex.ASK)
+ex.extract(plan, ask=lambda item: (asked.append(item.rel), ("skip", True))[1])
 check(len(asked) == 1, "ask: asked once, 'apply to all' answers the rest")
-part = ar.plan_extract(index, os.path.join(work, "part"), roots=["project/docs"], base="project")
+part = ex.plan_extract(index, os.path.join(work, "part"), roots=["project/docs"], base="project")
 check(sorted(i.rel for i in part.items) == ["docs", "docs/guide.md", "docs/img", "docs/img/logo.bin"],
       "extracting a folder from inside the archive leaves its parents out")
-ar.extract(part)
+ex.extract(part)
 check(os.path.isfile(os.path.join(work, "part", "docs", "img", "logo.bin")), "...and extracts it")
 if SEVEN:
     seven_out = os.path.join(work, "out7")
-    plan = ar.plan_extract(ar.read_index(made["7z"]), seven_out)
-    res = ar.extract(plan)
+    plan = ex.plan_extract(ar.read_index(made["7z"]), seven_out)
+    res = ex.extract(plan)
     check(res.files == len(FILES) and not res.errors and not any(n.startswith(".pyexplorer-extract")
                                                                    for n in os.listdir(seven_out)),
           "7z: extracted via 7-Zip, its working folder removed")
     with open(os.path.join(seven_out, "project", "docs", "img", "logo.bin"), "rb") as fh:
         check(fh.read() == FILES["docs/img/logo.bin"], "7z: contents are right")
-    plan = ar.plan_extract(ar.read_index(made["7z"]), seven_out, roots=["project/src"], base="project",
-                           policy=ar.RENAME)
-    ar.extract(plan)
+    plan = ex.plan_extract(ar.read_index(made["7z"]), seven_out, roots=["project/src"], base="project",
+                           policy=ex.RENAME)
+    ex.extract(plan)
     check(os.path.isfile(os.path.join(seven_out, "src", "main.py")), "7z: a folder from inside, on its own")
 tgz_out = os.path.join(work, "outtgz")
-ar.extract(ar.plan_extract(ar.read_index(made["tar.gz"]), tgz_out))
+ex.extract(ex.plan_extract(ar.read_index(made["tar.gz"]), tgz_out))
 check(len([f for _r, _d, fs in os.walk(tgz_out) for f in fs]) == len(FILES), "tar.gz: extracted in one pass")
 
 print("unsafe archives")
@@ -157,7 +159,7 @@ with zipfile.ZipFile(evil, "w") as zf:
     zf.writestr("ok.txt", b"z")
 evil_index = ar.read_index(evil)
 check(sorted(evil_index.members) == ["abs.txt", "ok.txt"], "'../' names are dropped, '/x' becomes 'x'")
-ar.extract(ar.plan_extract(evil_index, os.path.join(work, "evil")))
+ex.extract(ex.plan_extract(evil_index, os.path.join(work, "evil")))
 check(not os.path.exists(os.path.join(work, "escaped.txt")), "nothing is written outside the destination")
 evil_tar = os.path.join(work, "evil.tar")
 with tarfile.open(evil_tar, "w") as tf:
@@ -181,19 +183,13 @@ ar.create([src], stored, ar.CreateOptions(fmt="zip", level=0))
 check(all(i.compress_type == zipfile.ZIP_STORED for i in zipfile.ZipFile(stored).infolist()), "level 0 stores")
 check(os.path.getsize(small) < os.path.getsize(stored), "level 9 compresses")
 seen = []
-
-
-class Token:
-    cancelled = False
-
-
-token = Token()
+token = CancelToken()
 
 
 def stop_half_way(done, total, name):
     seen.append(done)
     if done > total / 3:
-        token.cancelled = True
+        token.cancel()
 
 
 try:
@@ -216,7 +212,7 @@ if SEVEN:
     li = ar.read_index(locked_zip)
     check(li.encrypted, "zip with a password: its files are marked encrypted")
     out = os.path.join(work, "unlocked")
-    res = ar.extract(ar.plan_extract(li, out), password="pw")
+    res = ex.extract(ex.plan_extract(li, out), password="pw")
     with open(os.path.join(out, "project", "readme.txt"), "rb") as fh:
         check(fh.read() == b"hello\n" and not res.errors, "...and extract with it (AES, through 7-Zip)")
     vol = os.path.join(work, "split.7z")
@@ -264,6 +260,8 @@ import time  # noqa: E402
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-arch-cfg-")
+os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp(prefix="pyx-arch-share-")      # (what is undone goes to this trash, not to yours)
+from PySide6.QtCore import QModelIndex, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication([])
@@ -362,34 +360,77 @@ if ctx.transfer_ui.window is not None:
 
 print("the Extract dialog")
 from explorer.ui.extract_dialog import ExtractDialog  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
 os.makedirs(os.path.join(here, "keep"))
 dlg = ExtractDialog(ctx, zip_here, None, "", here)
 dlg.show()
-check(spin(lambda: dlg.plan is not None and dlg.extract_btn.isEnabled()), "the preview is ready")
+check(spin(lambda: dlg.what is not None and dlg.bar.button.isEnabled()), "the plan is ready")
 check(not dlg.into_check.isChecked(), "one folder at the top: no extra folder proposed")
-check(dlg.tree.header().sectionsMovable() and dlg.tree.header().contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
+view, model = dlg.view, dlg.view.model
+check(view.list.header().sectionsMovable() and view.list.header().contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu,
       "its columns can be moved and chosen, as in every list (ui/columns.py)")
-top = [dlg.tree.topLevelItem(i).text(0) for i in range(dlg.tree.topLevelItemCount())]
-check("project" in top and "keep" in top and "project.zip" in top, "the preview shows the folder as it will be")
-row = next(dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())
-           if dlg.tree.topLevelItem(i).text(0) == "project")
-check("new folder" in row.text(2) and row.childCount() >= 4, "new items are marked, with what is inside")
-check(next(dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())
-           if dlg.tree.topLevelItem(i).text(0) == "keep").text(2) == "already here", "existing items too")
+
+
+def rows(parent=QModelIndex()):
+    """{name: what happens} of the rows in ``parent``."""
+    return {model.index(r, 0, parent).data(): model.index(r, 2, parent).data() for r in range(model.rowCount(parent))}
+
+
+def row(*way):
+    at = QModelIndex()
+    for name in way:
+        at = next(model.index(r, 0, at) for r in range(model.rowCount(at)) if model.index(r, 0, at).data() == name)
+    return at
+
+
+top = rows()
+ALL_NEW = len(FILES) + 2                                       # (and two empty folders: "empty", and "src/x" from before)
+check(list(top) == ["keep", "project", "project.zip"], f"it shows the folder as it will be, folders first {top}")
+check(top["project"].startswith("+ New · ") and f"{ALL_NEW} new" in top["project"] and rows(row("project"))["readme.txt"] == "+ New",
+      f"new items are marked, with what is inside {top['project']}")
+check(top["keep"] == top["project.zip"] == "Already here", "existing items too")
+check(view.counts == {NEW: ALL_NEW} and dlg.bar.button.text() == f"Run {ALL_NEW} changes" and "free" in
+      dlg.bar.summary.text(), f"what it comes to: {dlg.bar.summary.text()!r}")
+os.makedirs(os.path.join(here, "project", "docs"))
+for name in ("readme.txt", os.path.join("docs", "guide.md")):
+    with open(os.path.join(here, "project", name), "w") as fh:
+        fh.write("mine")
+dlg.policy.setCurrentIndex(dlg.policy.findData(ex.RENAME))
+check(spin(lambda: dlg.what is not None and dlg.what.policy == ex.RENAME), "another choice for files that exist...")
+readme = row("project", "readme.txt")
+check(readme.siblingAtColumn(1).data() == "readme (2).txt" and "is there already" in readme.siblingAtColumn(2).data(),
+      f"...keep both: the new one's name is shown {readme.siblingAtColumn(1).data()}")
+dlg.policy.setCurrentIndex(dlg.policy.findData(ex.ASK))
+check(spin(lambda: dlg.what is not None and dlg.what.policy == ex.ASK) and view.counts[DECIDE] == 2 and
+      "2 to decide" in rows()["project"], f"...ask: they are still to be decided {rows()['project']}")
+check(view.filter.buttons[DECIDE].isEnabled() and not view.filter.buttons[OVERWRITE].isEnabled(), "...counted on the buttons")
+view.filter.buttons[DECIDE].click()
+check(set(rows()) == {"project"} and set(rows(row("project"))) == {"docs", "readme.txt"} and view.list.isExpanded(row("project", "docs")),
+      "a click on one shows only those, in their folders")
+view.filter.buttons["all"].click()
+dlg.policy.setCurrentIndex(dlg.policy.findData(ex.REPLACE))
+check(spin(lambda: dlg.what is not None and dlg.what.policy == ex.REPLACE) and view.counts[OVERWRITE] == 2 and
+      row("project", "readme.txt").siblingAtColumn(2).data() == "↻ Overwrite", "...overwrite them")
 dlg.into_check.setChecked(True)
 dlg.into_name.setText("unpacked")
-check(spin(lambda: dlg.plan is not None and dlg.plan.dest.endswith("unpacked") and dlg.extract_btn.isEnabled()),
-      "options change the preview")
+check(spin(lambda: dlg.what is not None and dlg.what.dest.endswith("unpacked") and dlg.bar.button.isEnabled()) and
+      rows()["unpacked"].startswith("+ New") and set(rows(row("unpacked"))) == {"project"}, "into a new folder: shown in it")
 got = []
-dlg.accepted_plan.connect(lambda plan, pw: got.append(plan))
-dlg.extract_btn.click()
-check(got and got[0].dest == os.path.join(here, "unpacked"), "Extract hands over the plan it showed")
-ctx.archive_ops.run_extract(got[0])
-check(spin(lambda: os.path.isfile(os.path.join(here, "unpacked", "project", "readme.txt")), 10),
-      "and it is extracted in the background")
-check(spin(lambda: ctx.history.records() and ctx.history.records()[0].items[0]["dst"] == os.path.join(here, "unpacked")),
-      "the History tab can undo it (removes only what was new)")
+dlg.chosen.connect(lambda what, pw: got.append(what))
+dlg.bar.button.click()
+check(got and got[0].dest == os.path.join(here, "unpacked"), "Run hands over what it showed")
+t = ctx.archive_ops.run_extract(got[0])
+check(t in ctx.transfer_log.transfers and spin(lambda: not t.active, 10) and t.ok and t.kind == "extract",
+      f"it is a transfer like any other {t.message} {[f.error for f in t.files if f.error]}")
+with open(os.path.join(here, "unpacked", "project", "readme.txt"), "rb") as fh:
+    check(fh.read() == FILES["readme.txt"] and t.progress == 1.0 and t.done_bytes == sum(map(len, FILES.values())), "...all of it is there")
+check(spin(lambda: ctx.history.records() and ctx.history.records()[0].kind == "extract"), "...and the History tab has it")
+record = ctx.history.records()[0]
+done = []
+ctx.commands.undo_history([record.id], on_done=lambda: done.append(1))
+check(spin(lambda: bool(done), 10) and not os.path.exists(os.path.join(here, "unpacked")) and record.undone,
+      f"...and undoes it: the new folder is gone, in one piece {[it for it in record.items if not it.get('undone')]}")
+check(open(os.path.join(here, "project", "readme.txt")).read() == "mine", "...nothing else was touched")
+shutil.rmtree(os.path.join(here, "project"))
 
 print("extract here / compress")
 ctx.archive_ops.extract_here([zip_here])

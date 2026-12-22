@@ -3,13 +3,14 @@ RenameTab - the bulk Rename utility (Ctrl+F2), in the spirit of Bulk Rename Util
 
     ┌ Rename ───────────────────────── in Downloads · 34 items             [Undo last rename] ┐
     │ Show [Files and folders ▾]  Only [*.jpg     ]  [ ] Include subfolders   Tick: all none ⇄ │
-    │ ✓ │ Current name          │ New name                  │ Status                         │
-    │ ✓ │ IMG_0042.JPG          │ Rome 0042 001.jpg         │                                │
-    │ ✓ │ IMG_0043.JPG          │ Rome 0043 002.jpg         │                                │
+    │ [All 34] [✎ Rename 2] [↷ Skip 1]                                                         │
+    │ Name                      │ New name                  │ What happens                    │
+    │ ✓ IMG_0042.JPG            │ Rome 0042 001.jpg         │ ✎ Rename                        │
+    │ ✓ IMG_0043.JPG            │ Rome 0043 002.jpg         │ ✎ Rename                        │
     ├──────────────────────────────────────────────────────────────────────────────────────────┤
     │ [Replace] [Remove] [Add] [Move/Copy] [Case & Name] [Numbering] [Extension]   (cards)      │
     ├──────────────────────────────────────────────────────────────────────────────────────────┤
-    │ 2 of 34 will be renamed                                   [Reset rules]  [Rename 2 items] │
+    │ 2 rename, 1 skip                                         [Reset rules]  [Run 2 changes]  │
 
 Two ways in:
   * a FOLDER: everything in it (optionally its sub-folders too), filtered by
@@ -18,135 +19,45 @@ Two ways in:
     (also search results from many folders).
 
 The rules and the checks are core/rename_rules.py (pure, tested); the safe
-renaming (swaps, chains, undo) is services/bulk_rename.py. This file is only
-the widgets.
+renaming (swaps, chains) is services/bulk_rename.py; the list and the Run
+button are those of every tool that shows a plan first (ui/plan/). This file
+is only the widgets.
 """
 from __future__ import annotations
 
-import fnmatch
-import os
-from typing import Dict, List, Optional, Set
+import re
+from fnmatch import translate
+from typing import Dict, List, Optional, Set, Tuple
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
-                               QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-                               QSizePolicy, QSpinBox, QSplitter, QTableView, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
+from ...core.changes import RENAME, SKIP
 from ...core.events import Topics
 from ...core.formatting import plural
-from ...core.paths import name_of
+from ...core.paths import folder_of, name_of
 from ...core.platform_info import home
 from ...core.rename_rules import PlanRow, RenameItem, RenameRules, plan
 from ...core.sorting import natural_key
-from ...services.bulk_rename import rename_all, undo_pairs
-from ..columns import manage_columns, sort_spec, sorted_by
-from ..elided_label import ElidedLabel, path_columns
+from ...core.tasks import CancelToken
+from ...core.transfer_model import MOVED
+from ...services.bulk_rename import rename_plan
+from ..file_rows import file_row
+from ..menus import add
+from ..plan.view import SIZE, WHERE, Folder, Line, PlanView, RunBar
 from .base import UtilityTab
 
 PREVIEW_DELAY_MS = 60
+AT_ONCE = 1000                                      # so many new names the window's thread works out itself: 5 ms
 
 
-# ---------------------------------------------------------------------------
-# The Before / After table
-# ---------------------------------------------------------------------------
-class PreviewModel(QAbstractTableModel):
-    COLUMNS = ["", "Current name", "New name", "Folder"]     # a problem's reason: tooltip on New name
-
-    def __init__(self, tab: "RenameTab") -> None:
-        super().__init__(tab)
-        self.tab = tab
-        self.rows: List[PlanRow] = []            # as shown (a sorted copy, if a header was clicked)
-        self.show_folder = False
-        self._plan: List[PlanRow] = []          # as planned (the renaming goes by these, not the display)
-        self._sort = None
-
-    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
-        """A click on a header (ui/columns.py): the rows shown in that column's order. Only the display:
-        numbering and renaming still go by the order the files were given in."""
-        self._sort = sort_spec(column, order)
-        self.beginResetModel()
-        self.rows = sorted_by(self._plan, self._cell_key, self._sort)
-        self.endResetModel()
-
-    @staticmethod
-    def _cell_key(row: PlanRow, column: int):
-        if column == 0:
-            return 0 if row.item.checked else 1
-        return (row.item.name, row.new, row.item.parent)[column - 1]
-
-    def set_rows(self, rows: List[PlanRow]) -> None:
-        self._plan = rows
-        rows = sorted_by(rows, self._cell_key, self._sort)
-        if len(rows) == len(self.rows) and self.rows:
-            self.rows = rows
-            self.dataChanged.emit(self.index(0, 0), self.index(len(rows) - 1, len(self.COLUMNS) - 1))
-        else:
-            self.beginResetModel()
-            self.rows = rows
-            self.endResetModel()
-
-    def rowCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent=QModelIndex()) -> int:
-        return len(self.COLUMNS)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return self.COLUMNS[section]
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole:
-            return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        return None
-
-    def flags(self, index):
-        f = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if index.column() == 0:
-            f |= Qt.ItemFlag.ItemIsUserCheckable
-        return f
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or index.row() >= len(self.rows):
-            return None
-        row = self.rows[index.row()]
-        col = index.column()
-        pal = self.tab.ctx.theme.palette
-        if role == Qt.ItemDataRole.CheckStateRole and col == 0:
-            return Qt.CheckState.Checked if row.item.checked else Qt.CheckState.Unchecked
-        if role == Qt.ItemDataRole.DisplayRole:
-            if col == 1:
-                return row.item.name
-            if col == 2:
-                return row.new
-            if col == 3:
-                return row.item.parent
-        if role == Qt.ItemDataRole.DecorationRole and col == 1:
-            return self.tab.ctx.icons.folder() if row.item.is_dir else None
-        if role == Qt.ItemDataRole.ForegroundRole:
-            if row.status == "error" and col == 2:
-                return QColor(pal.get("error", "#e05252"))
-            if row.status in ("same", "skip") and col == 2:
-                return QColor(pal.get("fg_dim", "#888888"))
-            if row.status == "rename" and col == 2:
-                return QColor(pal.get("accent", "#3d8ee8"))
-            if col == 3:
-                return QColor(pal.get("fg_dim", "#888888"))
-        if role == Qt.ItemDataRole.FontRole and col == 2 and row.status == "rename":
-            f = QFont()
-            f.setBold(True)
-            return f
-        if role == Qt.ItemDataRole.ToolTipRole:
-            if col == 2:
-                return row.message or {"same": "Unchanged", "skip": "Not ticked: keeps its name"}.get(row.status)
-            return row.item.path if col in (1, 3) else None
-        return None
-
-    def setData(self, index, value, role=Qt.ItemDataRole.EditRole) -> bool:
-        if role == Qt.ItemDataRole.CheckStateRole and index.column() == 0:
-            self.rows[index.row()].item.checked = Qt.CheckState(value) == Qt.CheckState.Checked
-            self.tab.schedule_preview()
-            return True
-        return False
+def line_of(row: PlanRow) -> Line:
+    """What a row of the rules says (ui/plan/view.py)."""
+    item, bad = row.item, row.status == "error"
+    kind, why = {"rename": (RENAME, ""), "error": (SKIP, row.message), "skip": (SKIP, "Not ticked"),
+                 "same": ("", "Stays the same")}[row.status]
+    return Line(kind, item.name, item.parent, "" if row.status in ("same", "skip") else row.new, None, item.is_dir, why, bad, item.path)
 
 
 class CardGrid(QWidget):
@@ -155,20 +66,23 @@ class CardGrid(QWidget):
     re-flow, when the height the cards need may have changed."""
     CARD_WIDTH = 270
 
-    def __init__(self, cards: List[QWidget], scroll: QScrollArea, on_reflow=lambda: None) -> None:
-        super().__init__(scroll)
+    def __init__(self, scroll: QScrollArea, on_reflow=lambda: None) -> None:
+        super().__init__(scroll.viewport())
         self.scroll = scroll
         self.on_reflow = on_reflow
-        scroll.viewport().installEventFilter(self)
-        self.cards = cards
-        for card in cards:     # never squash a card (scroll instead); grow to the row's tallest card
-            card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self.cards: List[QWidget] = []
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(10, 8, 10, 8)
         self.grid.setSpacing(8)
         self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._columns = 0
+
+    def show_cards(self, cards: List[QWidget]) -> None:
+        self.cards = cards
+        for card in cards:     # never squash a card (scroll instead); grow to the row's tallest card
+            card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self._place(1)
+        self.scroll.viewport().installEventFilter(self)
 
     def _place(self, columns: int) -> None:
         if columns == self._columns:
@@ -216,14 +130,17 @@ class RenameTab(UtilityTab):
         self._taken: Dict[str, Set[str]] = {}       # parent folder -> names in it (for "already exists")
         self._initial: Optional[Set[str]] = None    # opened with a selection: tick only these (once)
         self._unticked: Set[str] = set()            # what the user unticked (kept across reloads)
-        self._undo: List = []
-        self._history_id: Optional[str] = None     # the History tab's record of the last rename
-        self._busy = False
+        self._running = ""                         # the transfer that is renaming
+        self._last = ""                            # the last one that has (History can undo it...)
+        self._undone: Set[int] = set()             # (...and what of it was)
         self._loading = False
+        self._visible: List[RenameItem] = []        # those the "Only" box lets through
+        self._planning: Optional[CancelToken] = None    # a thread is working out the new names
+        self._turn = 0
         self._rule_error = ""
         self._restoring = True
         super().__init__(panel, ctx, state)
-        self._timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS, timeout=self._preview)
+        self._timer = QTimer(self, singleShot=True, interval=PREVIEW_DELAY_MS, timeout=lambda: self._preview())
         self._restoring = False
         self.reload()
 
@@ -236,6 +153,7 @@ class RenameTab(UtilityTab):
         self.undo_btn.clicked.connect(self.undo)
         self.header.buttons.addWidget(self.undo_btn)
         self._unsubs.append(self.ctx.bus.subscribe(Topics.HISTORY_CHANGED, lambda **_: self._history_changed()))
+        self._unsubs.append(self.ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._transfers_changed))
 
         # -- which items ------------------------------------------------------
         bar = QFrame(self, objectName="UtilityPanel")
@@ -270,32 +188,22 @@ class RenameTab(UtilityTab):
         split = QSplitter(Qt.Orientation.Vertical, self)
         split.setChildrenCollapsible(False)
         split.setHandleWidth(1)                      # a 1px line like everywhere else (Qt keeps a 5px grab area)
-        self.model = PreviewModel(self)
-        self.table = QTableView(self)
-        self.table.setModel(self.model)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 8)
-        h = self.table.horizontalHeader()
-        h.setHighlightSections(False)
-        # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the tick and
-        # the current name are always shown. Folder only when the files come from more than one.
-        self.columns = manage_columns(self.table, self.ctx, "rename", fixed=2, widths={0: 30, 1: 340, 2: 380})
-        path_columns(self.table, (3,))
-        self.columns.set_available(3, False)
-        QShortcut(QKeySequence(Qt.Key.Key_Space), self.table, activated=self._toggle_selected)
-        split.addWidget(self.table)
+        self.preview = PlanView(self.ctx, "rename", (RENAME, SKIP), line_of, ticks=(self._is_ticked, self._set_ticked), renames=True,
+                              parent=split)
+        self.preview.layout().setContentsMargins(12, 8, 12, 0)
+        self.preview.show_column(SIZE, False)
+        self.preview.ticked.connect(self._preview)
+        self.preview.menu_wanted.connect(self._menu)
+        self.table = self.preview.list
+        split.addWidget(self.preview)
 
-        scroll = QScrollArea(self)
+        scroll = QScrollArea(split)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         # Compact cards, Bulk Rename Utility style, in the order the rules apply.
-        self.cards = CardGrid([self._card_case(), self._card_replace(), self._card_remove(), self._card_move(),
-                               self._card_add(), self._card_numbering(), self._card_extension(), self._card_order()],
-                              scroll, on_reflow=self._fit_rules)
+        self.cards = CardGrid(scroll, on_reflow=self._fit_rules)
+        self.cards.show_cards([self._card_case(), self._card_replace(), self._card_remove(), self._card_move(),
+                               self._card_add(), self._card_numbering(), self._card_extension(), self._card_order()])
         scroll.setWidget(self.cards)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setMinimumHeight(120)
@@ -309,20 +217,13 @@ class RenameTab(UtilityTab):
         self._user_split = False
         body.addWidget(split, 1)
 
-        # -- footer --------------------------------------------------------------------------------
-        footer = QFrame(self, objectName="UtilityFooter")
-        frow = QHBoxLayout(footer)
-        frow.setContentsMargins(12, 6, 12, 6)
-        self.summary_label = ElidedLabel("", footer)
-        frow.addWidget(self.summary_label, 1)
-        reset = QPushButton("Reset rules", footer)
+        # -- what it comes to ---------------------------------------------------------------------------
+        self.bar = RunBar(self, (RENAME,))
+        reset = QPushButton("Reset rules", self.bar)
         reset.clicked.connect(self.reset_rules)
-        self.rename_btn = QPushButton("Rename", footer)
-        self.rename_btn.setDefault(True)
-        self.rename_btn.clicked.connect(self.apply)
-        frow.addWidget(reset)
-        frow.addWidget(self.rename_btn)
-        body.addWidget(footer)
+        self.bar.add(reset)
+        self.bar.run.connect(self.apply)
+        body.addWidget(self.bar)
 
     def _fit_rules(self) -> None:
         """The rules panel: exactly as tall as its cards (no scroll bar, no empty
@@ -333,7 +234,7 @@ class RenameTab(UtilityTab):
         total = self.split.height()
         if total <= 0:
             return
-        min_list = self.table.verticalHeader().defaultSectionSize() * 6 + self.table.horizontalHeader().height()
+        min_list = 6 * (self.table.fontMetrics().height() + 8) + self.preview.height() - self.table.viewport().height()
         rules = max(self.rules_scroll.minimumHeight(), min(need, total - min_list - self.split.handleWidth()))
         if self.split.sizes()[1] == rules:
             return
@@ -354,7 +255,7 @@ class RenameTab(UtilityTab):
 
     # -- rule cards ----------------------------------------------------------------------------------
     def _card(self, title: str):
-        box = QGroupBox(title, self)               # (the theme puts the title inside the card's frame)
+        box = self._box = QGroupBox(title, self.cards)      # (the theme puts the title inside the card's frame)
         form = QGridLayout(box)
         form.setContentsMargins(10, 2, 10, 10)
         form.setHorizontalSpacing(8)
@@ -363,20 +264,20 @@ class RenameTab(UtilityTab):
         return box, form
 
     def _text(self, attr: str, placeholder: str = "") -> QLineEdit:
-        w = QLineEdit(self, placeholderText=placeholder)
+        w = QLineEdit(self._box, placeholderText=placeholder)
         w.setMinimumWidth(40)
         w.textChanged.connect(self.schedule_preview)
         self.rule_widgets[attr] = w
         return w
 
     def _check(self, attr: str, text: str) -> QCheckBox:
-        w = QCheckBox(text, self)
+        w = QCheckBox(text, self._box)
         w.toggled.connect(self.schedule_preview)
         self.rule_widgets[attr] = w
         return w
 
     def _number(self, attr: str, lo: int, hi: int, value: int = 0, special: str = "") -> QSpinBox:
-        w = QSpinBox(self, minimum=lo, maximum=hi, value=value)
+        w = QSpinBox(self._box, minimum=lo, maximum=hi, value=value)
         w.setMaximumWidth(72)
         if special:
             w.setSpecialValueText(special)                 # shown at the minimum, e.g. "off"
@@ -385,7 +286,7 @@ class RenameTab(UtilityTab):
         return w
 
     def _choice(self, attr: str, choices) -> QComboBox:
-        w = QComboBox(self)
+        w = QComboBox(self._box)
         for value, label in choices:
             w.addItem(label, value)
         w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -396,9 +297,9 @@ class RenameTab(UtilityTab):
 
     def _card_replace(self) -> QGroupBox:
         box, f = self._card("Replace")
-        f.addWidget(QLabel("Find"), 0, 0)
+        f.addWidget(QLabel("Find", box), 0, 0)
         f.addWidget(self._text("replace_find", "text to find"), 0, 1)
-        f.addWidget(QLabel("With"), 1, 0)
+        f.addWidget(QLabel("With", box), 1, 0)
         f.addWidget(self._text("replace_with", "replacement (may be empty)"), 1, 1)
         f.addWidget(self._check("replace_case", "Match case"), 2, 1)
         regex = self._check("replace_regex", "Regular expression")
@@ -408,18 +309,18 @@ class RenameTab(UtilityTab):
 
     def _card_remove(self) -> QGroupBox:
         box, f = self._card("Remove")
-        f.addWidget(QLabel("First"), 0, 0)
+        f.addWidget(QLabel("First", box), 0, 0)
         f.addWidget(self._number("remove_first", 0, 999, 0, "–"), 0, 1)
-        f.addWidget(QLabel("Last"), 0, 2)
+        f.addWidget(QLabel("Last", box), 0, 2)
         f.addWidget(self._number("remove_last", 0, 999, 0, "–"), 0, 3)
-        f.addWidget(QLabel("From"), 1, 0)
+        f.addWidget(QLabel("From", box), 1, 0)
         f.addWidget(self._number("remove_from", 0, 999, 0, "–"), 1, 1)
-        f.addWidget(QLabel("To"), 1, 2)
+        f.addWidget(QLabel("To", box), 1, 2)
         f.addWidget(self._number("remove_to", 0, 999, 0, "–"), 1, 3)
-        f.addWidget(QLabel("Crop"), 2, 0)
+        f.addWidget(QLabel("Crop", box), 2, 0)
         f.addWidget(self._choice("crop_mode", [("none", "—"), ("before", "Before"), ("after", "After")]), 2, 1)
         f.addWidget(self._text("crop_text", "text"), 2, 2, 1, 2)
-        f.addWidget(QLabel("Chars"), 3, 0)
+        f.addWidget(QLabel("Chars", box), 3, 0)
         f.addWidget(self._text("remove_chars", "e.g. _-()"), 3, 1, 1, 3)
         f.addWidget(self._check("remove_digits", "Digits"), 4, 0, 1, 2)
         f.addWidget(self._check("remove_trim", "Trim ends"), 4, 2, 1, 2)
@@ -428,13 +329,13 @@ class RenameTab(UtilityTab):
 
     def _card_add(self) -> QGroupBox:
         box, f = self._card("Add")
-        f.addWidget(QLabel("Prefix"), 0, 0)
+        f.addWidget(QLabel("Prefix", box), 0, 0)
         f.addWidget(self._text("add_prefix", "at the start"), 0, 1, 1, 3)
-        f.addWidget(QLabel("Insert"), 1, 0)
+        f.addWidget(QLabel("Insert", box), 1, 0)
         f.addWidget(self._text("add_insert", "text"), 1, 1)
-        f.addWidget(QLabel("at"), 1, 2)
+        f.addWidget(QLabel("at", box), 1, 2)
         f.addWidget(self._number("add_insert_pos", -99, 999, 1), 1, 3)
-        f.addWidget(QLabel("Suffix"), 2, 0)
+        f.addWidget(QLabel("Suffix", box), 2, 0)
         f.addWidget(self._text("add_suffix", "before the extension"), 2, 1, 1, 3)
         words = self._check("add_word_space", "Space between words")
         words.setToolTip("HolidayPhotoRome → Holiday Photo Rome")
@@ -446,20 +347,20 @@ class RenameTab(UtilityTab):
         f.addWidget(self._choice("move_mode", [("none", "—"), ("move", "Move"), ("copy", "Copy")]), 0, 0)
         f.addWidget(self._choice("move_what", [("first", "first"), ("last", "last")]), 0, 1)
         f.addWidget(self._number("move_count", 0, 999, 0, "N"), 0, 2)
-        f.addWidget(QLabel("chars to"), 1, 0)
+        f.addWidget(QLabel("chars to", box), 1, 0)
         f.addWidget(self._choice("move_to", [("end", "the end"), ("start", "the start"), ("position", "pos.")]), 1, 1)
         f.addWidget(self._number("move_pos", -99, 999, 1), 1, 2)
-        f.addWidget(QLabel("Separator"), 2, 0)
+        f.addWidget(QLabel("Separator", box), 2, 0)
         f.addWidget(self._text("move_sep", "e.g.  - "), 2, 1, 1, 2)
         return box
 
     def _card_case(self) -> QGroupBox:
         box, f = self._card("Case && Name")
-        f.addWidget(QLabel("Case"), 0, 0)
+        f.addWidget(QLabel("Case", box), 0, 0)
         f.addWidget(self._choice("case_mode", [("same", "Same"), ("lower", "lower case"), ("upper", "UPPER CASE"),
                                                ("title", "Title Case"), ("sentence", "Sentence case"),
                                                ("invert", "iNVERT cASE")]), 0, 1, 1, 2)
-        f.addWidget(QLabel("Name"), 1, 0)
+        f.addWidget(QLabel("Name", box), 1, 0)
         f.addWidget(self._choice("name_mode", [("keep", "Keep"), ("remove", "Remove"), ("fixed", "Replace with"),
                                                ("reverse", "Reverse")]), 1, 1)
         f.addWidget(self._text("name_text", "new name"), 1, 2)
@@ -467,17 +368,17 @@ class RenameTab(UtilityTab):
 
     def _card_numbering(self) -> QGroupBox:
         box, f = self._card("Numbering")
-        f.addWidget(QLabel("Mode"), 0, 0)
+        f.addWidget(QLabel("Mode", box), 0, 0)
         f.addWidget(self._choice("num_mode", [("none", "—"), ("prefix", "Prefix"), ("suffix", "Suffix"),
                                               ("insert", "Insert at")]), 0, 1)
         f.addWidget(self._number("num_pos", -99, 999, 1), 0, 2)
-        f.addWidget(QLabel("Start"), 1, 0)
+        f.addWidget(QLabel("Start", box), 1, 0)
         f.addWidget(self._number("num_start", -99999, 999999, 1), 1, 1)
-        f.addWidget(QLabel("Step"), 1, 2)
+        f.addWidget(QLabel("Step", box), 1, 2)
         f.addWidget(self._number("num_step", -999, 999, 1), 1, 3)
-        f.addWidget(QLabel("Digits"), 2, 0)
+        f.addWidget(QLabel("Digits", box), 2, 0)
         f.addWidget(self._number("num_pad", 1, 10, 1), 2, 1)
-        f.addWidget(QLabel("Sep."), 2, 2)
+        f.addWidget(QLabel("Sep.", box), 2, 2)
         sep = self._text("num_sep", "")
         sep.setText(" ")
         f.addWidget(sep, 2, 3)
@@ -499,7 +400,7 @@ class RenameTab(UtilityTab):
                       "in this order: Name → Replace → Case →\n"
                       "Remove → Move → Add → Numbering → Extension.\n"
                       "Positions count from 1, negative from the end.\n"
-                      "Space ticks / unticks the selected rows.", self, objectName="Dim")
+                      "Space ticks / unticks the selected rows.", box, objectName="Dim")
         f.addWidget(hint, 0, 0)
         f.setRowStretch(1, 1)
         return box
@@ -569,12 +470,14 @@ class RenameTab(UtilityTab):
     # ==================================================================
     def reload(self) -> None:
         """Read the folder (or the given files) again, keeping the ticks."""
-        if self._restoring or self._busy:
+        if self._restoring or self._running:
             return
         if self.items:
             self._unticked = {i.path for i in self.items if not i.checked}
         self._loading = True
-        self.summary_label.setText("Reading…")
+        self._turn += 1
+        turn = self._turn                          # (it may be read again before the answer is there: the last one counts)
+        self.bar.say("Reading…")
         folder, files = self.folder, list(self.files)
         show = self.show_combo.currentData()
         recursive = self.sub_cb.isChecked()
@@ -619,10 +522,12 @@ class RenameTab(UtilityTab):
                         items.append(RenameItem(path, name, parent, is_dir))
             return items, taken
 
-        self.ctx.runner.submit(work, pool="io", on_done=self._loaded,
-                               on_error=lambda exc: self.summary_label.setText(f"Could not read: {exc}"))
+        self.ctx.runner.submit(work, pool="io", token=self.while_open, on_done=lambda result: self._loaded(turn, result),
+                               on_error=lambda exc: self.bar.say(f"Could not read: {exc}"))
 
-    def _loaded(self, result) -> None:
+    def _loaded(self, turn: int, result) -> None:
+        if turn != self._turn:
+            return
         items, taken = result
         self._loading = False
         if self._initial:                            # opened with a selection: only those are ticked
@@ -635,15 +540,14 @@ class RenameTab(UtilityTab):
         self.items = items
         self._taken = taken
         self._apply_mask(preview=False)
-        self.model.show_folder = self.folder is None or self.sub_cb.isChecked()
-        self.columns.set_available(3, self.model.show_folder)
+        self.preview.show_column(WHERE, self.folder is None or self.sub_cb.isChecked())
         self._preview()
 
     def _apply_mask(self, preview: bool = True) -> None:
         """"Only" box: untick (and hide) items whose names don't match the patterns."""
-        patterns = [p.strip() for p in self.mask_edit.text().replace(",", ";").split(";") if p.strip()]
-        self._visible = [i for i in self.items
-                         if not patterns or any(fnmatch.fnmatch(i.name.lower(), p.lower()) for p in patterns)]
+        patterns = [translate(p.strip().lower()) for p in self.mask_edit.text().replace(",", ";").split(";") if p.strip()]
+        fits = re.compile("|".join(patterns)).match
+        self._visible = [i for i in self.items if fits(i.name.lower())] if patterns else self.items
         if preview:
             self._preview()
 
@@ -654,136 +558,148 @@ class RenameTab(UtilityTab):
         if not self._restoring:
             self._timer.start()
 
-    def _preview(self) -> None:
-        rules = self.read_rules()
-        items = getattr(self, "_visible", self.items)
-        taken = self._taken
-        try:
-            self.rows = plan(items, rules, exists=lambda parent, name: name in taken.get(parent, ()))
-            self._rule_error = ""
-        except Exception as exc:                 # noqa: BLE001 - a half-typed regex
-            self._rule_error = f"Replace: not a valid regular expression ({exc})"
-            self.rows = [PlanRow(i, i.name, "same") for i in items]
-        self.model.set_rows(self.rows)
+    def _preview(self, at_once: bool = False) -> None:
+        """Work out the new names and show them: for a long list in a worker thread, unless they are needed ``at_once``."""
+        self._timer.stop()
+        if self._planning is not None:
+            self._planning.cancel()
+            self._planning = None
+        rules, items, taken, arranged = self.read_rules(), self._visible, self._taken, self.preview.arranged
+
+        def work() -> Tuple[List[PlanRow], Folder, str]:
+            wrong = ""
+            try:
+                rows = plan(items, rules, exists=lambda parent, name: name in taken.get(parent, ()))
+            except Exception as exc:             # noqa: BLE001 - a half-typed regex
+                wrong = f"Replace: not a valid regular expression ({exc})"
+                rows = [PlanRow(i, i.name, "same") for i in items]
+            return rows, arranged([("", rows)]), wrong
+
+        if at_once or len(items) <= AT_ONCE:
+            self._show(work())
+        else:
+            self._planning = CancelToken()
+            self.ctx.runner.submit(work, pool="misc", token=self._planning, on_done=self._show)
+
+    def _show(self, planned: Tuple[List[PlanRow], Folder, str]) -> None:
+        self._planning = None
+        self.rows, top, self._rule_error = planned
+        self.preview.show_plan(top)
         self._update_summary()
         self.updated()
 
     def _update_summary(self) -> None:
         total = len(self.rows)
-        renames = sum(1 for r in self.rows if r.status == "rename")
         errors = sum(1 for r in self.rows if r.status == "error")
-        ticked = sum(1 for r in self.rows if r.status != "skip")
-        if self._rule_error:
-            text = self._rule_error
-        elif not total:
-            text = "Nothing to rename here" if not self._loading else "Reading…"
+        if self._running:
+            self.bar.say("Renaming…")
+        elif self._rule_error or not total:
+            self.bar.say(self._rule_error or ("Reading…" if self._loading else "Nothing to rename here"))
         else:
-            text = f"{renames:,} of {plural(ticked, 'ticked item')} will be renamed"
-            if errors:
-                text += f"  ·  {errors} can't be renamed (shown in red - point at one to see why) and will be left as they are"
-        self.summary_label.setText(text)
-        self.rename_btn.setText(f"Rename {plural(renames, 'item')}" if renames else "Rename")
-        self.rename_btn.setEnabled(renames > 0 and not self._busy and not self._rule_error)
+            self.bar.show_counts(self.preview.counts, more="those in red can't be renamed, and say why" if errors else "")
         where = self.folder if self.folder else f"{len(self.files):,} chosen items"
         self.header.set_subtitle(f"in {where}  ·  {total:,} items" if self.folder else where)
 
     # ==================================================================
     # Ticking
     # ==================================================================
+    @staticmethod
+    def _is_ticked(row: PlanRow) -> bool:
+        return row.item.checked
+
+    @staticmethod
+    def _set_ticked(row: PlanRow, on: bool) -> None:
+        row.item.checked = on
+
     def tick(self, how: str) -> None:
-        selected = {self.model.rows[i.row()].item.path for i in self.table.selectionModel().selectedRows()}
-        for row in self.model.rows:
-            if how == "all":
-                row.item.checked = True
-            elif how == "none":
-                row.item.checked = False
-            elif how == "invert":
-                row.item.checked = not row.item.checked
-            elif how == "selected":
-                row.item.checked = row.item.path in selected
+        selected = {id(row) for row in self.preview.selected()} if how == "selected" else ()
+        for row in self.rows:
+            row.item.checked = {"all": True, "none": False, "invert": not row.item.checked}.get(how, id(row) in selected)
         self._preview()
 
-    def _toggle_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            return
-        new_state = not self.model.rows[rows[0].row()].item.checked
-        for index in rows:
-            self.model.rows[index.row()].item.checked = new_state
-        self._preview()
+    def _menu(self, rows: List[PlanRow], pos) -> None:
+        def tick(on: bool) -> None:
+            for row in rows:
+                row.item.checked = on
+            self._preview()
+
+        def own(menu) -> None:
+            add(menu, "Tick", lambda: tick(True), enabled=not all(row.item.checked for row in rows))
+            add(menu, "Untick", lambda: tick(False), enabled=any(row.item.checked for row in rows))
+            if self.folder is None:
+                add(menu, "Take off the list", lambda: self.take_off({row.item.path for row in rows}))
+        self.show_menu(pos, [file_row(row.item.path, row.item.is_dir) for row in rows], own)
+
+    def take_off(self, paths: Set[str]) -> None:
+        """Of a list of files: these aren't in it any more. Nothing happens to them."""
+        self.files = [path for path in self.files if path not in paths]
+        self.items = [item for item in self.items if item.path not in paths]
+        self._apply_mask()
 
     # ==================================================================
-    # Renaming
+    # Renaming: by the copy engine, like everything that changes files. It is in Transfers while it runs (which
+    # opens if that takes a while, or something fails), and History can undo it - so can the button here.
     # ==================================================================
     def apply(self) -> None:
-        pairs = []
-        for row in self.rows:
-            if row.status == "rename":
-                fs = self.ctx.vfs.resolve(row.item.path)
-                pairs.append((row.item.path, fs.join(row.item.parent, row.new)))
-        if pairs:
-            self._run(pairs, undo=False)
-
-    def undo(self) -> None:
-        if self._undo:
-            self._run(undo_pairs(self._undo), undo=True)
-
-    def _run(self, pairs, undo: bool) -> None:
-        self._busy = True
-        self.rename_btn.setEnabled(False)
-        self.undo_btn.setEnabled(False)
-        self.summary_label.setText(("Undoing" if undo else "Renaming") + f" {len(pairs):,} items…")
-        vfs = self.ctx.vfs
-        self.ctx.runner.submit(lambda: rename_all(vfs, pairs), pool="ops",
-                               on_done=lambda res: self._renamed(res, undo),
-                               on_error=lambda exc: self._renamed(None, undo, exc))
-
-    def _renamed(self, result, undo: bool, exc: Optional[BaseException] = None) -> None:
-        self._busy = False
-        if result is None:
-            self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=f"Rename failed: {exc}", level="error")
-            self.reload()
+        if self._timer.isActive() or self._planning is not None:
+            self._preview(at_once=True)            # (a letter was typed a moment ago: what is in the rules now counts)
+        rows = [row for row in self.rows if row.status == "rename"]
+        if not rows or self._running:
             return
-        if undo:
-            if self._history_id:
-                self.ctx.history.mark_undone_pairs(self._history_id, undo_pairs(result.done))
-            self._history_id = None
-        elif result.done:
-            dirs = {i.path for i in self.items if i.is_dir}
-            rec = self.ctx.history.record("rename", [{"src": old, "dst": new, "dir": old in dirs}
-                                                     for old, new in result.done], source="Rename tab")
-            self._history_id = rec.id if rec else None
-        self._undo = [] if undo else list(result.done)
-        moved = dict(result.done)
-        if self.files:                                         # list mode: follow the files to their new names
-            self.files = [moved.get(p, p) for p in self.files]
+        vfs, engine = self.ctx.vfs, self.ctx.transfers
+        pairs = [(row.item.path, vfs.resolve(row.item.path).join(row.item.parent, row.new)) for row in rows]
+        folders = {row.item.path for row in rows if row.item.is_dir}
+        places = sorted({row.item.parent for row in rows})
+        t = engine.start_plan("rename", f"in {name_of(places[0]) or places[0]}" if len(places) == 1 else f"in {len(places)} folders",
+                              places, lambda _t: rename_plan(engine, vfs, pairs, folders), verify=False)
+        self._running = t.id
+        self._show_undo()
+        self._update_summary()
+
+    def _transfers_changed(self, event: str, transfer) -> None:
+        if event != "finished" or transfer.id != self._running:
+            return
+        self._running = ""
+        done = {f.src: f.dst for f in transfer.files if f.state == MOVED}
+        if done:
+            self._last, self._undone = transfer.id, set()
+        self._show_undo()
+        self._follow(done)
+
+    def renamed(self, old: str, new: str) -> None:
+        self._follow({old: new})
+
+    def _follow(self, moved: Dict[str, str]) -> None:
+        """These have other names now: they stay in the list (when it is a list of files), ticked or not."""
+        self.files = [moved.get(p, p) for p in self.files]
         self._unticked = {moved.get(i.path, i.path) for i in self.items if not i.checked}
-        self.items = []                                        # (so reload() keeps the mapped ticks above)
-        parents = sorted({os.path.dirname(old) for old, _ in result.done} |
-                         {self.ctx.vfs.resolve(old).parent(old) or "" for old, _ in result.done})
-        self.ctx.bus.publish(Topics.FS_CHANGED, paths=[p for p in parents if p])
-        for old, new in result.done:
-            self.ctx.folder_colors.rename(old, new)
-            self.ctx.pins.rename(old, new)
-        done, failed = len(result.done), len(result.errors)
-        verb = "Undone" if undo else "Renamed"
-        text = f"{verb} {plural(done, 'item')}"
-        if failed:
-            text += f" - {failed} failed: " + "; ".join(f"{os.path.basename(p)}: {m}" for p, m in result.errors[:3])
-        self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=text, level="error" if failed else "info")
-        self.undo_btn.setEnabled(bool(self._undo))
-        self.undo_btn.setToolTip(f"Rename the {len(self._undo):,} items back" if self._undo else "")
+        self.items = []                                        # (so reload() keeps the ticks mapped above)
         self.reload()
 
+    def _record(self):
+        """What History has of the last rename, if anything of it can still be undone."""
+        return next((r for r in self.ctx.history.records() if r.about.get("transfer") == self._last), None) if self._last else None
+
+    def _show_undo(self) -> None:
+        record = self._record()
+        pending = len(record.pending()) if record is not None and not self._running else 0
+        self.undo_btn.setEnabled(pending > 0)
+        self.undo_btn.setToolTip(f"Rename the {plural(pending, 'item')} back" if pending else "")
+
+    def undo(self) -> None:
+        record = self._record()
+        if record is not None:
+            self.ctx.commands.undo_history([record.id])
+
     def _history_changed(self) -> None:
-        """Undone from the History tab (or history cleared): our Undo button no longer applies."""
-        if self._undo and not self._busy:
-            rec = self.ctx.history.get(self._history_id) if self._history_id else None
-            if rec is None or rec.partly_undone or rec.undone:
-                self._undo = []
-                self._history_id = None
-                self.undo_btn.setEnabled(False)
-                self.undo_btn.setToolTip("")
+        """Undone - here or in the History tab: the names are the old ones again."""
+        record = self._record()
+        if record is not None:
+            back = {n for n, it in enumerate(record.items) if it.get("undone")} - self._undone
+            if back:
+                self._undone |= back
+                self._follow({record.items[n]["dst"]: record.items[n]["src"] for n in back})
+        self._show_undo()
 
     # ==================================================================
     # Tab protocol
@@ -797,27 +713,29 @@ class RenameTab(UtilityTab):
 
     @property
     def path(self) -> str:
-        return self.folder or (os.path.dirname(self.files[0]) if self.files else home())
+        return self.folder or (folder_of(self.files[0]) if self.files else home())
 
     def watched_folders(self) -> List[str]:
         return [self.folder] if self.folder else []
 
     def on_folder_changed(self, folder: str) -> None:
-        if not self._busy and (folder == self.folder or (self.folder is None and folder in self._taken)):
+        if not self._running and (folder == self.folder or (self.folder is None and folder in self._taken)):
             self.reload()
 
     def refresh(self, soft: bool = True) -> None:
         self.reload()
 
     def summary(self) -> str:
-        return self.summary_label.text()
+        return self.bar.summary.text()
 
     def focus_view(self) -> None:
         self.table.setFocus()
 
     def selected_entries(self):
-        return []                                  # the table is not a file view (no copy/delete from here)
+        return []                                  # the table is not a file view (Delete there deletes nothing)
 
     def shutdown(self) -> None:
         self._timer.stop()
+        if self._planning is not None:
+            self._planning.cancel()
         super().shutdown()

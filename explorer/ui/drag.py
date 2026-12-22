@@ -24,7 +24,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLabel
 
 from ..services.drop_rules import DropRules, Plan
-from .models.file_model import INTERNAL_MIME, paths_from_mime
+from .system_clipboard import INTERNAL_MIME, paths_from_mime
 
 ACTIONS = {"copy": Qt.DropAction.CopyAction, "move": Qt.DropAction.MoveAction, "link": Qt.DropAction.LinkAction,
            "trash": Qt.DropAction.MoveAction, "tag": Qt.DropAction.LinkAction}
@@ -67,25 +67,27 @@ class DropSession:
     def plan(self, folder: Optional[str]) -> Plan:
         return self.rules.plan(folder, self.asked)
 
-    def aim(self, event, folder: Optional[str]) -> Plan:
-        """Answer a drag event: the cursor shows what letting go here would do."""
+    def _plan_for(self, event, folder: Optional[str]) -> Plan:
+        """What letting go in ``folder`` does. If that is nothing, the event is told so."""
         plan = self.plan(folder) if self._read(event) else Plan(None)
         if plan.op is None:
             event.setDropAction(Qt.DropAction.IgnoreAction)
             event.ignore()
-            return plan
-        action = ACTIONS[plan.op]
-        possible = event.possibleActions()
-        event.setDropAction(action if possible & action else Qt.DropAction.CopyAction)
-        event.accept()
+        return plan
+
+    def aim(self, event, folder: Optional[str]) -> Plan:
+        """Answer a drag event: the cursor shows what letting go here would do."""
+        plan = self._plan_for(event, folder)
+        if plan.op is not None:
+            action = ACTIONS[plan.op]
+            event.setDropAction(action if event.possibleActions() & action else Qt.DropAction.CopyAction)
+            event.accept()
         return plan
 
     def drop(self, event, folder: Optional[str]) -> bool:
         """Carry it out. False if nothing happens here."""
-        plan = self.plan(folder) if self._read(event) else Plan(None)
+        plan = self._plan_for(event, folder)
         if plan.op is None:
-            event.setDropAction(Qt.DropAction.IgnoreAction)
-            event.ignore()
             if plan.why:
                 self.ctx.commands.status(plan.why)
             return False

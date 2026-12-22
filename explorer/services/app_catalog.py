@@ -34,9 +34,9 @@ log = logging.getLogger(__name__)
 # The backends
 # ======================================================================
 class LinuxBackend:
-    """DesktopApps already keeps them in memory, and reading them takes milliseconds: no cache file."""
+    """DesktopApps already keeps them in memory, and reading them takes milliseconds."""
 
-    app_class = None
+    app_class = None             # (no cache file)
 
     def __init__(self, desktop_apps) -> None:
         self._apps = desktop_apps
@@ -124,12 +124,12 @@ def backend_for_this_system(desktop_apps=None):
 class AppCatalog:
     def __init__(self, backend, cache_file: Optional[str] = None) -> None:
         self.backend = backend
-        self._store = JsonStore(cache_file) if cache_file and getattr(backend, "app_class", None) else None
+        self._store = JsonStore(cache_file) if cache_file and backend.app_class else None
         self._apps: Optional[list] = None
         self._lock = threading.Lock()
 
     def known(self) -> Optional[list]:
-        if self._apps is None and hasattr(self.backend, "ready"):
+        if self._apps is None and self.backend.app_class is None:
             return self.backend.ready()
         if self._apps is None and self._store is not None:
             try:

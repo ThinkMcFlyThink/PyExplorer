@@ -2,7 +2,7 @@
 What makes each kind of file's thumbnail - one entry per kind (core/thumbnail_kinds.py lists the kinds
 for Settings: one switch each).
 
-    Maker(kind, exts, make, look="", slow=True, needs=None, keep=...)
+    Maker(kind, exts, make, look="", slow=True, needs=None, keep=..., reads=...)
 
 ``make(path, pixels, token)`` runs in a worker thread and returns the picture - a QImage, an encoded
 picture (bytes), the path of a picture file - or None when the file has none. ``pixels``: the size it
@@ -11,7 +11,8 @@ CancelToken, for tools.run(). It may raise: the file then shows its type's icon.
 
 ``look`` dresses it (looks.py), ``slow`` runs it apart from the quick ones (it never holds up a
 photo), ``needs`` says whether the programs it needs are there, ``keep(file_size)`` whether it is
-worth keeping on disk.
+worth keeping on disk, ``reads(ext)`` whether that kind of file can be read at all (asked in the
+worker thread, if finding out takes a while).
 
 Adding a format to a kind is a line in its maker; a new kind is a Maker here and a Kind there.
 """
@@ -23,7 +24,7 @@ from functools import lru_cache
 from typing import Any, Callable, Dict, FrozenSet, List
 
 from ...services.metadata import audio_covers, books, documents, media, raw_previews, tools
-from . import drawn, pictures
+from . import drawn, pdf_pages, pictures
 
 MAX_PICTURE_BYTES = 80 * 1024 * 1024       # bigger pictures aren't decoded (a 500 MB scan, a panorama)
 KEEP_PICTURES_FROM = 1024 * 1024           # photos smaller than this are quicker to read than a kept thumbnail
@@ -37,6 +38,10 @@ def _keep_all(_size: int) -> bool:
     return True
 
 
+def _reads_all(_ext: str) -> bool:
+    return True
+
+
 @dataclass(frozen=True)
 class Maker:
     kind: str
@@ -46,6 +51,7 @@ class Maker:
     slow: bool = True
     needs: Callable[[], bool] = _always
     keep: Callable[[int], bool] = _keep_all
+    reads: Callable[[str], bool] = _reads_all
 
 
 # -- the makers ----------------------------------------------------------------------------------------
@@ -84,15 +90,9 @@ def _book(path: str, pixels: int, token) -> Any:
 def _document(path: str, pixels: int, _token) -> Any:
     ext = path.rsplit(".", 1)[-1].lower()
     if ext in PDF_EXTS:
-        from ..info_providers import render_pdf_page
-        return render_pdf_page(path, fit=pixels)
+        return pdf_pages.first_page(path, fit=pixels)
     with open(path, "rb") as fh:
         return documents.saved_preview(fh, ext)
-
-
-def _has_pdf() -> bool:
-    from ..info_providers import _qtpdf
-    return bool(_qtpdf() or tools.which("pdftoppm"))
 
 
 PDF_EXTS = frozenset({"pdf", "ai"})
@@ -105,7 +105,7 @@ def makers() -> List[Maker]:
     """Every maker (built when first asked: which pictures can be read depends on Qt and Pillow)."""
     return [
         Maker("pictures", pictures.picture_exts(), _picture, slow=False,
-              keep=lambda size: size >= KEEP_PICTURES_FROM),
+              keep=lambda size: size >= KEEP_PICTURES_FROM, reads=pictures.can_read),
         Maker("raw", raw_previews.RAW_EXTS, _raw),
         Maker("videos", frozenset(media.VIDEO_EXTS), lambda path, px, token: media.video_thumbnail(path, px, token),
               look="film", needs=lambda: bool(tools.which("ffmpeg") and tools.which("ffprobe"))),
@@ -124,7 +124,7 @@ def by_extension(enabled: Callable[[str], bool]) -> Dict[str, Maker]:
         if not enabled(maker.kind) or not maker.needs():
             continue
         for ext in maker.exts:
-            if maker.kind == "documents" and ext in PDF_EXTS and not _has_pdf():
+            if maker.kind == "documents" and ext in PDF_EXTS and not pdf_pages.can_draw():
                 continue
             out.setdefault(ext, maker)
     return out
@@ -133,5 +133,5 @@ def by_extension(enabled: Callable[[str], bool]) -> Dict[str, Maker]:
 def abilities() -> str:
     """What can be read here, as words: files that gave no picture are tried again when this changes
     (FFmpeg installed, Pillow upgraded...)."""
-    return " ".join([*sorted(pictures.picture_exts()), *(p for p in ("ffmpeg", "ffprobe", "7z", "7za", "unrar", "pdftoppm")
-                                                         if tools.which(p)), f"qtpdf={_has_pdf()}"])
+    return " ".join([*pictures.abilities(), *(p for p in ("ffmpeg", "ffprobe", "7z", "7za", "unrar", "pdftoppm")
+                                                         if tools.which(p)), f"qtpdf={pdf_pages.can_draw()}"])

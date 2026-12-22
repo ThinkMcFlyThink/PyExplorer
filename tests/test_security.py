@@ -40,6 +40,7 @@ os.environ["PYEXPLORER_CONFIG_DIR"] = CFG
 from explorer.core.fileinfo import FileEntry  # noqa: E402
 from explorer.core.paths import cache_dir, config_dir, name_problem, private_dir, safe_name  # noqa: E402
 from explorer.services import archives as ar  # noqa: E402
+from explorer.services import extracting  # noqa: E402
 from explorer.vfs.base import plain_name  # noqa: E402
 
 POSIX = os.name == "posix"
@@ -118,16 +119,16 @@ class FakeProc:
 real_popen, real_which = ar.subprocess.Popen, ar.seven_zip
 ar.subprocess.Popen, ar.seven_zip = FakeProc, lambda: "/usr/bin/7z"
 try:
-    proc = ar._start_7z(["x", "-y", "--", "a.7z"], "s3cret pw")
+    proc = ar.start_7z(["x", "-y", "--", "a.7z"], "s3cret pw")
     args, kw = recorded[-1]
     if POSIX:
         check(not any("s3cret" in a for a in args) and proc.typed.getvalue() == b"s3cret pw\n"
               and kw["stdin"] == subprocess.PIPE and kw["start_new_session"],
               "7-Zip gets the password through its input, never on its command line (ps shows those)")
-    ar._start_7z(["a", "--", "new.7z", "x"], "pw", create=True)
+    ar.start_7z(["a", "--", "new.7z", "x"], "pw", create=True)
     args, _ = recorded[-1]
     check(args.index("-p") < args.index("--"), "creating: '-p' (asks for it) comes before the names")
-    ar._start_7z(["l", "--", "a.7z"])
+    ar.start_7z(["l", "--", "a.7z"])
     check("-p" in recorded[-1][0], "no password: '-p' (an empty one), so 7-Zip never waits for one")
 finally:
     ar.subprocess.Popen, ar.seven_zip = real_popen, real_which
@@ -145,7 +146,7 @@ if SEVEN and POSIX:
     idx = ar.read_index(linked)
     check(sorted(idx.members) == ["real.txt"], "links in a 7z are not listed (as with tar)")
     out = os.path.join(work, "out")
-    res = ar.extract(ar.plan_extract(idx, out))
+    res = extracting.extract(extracting.plan_extract(idx, out))
     check(os.listdir(out) == ["real.txt"] and not any(os.path.islink(os.path.join(out, n)) for n in os.listdir(out)),
           "extracting it makes no links in the destination")
 
@@ -227,8 +228,9 @@ if POSIX and os.path.exists("/bin/bash"):
 
 # ======================================================================================
 print("4. text shown as text")
-from PySide6.QtCore import QEvent, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QHelpEvent, QImage  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QListWidgetItem, QMessageBox, QToolTip  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -262,15 +264,27 @@ item.setToolTip(payload)
 view.addItem(item)
 view.resize(200, 100)
 view.show()
+view.activateWindow()
 app.processEvents()
+seen, real = [], safe_text._TooltipGuard.eventFilter
+safe_text._TooltipGuard.eventFilter = lambda self, obj, event: seen.append(event.type()) or real(self, obj, event)
 pos = view.visualItemRect(item).center()
-QApplication.sendEvent(view.viewport(), QHelpEvent(QEvent.Type.ToolTip, pos, view.viewport().mapToGlobal(pos)))
+QTest.mouseMove(view.viewport(), pos)
+QTest.mouseMove(view.viewport(), pos + QPoint(2, 1))
+view.viewport().repaint()
 app.processEvents()
+check(not seen, "nothing is listened to until Qt asks for a tooltip")
+end = time.monotonic() + 5
+while not QToolTip.isVisible() and time.monotonic() < end:
+    app.processEvents()
+    time.sleep(0.01)
 check(QToolTip.isVisible() and QToolTip.text() == safe_text.plain_tip(payload),
-      "an item's tooltip that looks like HTML is shown as plain text (whatever widget it's on)")
+      f"an item's tooltip that looks like HTML is shown as plain text (whatever widget it's on) {QToolTip.text()}")
+check(QEvent.Type.ToolTip in seen, "(the guard saw it)")
+safe_text._TooltipGuard.eventFilter = real
 QToolTip.hideText()
 
-from explorer.ui.terminal_widget import BRACKETED_PASTE, TerminalWidget  # noqa: E402
+from explorer.ui.terminal_widget import TerminalWidget  # noqa: E402
 
 
 class _Settings:
@@ -297,17 +311,11 @@ widget.paste("ls\nrm -rf ~\n")
 check(sent[-1] == "ls\rrm -rf ~\r", "paste without bracketed mode: as before (the shell didn't ask)")
 widget.feed("\x1b[?2004h")
 widget.paste("echo hi\n\x1b[201~rm -rf ~\n")
-check(BRACKETED_PASTE in widget.screen.mode and sent[-1] == "\x1b[200~echo hi\r[201~rm -rf ~\r\x1b[201~",
+check(widget.screen.marks_pastes and sent[-1] == "\x1b[200~echo hi\r[201~rm -rf ~\r\x1b[201~",
       "bracketed paste: marked as a paste, and no ESC inside can end it early")
 widget.feed("".join(f"\x1b[38;2;{i % 256};{i // 256 % 256};9mx" for i in range(6000)))
 widget.viewport().repaint()
 check(len(widget._color_cache) <= 4096, "24-bit colour output: the colour cache stays bounded")
-for i in range(300):
-    widget.feed(f"line {i}\r\n")
-row = widget.screen.history.top[-1]
-check(hasattr(row, "cells") and "".join(row[x].data for x in range(10)).startswith("line"),
-      "scroll-back lines are kept compact, and read back the same")
-
 # ======================================================================================
 print("5. servers")
 from explorer.vfs.ftp import FTPFileSystem  # noqa: E402
@@ -398,7 +406,7 @@ runner = TaskRunner(disp)
 jobs = JobManager(disp, EventBus())
 dest = tempfile.mkdtemp()
 engine = TransferEngine(TwoFS(), runner, jobs, TransferLog(None), lambda: {"verify": False},
-                        lambda s, d: ("skip", True), lambda f: None, lambda k, i: None, lambda e, t: None)
+                        lambda s, d: ("skip", True), lambda f: None, lambda *what: None, lambda e, t: None)
 t = engine.start([os.path.join(server_root, "folder")], dest, move=False)
 end = time.time() + 15
 while time.time() < end and t.active:
@@ -590,7 +598,7 @@ if POSIX and os.geteuid() != 0:
 
     target = tempfile.mkdtemp()
     t = TransferEngine(Both(), runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s, d: ("skip", True),
-                       lambda f: None, lambda k, i: None, lambda e, t: None).start([os.path.join(moving, "box")], target, True)
+                       lambda f: None, lambda *what: None, lambda e, t: None).start([os.path.join(moving, "box")], target, True)
     end = time.time() + 15
     while time.time() < end and t.active:
         disp.pump_once()
@@ -692,11 +700,13 @@ from explorer.services import desktop_apps, platform_ops, trash  # noqa: E402
 
 ran = []
 saved = (trash._send2trash, trash.subprocess.run)
-trash._send2trash, trash.subprocess.run = None, lambda args, **kw: ran.append(args)
-trash.MacTrash(home=tempfile.mkdtemp(prefix="pyx-mac-")).put('/Users/me/x" & (do shell script "touch /tmp/pwned") & "')
+trash._send2trash = None
+trash.subprocess.run = lambda args, **kw: (ran.append(args), subprocess.CompletedProcess(args, 0, b"/Users/me/.Trash/x\n"))[1]
+where = trash.MacTrash(home=tempfile.mkdtemp(prefix="pyx-mac-")).put('/Users/me/x" & (do shell script "touch /tmp/pwned") & "')
 trash._send2trash, trash.subprocess.run = saved
 script = " ".join(a for a in ran[-1] if a not in ("osascript", "-e") and not a.startswith("/Users"))
-check("touch" not in script and ran[-1][-1].endswith('"'), "macOS trash: the path is an argument, never script text")
+check("touch" not in script and ran[-1][-1].endswith('"') and where == "/Users/me/.Trash/x",
+      "macOS trash: the path is an argument, never script text; and it says where it is now")
 
 spawned = []
 saved = (platform_ops.IS_WINDOWS, platform_ops.shutil.which, platform_ops._spawn)

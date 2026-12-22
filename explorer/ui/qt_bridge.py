@@ -38,12 +38,13 @@ class QtDispatcher(UIDispatcher):
         self._waker.wake.connect(self._on_wake, Qt.ConnectionType.QueuedConnection)
 
     def start(self) -> None:
-        self._running = True
+        self._running, self._closed = True, False
         self._arm()                         # run anything posted before start()
 
     def post(self, fn, *args, **kwargs) -> None:
-        self._queue.put((fn, args, kwargs))
-        self._arm()
+        if not self._closed:
+            self._queue.put((fn, args, kwargs))
+            self._arm()
 
     def _arm(self) -> None:
         with self._lock:

@@ -70,7 +70,7 @@ class ArchiveFileSystem(FileSystem):
     can_watch = True
     can_trash = False
     read_only = True
-    open_via_temp = True          # apps get a temporary copy of a file inside (services/remote_open.py)
+    open_via_temp = True
     sep = "/"
 
     def __init__(self, local: Optional[FileSystem] = None) -> None:

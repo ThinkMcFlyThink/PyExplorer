@@ -181,7 +181,6 @@ print("the system's icons are read once, not on every repaint")
 # Windows doesn't keep the icons of programs (each has its own), so asking for one reads it
 # out of the file again. The Badges column shows OneDrive's own icon on every OneDrive file,
 # and a folder can hold programs: both were read again on every frame (a laggy drag box).
-from PySide6.QtCore import QSize  # noqa: E402
 from PySide6.QtGui import QIcon, QIconEngine, QPixmap  # noqa: E402
 reads = []
 

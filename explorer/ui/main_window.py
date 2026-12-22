@@ -21,18 +21,18 @@ from __future__ import annotations
 
 import base64
 import logging
+from functools import cached_property
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtWidgets import QDockWidget, QHBoxLayout, QLabel, QMainWindow, QWidget
 
 from .. import APP_NAME
 from ..core.events import Topics
+from .goes_first import GoesFirst
 from .menubar import build_menubar
 from .panel_area import PanelArea
 from .sidebar import Sidebar
 from .statusbar import StatusBar
-from .info_panel import InfoPanel
-from .terminal_pane import TerminalPane
 from .toolbar import MainToolbar
 
 log = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class _DockTitle(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
 
-class MainWindow(QMainWindow):
+class MainWindow(GoesFirst, QMainWindow):
     def __init__(self, ctx) -> None:
         super().__init__()
         self.ctx = ctx
@@ -90,20 +90,12 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.sidebar_dock)
         self.resizeDocks([self.sidebar_dock], [230], Qt.Orientation.Horizontal)
 
-        self.terminal = TerminalPane(ctx)
-        self.terminal_dock = QDockWidget("Terminal", self, objectName="TerminalDock")
-        self.terminal_dock.setWidget(self.terminal)
-        self.terminal.layout().removeWidget(self.terminal.bar)
-        self.terminal_dock.setTitleBarWidget(self.terminal.bar)  # its own bar is its title: drag it
+        self.terminal_dock = QDockWidget("Terminal", self, objectName="TerminalDock")      # (empty: see terminal)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.terminal_dock)
         self.resizeDocks([self.terminal_dock], [240], Qt.Orientation.Vertical)
         self.terminal_dock.hide()
 
-        self.info = InfoPanel(ctx)
         self.info_dock = QDockWidget("Info", self, objectName="InfoDock")
-        self.info_dock.setWidget(self.info)
-        self.info.layout().removeWidget(self.info.bar)
-        self.info_dock.setTitleBarWidget(self.info.bar)          # its own bar is its title: drag it
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
         self.resizeDocks([self.info_dock], [310], Qt.Orientation.Horizontal)
         self.info_dock.hide()
@@ -112,6 +104,30 @@ class MainWindow(QMainWindow):
         self.apply_docks()
         self._unsubs = [ctx.bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, self._on_location)]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
+
+    # -- the panes that start closed: each is made when it is first shown ------------
+    @cached_property
+    def terminal(self):
+        from .terminal_pane import TerminalPane                  # (its terminal emulator alone takes 20 ms to load)
+        return self._into(self.terminal_dock, TerminalPane(self.ctx, self.terminal_dock))
+
+    @cached_property
+    def info(self):
+        from .info_panel import InfoPanel
+        return self._into(self.info_dock, InfoPanel(self.ctx, self.info_dock))
+
+    @staticmethod
+    def _into(dock: QDockWidget, pane):
+        dock.setWidget(pane)
+        pane.layout().removeWidget(pane.bar)
+        dock.setTitleBarWidget(pane.bar)                         # (its own bar is its title: drag it)
+        return pane
+
+    def shutdown(self) -> None:
+        """Quitting: the shell ends, and any ffprobe / 7z the Info panel is waiting for."""
+        for name in ("terminal", "info"):
+            if name in self.__dict__:
+                getattr(self, name).shutdown()
 
     # -- built after actions exist (they need ctx.main) --------------------------
     def build_chrome(self) -> None:
@@ -155,7 +171,7 @@ class MainWindow(QMainWindow):
 
     def _on_location(self, path: str = "", tab=None, **_) -> None:
         """The window title names the current folder (handy in the taskbar and window switcher)."""
-        title = getattr(tab, "title", "") if tab is not None else ""
+        title = tab.title if tab is not None else ""
         self.setWindowTitle(f"{title} — {APP_NAME}" if title else APP_NAME)
         if self.ctx.actions is not None:
             self.ctx.actions.sync_checks()               # (some are of the tab: "Changes only")
@@ -166,32 +182,26 @@ class MainWindow(QMainWindow):
         return self.terminal_dock.isVisible()
 
     def set_terminal_visible(self, visible: bool) -> None:
-        self.terminal_dock.setVisible(visible)
-        if visible:
-            self.terminal.on_shown()
-        else:
-            self.terminal.on_hidden()
-            tab = self.ctx.commands.active_tab()
-            if tab:
-                tab.focus_view()
-        self.ctx.settings.set("terminal.visible", visible)
-        self.ctx.actions.sync_checks()
+        self._show_pane(self.terminal_dock, self.terminal, "terminal.visible", visible)
 
     @property
     def info_visible(self) -> bool:
         return self.info_dock.isVisible()
 
     def set_info_visible(self, visible: bool) -> None:
-        """While hidden, the info panel does no work at all (see ui/info_panel.py)."""
-        self.info_dock.setVisible(visible)
+        self._show_pane(self.info_dock, self.info, "info_panel.visible", visible)
+
+    def _show_pane(self, dock: QDockWidget, pane, setting: str, visible: bool) -> None:
+        """While hidden, a pane does no work at all (ui/info_panel.py, ui/terminal_pane.py)."""
+        dock.setVisible(visible)
         if visible:
-            self.info.on_shown()
+            pane.on_shown()
         else:
-            self.info.on_hidden()
+            pane.on_hidden()
             tab = self.ctx.commands.active_tab()
             if tab:
                 tab.focus_view()
-        self.ctx.settings.set("info_panel.visible", visible)
+        self.ctx.settings.set(setting, visible)
         self.ctx.actions.sync_checks()
 
     @property

@@ -14,6 +14,7 @@ Linux only. Needs bubblewrap, ffmpeg, git, Pillow, and about 3 GB in the tempora
 """
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -109,8 +110,8 @@ def main(names: list) -> int:
 
         wanted = names or list(SHOTS)
         # The ones that change files go last, one after the other (and the trash after all that need the files).
-        writers = [n for n in ("transfers", "history", "pods", "sync", "checksums", "tags", "groups", "archive-edit", "git", "trash")
-                   if n in wanted]
+        writers = [n for n in ("transfers", "history", "pods", "sync", "sync-running", "checksums", "tags", "groups", "archive-edit",
+                               "git", "trash") if n in wanted]
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(take, [n for n in wanted if n not in writers]))
         for name in writers:
@@ -479,30 +480,38 @@ def duplicates_files(ctx, spin):
     return w
 
 
+def put(root: str, rel: str, size: int, days: float) -> None:
+    """A file of this size, this many days old. (A large one is only reserved on the disk.)"""
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(os.urandom(min(size, 3_000_000)))
+        if size > 3_000_000:
+            os.posix_fallocate(fh.fileno(), 0, size)
+    os.utime(path, (time.time() - days * 86400,) * 2)
+
+
+def _in_step(ctx, spin, mine: str, copy: str, files):
+    """The Sync window for a folder with these files and its copy, which it has made the same once."""
+    for rel, size, days in files:
+        put(mine, rel, size, days)
+    shutil.copytree(mine, copy)
+    ctx.commands.open_sync([mine, copy])
+    w, tab = window(ctx, spin, (1440, 800))
+    spin(lambda: tab.found is not None)
+    tab.synchronise()                                # (from now on it knows what they held)
+    spin(lambda: not tab._running)
+    return w, tab
+
+
 @shot
 def sync(ctx, spin):
     """A folder and its copy on the backup drive, the same once; since then both were changed."""
     mine, copy = f"{HOME}/Work", f"{BACKUP}/Work"
-    now = time.time()
-
-    def put(root, rel, size, days):
-        path = os.path.join(root, rel)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(os.urandom(size))
-        os.utime(path, (now - days * 86400,) * 2)
-    for rel, size, days in (("Documents/Budget 2026.xlsx", 84_000, 21), ("Documents/Contract.pdf", 1_400_000, 284),
-                            ("Documents/First draft.docx", 46_000, 190), ("Documents/Meeting notes.md", 12_000, 18),
-                            ("Photos/front.png", 2_200_000, 78), ("Photos/Harbour.jpg", 1_900_000, 78), ("Website/app.js", 210_000, 29),
-                            ("Website/index.html", 14_000, 29), ("Website/style.css", 42_000, 80), ("Plans.txt", 4_000, 340)):
-        put(mine, rel, size, days)
-    shutil.copytree(mine, copy)
-    ctx.main.resize(1440, 800)
-    ctx.commands.open_sync([mine, copy])
-    tab = ctx.commands.active_tab()
-    spin(lambda: tab.found is not None)
-    tab.synchronise()                                # (from now on it knows what they held)
-    spin(lambda: not tab._running)
+    w, tab = _in_step(ctx, spin, mine, copy, (
+        ("Documents/Budget 2026.xlsx", 84_000, 21), ("Documents/Contract.pdf", 1_400_000, 284), ("Documents/First draft.docx", 46_000, 190),
+        ("Documents/Meeting notes.md", 12_000, 18), ("Photos/front.png", 2_200_000, 78), ("Photos/Harbour.jpg", 1_900_000, 78),
+        ("Website/app.js", 210_000, 29), ("Website/index.html", 14_000, 29), ("Website/style.css", 42_000, 80), ("Plans.txt", 4_000, 340)))
     put(mine, "Documents/Budget 2026.xlsx", 91_000, 4)
     put(mine, "Documents/Meeting notes.md", 14_000, 5)
     put(copy, "Documents/Meeting notes.md", 13_000, 3)
@@ -516,8 +525,75 @@ def sync(ctx, spin):
     tab.start()
     spin(lambda: not tab._scanning)
     spin(timeout=0.8)
-    ctx.commands.status("")
-    return ctx.main
+    return w
+
+
+@shot
+def sync_running(ctx, spin):
+    """A sync at work: some of it is done, a film is being copied."""
+    from explorer.services.old_versions import NOWHERE
+    mine, copy = f"{HOME}/Harbour film", f"{BACKUP}/Harbour film"
+    ctx.settings.set("sync.old", NOWHERE)            # (not to the trash: that has a picture of its own)
+    w, tab = _in_step(ctx, spin, mine, copy, (
+        ("Footage/Rough cut.mp4", 2_900_000, 40), ("Music/Theme, second try.flac", 2_600_000, 60), ("Script/Script.docx", 61_000, 30),
+        ("Script/Shot list.xlsx", 22_000, 30), ("Stills/Poster.png", 2_800_000, 44)))
+    for name, size, days in (("Fishing boats.mp4", 96_000_000, 3), ("Harbour at dawn.mp4", 310_000_000, 2), ("Old lighthouse.mp4", 180_000_000, 2)):
+        put(mine, f"Footage/{name}", size, days)
+    os.remove(f"{mine}/Footage/Rough cut.mp4")
+    os.rename(f"{mine}/Music/Theme, second try.flac", f"{mine}/Music/Theme.flac")
+    put(mine, "Script/Script.docx", 64_000, 1)
+    put(copy, "Script/Shot list.xlsx", 23_000, 1)
+    for i, name in enumerate(("Boats.jpg", "Gulls.jpg", "Pier at noon.jpg")):
+        put(copy, f"Stills/{name}", 2_100_000 + i * 170_000, 4)
+    tab.start()
+    spin(lambda: not tab._scanning and tab.found is not None)
+    engine, at_once = ctx.transfers, ctx.transfers.checkpoint
+
+    def like_a_disk(t) -> None:                      # (the pieces of a large file, at some 150 MB a second)
+        time.sleep(0.024 + 0.006 * math.sin(time.time() * 2.3))
+        at_once(t)
+    engine.checkpoint = like_a_disk
+    t = tab.synchronise()
+    spin(lambda: any(f.rel.endswith("dawn.mp4") and f.state == "copying" and f.part > 0.6 for f in t.files))
+    pixmap = w.grab()
+    engine.checkpoint = at_once
+    engine.cancel(t)
+    return pixmap
+
+
+@shot
+def send_to(ctx, spin):
+    """The menu every list of files has, here in Disk usage, with Send to opened."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPainter
+    from explorer.services import pod_links
+    from explorer.ui.context_menu import build_item_menu
+    from explorer.ui.file_rows import file_row
+    for name in ("Holiday film", "To the club"):
+        ctx.pods.add(pod_links.create_pod(tempfile.gettempdir(), name))
+    ctx.commands.open_disk_usage(HOME)
+    w, tab = window(ctx, spin, (1240, 820))
+    spin(lambda: tab.scan is not None and not tab._scanning)
+    tab.largest.parentWidget().parentWidget().setCurrentIndex(1)
+    spin(timeout=0.4)
+    rows = [tab.largest.topLevelItem(i) for i in range(tab.largest.topLevelItemCount())]
+    films = [row for row in rows if row.text(0).endswith((".mp4", ".mkv"))][:4]
+    for row in films:
+        row.setSelected(True)
+    menu = build_item_menu(ctx, tab, [file_row(os.path.join(row.text(2), row.text(0))) for row in films])
+    line = next(a for a in menu.actions() if a.text() == "Send to")
+    menu.popup(QPoint(0, 0))
+    menu.setActiveAction(line)
+    spin(timeout=0.4)
+    at = tab.largest.viewport().mapTo(w, tab.largest.visualItemRect(films[1]).center())
+    at.setX(at.x() - 330)
+    out = w.grab()
+    painter = QPainter(out)
+    beside = at + QPoint(menu.width() - 3, menu.actionGeometry(line).top())
+    for widget, place in ((menu, at), (line.menu(), beside)):
+        painter.drawPixmap(place, widget.grab())
+    painter.end()
+    return out
 
 
 @shot
@@ -686,7 +762,7 @@ def extract(ctx, spin):
     dialog = ExtractDialog(ctx, f"{HOME}/Downloads/website-backup.zip", None, "", here)
     dialog.resize(820, 640)
     dialog.show()
-    spin(lambda: dialog.plan is not None and dialog.extract_btn.isEnabled())
+    spin(lambda: dialog.bar.button.isEnabled())
     dialog.into_check.setChecked(False)
     spin(timeout=1.0)
     return dialog

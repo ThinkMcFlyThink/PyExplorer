@@ -5,14 +5,14 @@ ArchiveOps - what the menus and double-clicks do with archives.
     extract_here(paths)            smart: one top-level item -> next to the archive; several -> "<name>/"
     extract_to_folder(paths)       always into "<name>/" next to the archive
     extract_dialog(path, ...)      the Extract dialog: destination, options and a preview of the result
-    run_extract(plan, ...)         carry out a plan in the background (status bar / Activity show it)
+    run_extract(what, ...)         carry it out, as a transfer
     quick_compress(paths)          "Compress to <name>.zip" with the default format, no questions
     compress_dialog(paths)         the Compress panel (ui/compress/), prefilled
     add, remove, rename, make, move_inside      changing an archive that is open like a folder
 
-The work runs as jobs (core/tasks.JobManager), so it has a progress bar and
-Cancel in the status bar and the Activity tab, and new items go into the
-History tab (Undo removes them; nothing that existed before is touched).
+Extracting is a transfer like any other (services/extracting.py): it is listed in
+Transfers, and History can undo it. Making and changing archives runs as jobs
+(core/tasks.JobManager), with a progress bar and Cancel in the status bar and Activity.
 """
 from __future__ import annotations
 
@@ -23,10 +23,11 @@ from typing import Callable, List, Optional
 
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
-from ..core.formatting import human_size, plural
+from ..core.formatting import human_size, plural, reason
 from ..core.paths import name_of, numbered, outermost, safe_name
 from ..core.tasks import Cancelled
-from ..services import archive_edit, archives
+from ..core.transfer_model import Transfer
+from ..services import archive_edit, archives, extracting
 from ..services.platform_ops import temp_download_dir
 from ..services.safe_replace import unique_name
 from ..vfs.archive import READ_ONLY, archive_uri, is_archive_path, split_uri
@@ -40,8 +41,7 @@ class ArchiveOps:
     # -- what is an archive ------------------------------------------------------
     def is_archive(self, entry: FileEntry) -> bool:
         """A file PyExplorer can open as a folder (on this computer; not inside another archive)."""
-        return (not entry.is_dir and self.ctx.vfs.resolve(entry.path).is_local
-                and bool(archives.kind_of(entry.name)))
+        return not entry.is_dir and bool(archives.kind_of(entry.name)) and self.ctx.vfs.resolve(entry.path).is_local
 
     def opens_as_folder(self, entry: FileEntry) -> bool:
         """Should a double-click browse it? (Settings -> Archives -> Double-click.)"""
@@ -52,7 +52,7 @@ class ArchiveOps:
     def browse(self, path: str, tab=None, new_tab: bool = False) -> None:
         tab = tab or self.ctx.commands.active_tab()
         uri = archive_uri(path)
-        if tab is None or new_tab or getattr(tab, "is_utility", False):
+        if tab is None or new_tab or tab.is_utility:
             panel = tab.panel if tab is not None else self.ctx.main.panel_area.active_panel
             panel.open_tab(uri, activate=not new_tab)
         else:
@@ -80,9 +80,9 @@ class ArchiveOps:
                 else:
                     name = archives.stem(os.path.basename(path))
                     dest = os.path.join(folder, unique_name(self.ctx.vfs.local, folder, name, True))
-                return archives.plan_extract(index, dest, policy=archives.ASK)
+                return extracting.plan_extract(index, dest)
 
-            self.ctx.runner.submit(work, pool="misc", on_done=lambda plan: self.run_extract(plan),
+            self.ctx.runner.submit(work, pool="misc", on_done=self.run_extract,
                                    on_error=lambda exc, p=path: self._status(
                                        f"Can't extract {os.path.basename(p)}: {exc}", "error"))
 
@@ -91,7 +91,7 @@ class ArchiveOps:
         """The Extract dialog for the archive ``path`` (all of it, or ``roots`` inside ``base``)."""
         from .extract_dialog import ExtractDialog
         dialog = ExtractDialog(self.ctx, path, roots, base, dest or self._default_dest(path))
-        dialog.accepted_plan.connect(lambda plan, password: self.run_extract(plan, password))
+        dialog.chosen.connect(self.run_extract)
         dialog.show()
         dialog.raise_()
 
@@ -111,65 +111,22 @@ class ArchiveOps:
         roots = outermost(split_uri(e.path)[1] for e in entries)
         self.extract_dialog(archive, roots, base, os.path.dirname(archive))
 
-    def run_extract(self, plan: archives.Plan, password: str = "",
-                    on_done: Optional[Callable[[archives.Result], None]] = None) -> None:
+    def run_extract(self, what: extracting.Extraction, password: str = "") -> Transfer:
+        """Carry it out, as a transfer: in Transfers while it runs, in History to be undone."""
         ctx = self.ctx
-        name = os.path.basename(plan.index.path)
-        dest_existed = os.path.isdir(plan.dest)
-        job = ctx.jobs.start(f"Extracting {name}")
-        job.kind = "extract"
+        archive = what.index.path
 
-        def ask(item: archives.PlanItem):
-            existing_path = os.path.join(plan.dest, *item.rel.split("/"))
+        def ask(item: extracting.ExtractItem):
+            from . import dialogs
             m = item.member
-            src = FileEntry(m.basename, archive_uri(plan.index.path, m.name), "", m.is_dir, m.size, m.mtime)
+            src = FileEntry(m.basename, archive_uri(archive, m.name), "", m.is_dir, m.size, m.mtime)
             try:
-                dst = ctx.vfs.local.stat(existing_path)
+                dst = ctx.vfs.local.stat(what.target(item.rel))
             except OSError:
                 return "overwrite", False
-            from . import dialogs
             return ctx.dispatcher.call_and_wait(dialogs.ask_conflict, ctx.main, src, dst)
-
-        def work() -> archives.Result:
-            try:
-                return archives.extract(plan, password, job.token,
-                                        lambda done, total, n: ctx.jobs.update(job, done / total, n), ask)
-            finally:
-                ctx.jobs.finish(job)
-
-        def done(result: archives.Result) -> None:
-            ctx.bus.publish(Topics.FS_CHANGED, paths=[plan.dest, os.path.dirname(plan.dest)])
-            new_tops = self._new_top_level(plan, result) if dest_existed else [plan.dest]
-            if new_tops:
-                ctx.history.record("create", [{"src": None, "dst": p, "dir": os.path.isdir(p)} for p in new_tops],
-                                   source=f"Extracted {name}")
-            text = f"Extracted {plural(result.files, 'file')} from {name} to {os.path.basename(plan.dest) or plan.dest}"
-            if result.skipped:
-                text += f" · {result.skipped:,} skipped"
-            if result.errors:
-                text += f" · {len(result.errors):,} failed"
-                from . import dialogs
-                dialogs.show_errors(ctx.main, f"Some files from {name} were not extracted", result.errors[:200])
-            self._status(text, "error" if result.errors else "info")
-            if on_done is not None:
-                on_done(result)
-
-        def failed(exc) -> None:
-            if isinstance(exc, Cancelled):
-                self._status(f"Extracting {name} cancelled")
-            else:
-                self._status(f"Can't extract {name}: {exc}", "error")
-            ctx.bus.publish(Topics.FS_CHANGED, paths=[plan.dest])
-
-        ctx.runner.submit(work, pool="ops", on_done=done, on_error=failed)
-
-    @staticmethod
-    def _new_top_level(plan: archives.Plan, result: archives.Result) -> List[str]:
-        """Top-level items the extraction CREATED (not folders it merged into or files it replaced):
-        what Undo may remove."""
-        new = {i.rel for i in plan.items if "/" not in i.rel and i.status in (archives.NEW, archives.RENAME)}
-        out = [os.path.join(plan.dest, t) for t in sorted(new)]
-        return [p for p in out if os.path.lexists(p)]
+        return ctx.transfers.start_plan("extract", os.path.basename(archive), [what.dest], lambda t: extracting.as_plan(
+            ctx.transfers, what, lambda name: archive_uri(archive, name), password, ask), verify=False)
 
     # -- compressing --------------------------------------------------------------------
     def default_archive_name(self, paths: List[str]) -> str:
@@ -244,8 +201,8 @@ class ArchiveOps:
             if isinstance(exc, Cancelled):
                 self._status(f"{name} was left as it was")
             else:
-                self._status(f"{name} was not changed: {getattr(exc, 'strerror', None) or exc}", "error")
-                dialogs.show_errors(ctx.main, f"{name} was not changed", [str(getattr(exc, "strerror", None) or exc)])
+                self._status(f"{name} was not changed: {reason(exc)}", "error")
+                dialogs.show_errors(ctx.main, f"{name} was not changed", [reason(exc)])
         ctx.runner.submit(work, pool="ops", on_done=finished, on_error=failed)
 
     def refresh_tabs(self, archive: str) -> None:
@@ -257,7 +214,7 @@ class ArchiveOps:
     def _select(self, folder: str, names: List[str]) -> None:
         paths = [self.ctx.vfs.archive.join(folder, n) for n in names]
         for tab in self.ctx.commands.all_tabs():
-            if tab.path == folder and hasattr(tab, "select_when_listed"):
+            if tab.path == folder:
                 tab.select_when_listed(paths)
 
     def add(self, paths: List[str], dest: str, move: bool = False) -> None:
@@ -457,7 +414,7 @@ def writable_or_explain(ctx, path: Optional[str]) -> bool:
         fs = ctx.vfs.resolve(path)
     except OSError:
         return True
-    if getattr(fs, "read_only", False):
+    if fs.read_only:
         msg = (READ_ONLY if is_archive_path(path) else
                "This is in the trash: restore it first." if is_trash_path(path) else "This place is read-only.")
         ctx.bus.publish(Topics.STATUS_MESSAGE, text=msg, level="error")

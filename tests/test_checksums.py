@@ -82,13 +82,66 @@ for algorithm, tool in (("sha256", "sha256sum"), ("md5", "md5sum"), ("sha1", "sh
         check(False, f"a list by {tool} isn't read the same")
 check(True, "sha256sum, md5sum, sha1sum, sha512sum and b2sum agree with ours, and we with theirs - odd names too")
 
+print("stopped on the way")
+many = [os.path.join(ROOT, "many", f"{n:03}.bin") for n in range(200)]
+for path in many:
+    write(path, b"x" * 1000)
+
+
+def rows_for():
+    return [cs.Row(os.path.basename(path), path) for path in many]
+
+
+class After:
+    """A token: cancelled once it was asked so many times."""
+
+    def __init__(self, count):
+        self.left = count
+
+    def check(self):
+        self.left -= 1
+        if self.left < 0:
+            raise Cancelled()
+
+    @property
+    def cancelled(self):
+        return self.left < 0
+
+
+rows, settled = rows_for(), []
+try:
+    cs.work_out(fs, rows, "blake2b", After(60), settle=settled.append)
+    stopped = False
+except Cancelled:
+    stopped = True
+check(stopped and 0 < len(settled) < 100 and {r.state for r in rows} <= {cs.DONE, cs.WAITING}, f"cancelled: every thread stops, none goes on with the rest ({len(settled)} of 200)")
+rows, settled = rows_for(), []
+
+
+def trouble(row):
+    settled.append(row)
+    if len(settled) == 20:
+        raise ValueError("a mistake")
+
+
+try:
+    cs.work_out(fs, rows, "blake2b", token, settle=trouble)
+    said = ""
+except ValueError as exc:
+    said = str(exc)
+check(said == "a mistake" and len(settled) < 60, f"something goes wrong in one of them: the others stop too, and it is told ({len(settled)})")
+rows, settled = rows_for(), []
+cs.work_out(fs, rows, "blake2b", token, settle=settled.append)
+check(len(settled) == 200 and {r.state for r in rows} == {cs.DONE} and len({r.digest for r in rows}) == 1, "left alone: all of them, each once")
+shutil.rmtree(os.path.join(ROOT, "many"))
+
 print("checking a list")
 
 
 def checked(path=target, outside=False):
     listed = cs.read_list(fs, path)
     files = cs.rows_of(fs, path, listed, outside)
-    cs.verify(fs, path, files, listed.algorithm, token)
+    cs.verify(fs, files, listed.algorithm, token)
     files.rows += cs.not_listed(fs, path, files, token)
     return {r.name: r.state for r in files.rows}
 

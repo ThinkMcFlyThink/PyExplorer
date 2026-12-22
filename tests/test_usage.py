@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import atexit
 import os
+import random
+import shutil
 import sys
 import tempfile
 import threading
@@ -57,7 +59,7 @@ total = sum(LAYOUT.values())
 
 print("the scan")
 seen = []
-scan = Scan(root).run(progress=lambda s: seen.append(s.files))
+scan = Scan(root).run(progress=lambda files, *_rest: seen.append(files))
 check(scan.root.size == total and scan.root.files == 6, f"total {scan.root.size:,} bytes in 6 files")
 check(scan.root.folders == 4, "folders: big, docs, docs/deep, empty_dir (links are not followed)")
 big = scan.root.find(os.path.join(root, "big"))
@@ -66,28 +68,34 @@ check([d.name for d in scan.root.dirs] == ["big", "docs", "empty_dir"], "folders
 check(scan.root.find(os.path.join(root, "docs", "deep")).size == 1_000, "...at every depth")
 types = {ext: (size, count) for ext, size, count in scan.types()}
 check(types["mkv"] == (800_000, 2) and types["pdf"] == (80_000, 2), "types: size and count per extension")
-check([n.fnames[i] for _s, _id, i, n in scan.largest[:3]] == ["video.mkv", "clip.mkv", "top.jpg"],
-      "the largest files, biggest first")
+check([f.name for f in scan.largest[:3]] == ["video.mkv", "clip.mkv", "top.jpg"], "the largest files, biggest first")
 check(seen and seen[-1] == 6, "progress is reported, ending with the totals")
 
 print("after a change")
 os.remove(os.path.join(root, "big", "clip.mkv"))
-scan.rescan(big)
+change = scan.read_again(big)
+check(big.size == 800_000 and scan.root.files == 6, "a folder read again: nothing is different yet...")
+scan.put_in(change)
 check(big.size == 600_000 and scan.root.size == total - 200_000 and scan.root.files == 5,
-      "a rescan of one folder fixes the totals of every folder above")
-check(all(n.fnames[i] != "clip.mkv" for _s, _id, i, n in scan.largest if i < len(n.fnames)),
-      "...and the largest files")
-docs = scan.root.find(os.path.join(root, "docs"))
-index = docs.fnames.index("a.pdf")
-scan.remove(docs, index)
-check(docs.size == 31_000 and scan.root.size == total - 250_000, "removing a deleted file from the totals")
-
+      "...and then the totals of every folder above are right")
+check("clip.mkv" not in [f.name for f in scan.largest] and scan.types()[0] == ("mkv", 600_000, 1),
+      "...and the largest files, and the types")
+listed = []
+real_list = Scan._list_local
+Scan._list_local = lambda self, folder: (listed.append(folder), real_list(self, folder))[1]
+scan.put_in(scan.read_again(scan.root))
+check(listed == [root], "only that folder is read, not all that is in it")
+listed.clear()
+scan.put_in(scan.read_again(scan.root, below=True))
+Scan._list_local = real_list
+check(len(listed) == 5 and scan.root.files == 5, "...unless that is asked for (Rescan this folder)")
 
 print("shared with Search: the same tree from an index")
 from explorer.core.tasks import CancelToken  # noqa: E402
 from explorer.services import disk_usage, index_manager  # noqa: E402
 from explorer.services.disk_usage import from_index  # noqa: E402
-from explorer.services.file_index import DIR, LINK, MOUNT, _list_local, build_local  # noqa: E402
+from explorer.services.file_index import DIR, LINK, MOUNT  # noqa: E402
+from explorer.services.index_build import build_local, list_local, patched  # noqa: E402
 
 shared = tempfile.mkdtemp(prefix="pyx-usage-shared-")
 SHARED = {"a/one.bin": 5_000, "a/b/two.bin": 7_000, "a/b/c/three.txt": 300, ".hidden/h.dat": 900, "top.iso": 40_000,
@@ -116,6 +124,58 @@ def tree(node):
     return out
 
 
+def same(a, b):
+    """Two scans say the same - and each file among the largest is where it says."""
+    return tree(a.root) == tree(b.root) and set(a.types()) == set(b.types()) and a.errors == b.errors and \
+        [f.size for f in a.largest] == [f.size for f in b.largest] and \
+        all(f.node.size_of(f.name) == f.size and f.node.chain()[0] is a.root for f in a.largest)
+
+
+print("many changes, one after the other")
+rnd = random.Random(int(sys.argv[1]) if len(sys.argv) > 1 else 7)
+busy = tempfile.mkdtemp(prefix="pyx-usage-busy-")
+
+
+def fill(folder, depth):
+    for _ in range(rnd.randrange(4)):
+        with open(os.path.join(folder, f"{rnd.choice('abc')}{rnd.choice(['', '.txt', '.jpg', '.iso'])}"), "wb") as fh:
+            fh.write(b"x" * rnd.randrange(5000))
+    for n in range(rnd.randrange(4) if depth else 0):
+        below = os.path.join(folder, f"folder {n}")
+        if not os.path.exists(below):
+            os.makedirs(below)
+            fill(below, depth - 1)
+
+
+for _ in range(3):
+    fill(busy, 4)
+kept, wrong = Scan(busy).run(), 0
+for _ in range(60):
+    touched = set()
+    for _ in range(rnd.randrange(1, 5)):
+        folder = rnd.choice([n.path for n in disk_usage._all_in([kept.root])])
+        if not os.path.isdir(folder):
+            continue                                      # (deleted a moment ago)
+        inside = os.listdir(folder)
+        victim = os.path.join(folder, rnd.choice(sorted(inside))) if inside and rnd.random() < 0.5 else ""
+        if not victim:
+            fill(folder, 2)
+        elif os.path.isdir(victim):
+            shutil.rmtree(victim)
+        else:
+            os.remove(victim)
+        touched.add(folder)
+    changes = [kept.read_again(node) for node in {kept.root.find(folder) for folder in touched if os.path.isdir(folder)}]
+    rnd.shuffle(changes)
+    for change in changes:
+        kept.put_in(change)
+    wrong += not same(kept, Scan(busy).run())
+check(not wrong, f"60 times files and folders come and go: the folders read again say the same as a scan of all {kept.root.folders}")
+disk_usage.LARGEST, was = 5, disk_usage.LARGEST
+few = Scan(busy).run()
+disk_usage.LARGEST = was
+check([f.size for f in few.largest] == [f.size for f in kept.largest[:5]], "only so many of the largest files are kept")
+
 scanned = Scan(shared).run()
 idx = build_local(shared)
 made = from_index(idx, shared)
@@ -136,27 +196,23 @@ partial = build_local(shared, skip=[os.path.join(shared, "skipme")])
 check(partial.folder_id(os.path.join(shared, "skipme")) is None, "(an index that left a folder out - Never index)")
 check(tree(from_index(partial, shared).root) == tree(scanned.root),
       "a folder the index left out is read then: the totals are complete")
-import shutil  # noqa: E402
 again = os.path.join(shared, "again")
 os.makedirs(os.path.join(again, "inner"))
-patched = build_local(shared)
+now_there = build_local(shared)
 shutil.rmtree(again)
-patched = patched.patched([shared])                       # (kept current, as the app does after a delete...)
+now_there = patched(now_there, [shared])                  # (kept current, as the app does after a delete...)
 os.makedirs(os.path.join(again, "inner"))
 with open(os.path.join(again, "inner", "new.bin"), "wb") as fh:
     fh.write(b"x" * 2_000)
-patched = patched.patched([shared])                       # (...and after the folder is made again)
-inner_again = os.path.join(again, "inner")
-check(len([p for p in patched.dirs if p == inner_again]) == 2 and from_index(patched, inner_again) is not None
-      and from_index(patched, inner_again).root.size == 2_000,
-      "a folder deleted and made again (the index patched in between): found by its current id")
+now_there = patched(now_there, [shared])                  # (...and after the folder is made again)
+check(from_index(now_there, os.path.join(again, "inner")).root.size == 2_000,
+      "a folder deleted and made again (the index patched in between): as it is now")
 shutil.rmtree(again)
-rows = _list_local(shared, dev=os.stat(shared).st_dev + 1)   # as if the folder were on another drive than its sub-folders
+rows = list_local(shared, dev=os.stat(shared).st_dev + 1)   # as if the folder were on another drive than its sub-folders
 check(all(f & MOUNT for _n, f, *_ in rows if f & DIR and not f & LINK) and
-      not any(f & MOUNT for _n, f, *_ in _list_local(shared)), "a sub-folder on another drive is marked as one")
-mounted = build_local(shared)
-k = next(i for i, n in enumerate(mounted.names()) if n == "a" and mounted.flags[i] & DIR)
-mounted.flags[k] |= MOUNT
+      not any(f & MOUNT for _n, f, *_ in list_local(shared)), "a sub-folder on another drive is marked as one")
+mounted = patched(build_local(shared), [shared], lister=lambda folder, _dev=None: [
+    (name, f | MOUNT if name == "a" else f, *rest) for name, f, *rest in list_local(folder)])
 check(from_index(mounted, shared).root.find(inner) is None and
       from_index(mounted, shared, same_drive=False).root.find(inner) is not None,
       "...and left out, as a scan leaves out drives mounted inside")
@@ -258,29 +314,29 @@ class _WinFolder:
         pass
 
 
-from explorer.services import file_index  # noqa: E402
+from explorer.services import index_build  # noqa: E402
 from explorer.services.file_index import HIDDEN  # noqa: E402
 listing = [_WinEntry("Documents", _WinStat(0o040777)), _WinEntry("Pod link", _WinStat(0o040777, tag=0xA0000003)),
            _WinEntry("desktop.ini", _WinStat(0o100666, attributes=0x2, size=282)),
            _WinEntry("notes.txt", _WinStat(0o100666, size=10))]
-saved = (file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC)
-file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC = (lambda _p: _WinFolder(listing)), True, False
+saved = (index_build.os.scandir, index_build.IS_WINDOWS, index_build.HAS_ALLOC)
+index_build.os.scandir, index_build.IS_WINDOWS, index_build.HAS_ALLOC = (lambda _p: _WinFolder(listing)), True, False
 try:
-    flags_of = {name: f for name, f, *_ in file_index._list_local("C:\\Users\\me")}
+    flags_of = {name: f for name, f, *_ in index_build.list_local("C:\\Users\\me")}
 finally:
-    file_index.os.scandir, file_index.IS_WINDOWS, file_index.HAS_ALLOC = saved
+    index_build.os.scandir, index_build.IS_WINDOWS, index_build.HAS_ALLOC = saved
 check(flags_of == {"Documents": DIR, "Pod link": DIR | LINK, "desktop.ini": HIDDEN, "notes.txt": 0},
       "in the index a junction (e.g. a Pod's folder link) is a link - never entered, nothing counted twice")
 
 print("the treemap's layout")
 from PySide6.QtCore import QRectF  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication([])
 from explorer.ui.treemap import squarify  # noqa: E402
 rect = QRectF(0, 0, 400, 300)
 areas = [v * 120.0 for v in (500, 300, 120, 50, 20, 10)]          # (they add up to 400 x 300)
-blocks = squarify(areas, rect)
+blocks = [QRectF(*box) for box in squarify(areas, 0.0, 0.0, 400.0, 300.0)]
 check(abs(sum(b.width() * b.height() for b in blocks) - rect.width() * rect.height()) < 1, "blocks fill it exactly")
 check(all(abs(b.width() * b.height() - a) < 0.5 for b, a in zip(blocks, areas)), "each in proportion to its size")
 check(all(rect.adjusted(-0.01, -0.01, 0.01, 0.01).contains(b) for b in blocks), "...inside the space")
@@ -312,6 +368,15 @@ def spin(cond=lambda: False, timeout=5.0):
     return cond()
 
 
+def titles_over_numbers(view):
+    """Is each column's title at the edge its text is at?"""
+    model, role = view.model(), Qt.ItemDataRole.TextAlignmentRole
+    at_right = [[bool(int(getattr(value, "value", value) or 0) & Qt.AlignmentFlag.AlignRight.value) for value in values] for values in
+                ([model.headerData(c, Qt.Orientation.Horizontal, role) for c in range(model.columnCount())],
+                 [model.index(0, c).data(role) for c in range(model.columnCount())])]
+    return at_right[0] == at_right[1] and any(at_right[0])
+
+
 ctx.commands.open_disk_usage(root)
 check(spin(lambda: ctx.utilities.windows and ctx.utilities.windows[-1].tab is not None),
       "Disk usage opens in a window of its own (the default)")
@@ -320,6 +385,7 @@ tab = window.tab
 check(spin(lambda: tab.scan is not None, 10), "it scans the folder")
 window.resize(1100, 700)
 spin(timeout=0.3)
+check(all(map(titles_over_numbers, (tab.tree, tab.types, tab.largest))), "the titles of its three lists are above their numbers, at the right")
 model = tab.model
 top = model.index(0, 0)
 check(model.data(top) == os.path.basename(root) and tab.tree.isExpanded(top), "the folder is the first row, open")
@@ -366,24 +432,72 @@ for n, text in enumerate(("Starting…", f"12 files in 3 folders (1 MB) · {long
 check(len(set(places.values())) == 1 and window.size() == size and window.minimumSizeHint().width() == smallest,
       "a long path being read moves nothing (the bar, the line, Cancel stay put; the window keeps its size)")
 check(tab.progress_label.text().endswith("x" * 300) and tab.progress_label.toolTip().endswith("x" * 300) and
-      "…" in QLabel.text(tab.progress_label), "...it is shortened in the middle, whole in the tooltip")
+      "…" in tab.progress_label.shown_text(), "...it is shortened in the middle, whole in the tooltip")
 tab._token, tab._scanning = None, False
 tab.progress_row.hide()
 tab.map_label.setText(f"{long_path} · 1 MB")
 tab.idle_label.setText(f"See what takes up the space in\n{long_path}")
 spin(timeout=0.05)
 check(window.size() == size and window.minimumSizeHint().width() == smallest and
-      QLabel.text(tab.idle_label).startswith("See what takes up the space in\n"),
+      tab.idle_label.shown_text().startswith("See what takes up the space in\n"),
       "...nor does one above the treemap, or on the Scan page (each line shortened on its own)")
 dialogs.confirm = lambda *a, **k: True
 before = tab.scan.root.size
 ctx.commands.delete([os.path.join(root, "top.jpg")], permanent=True)
 check(spin(lambda: tab.scan.root.size == before - 70_000, 10), "deleting a file: the totals follow")
+
+
+def row_named(name, parent):
+    return next(i for i in (tab.model.index(n, 0, parent) for n in range(tab.model.rowCount(parent))) if i.data() == name)
+
+
+# The tree is filled again after a change: what is open stays open, and it stays where it is.
+for n in range(60):
+    with open(os.path.join(root, "docs", "deep", f"{n:02}.txt"), "wb") as fh:
+        fh.write(b"x" * (100 + n))
+ctx.bus.publish("fs.changed", paths=[os.path.join(root, "docs", "deep")])
+docs = tab.scan.root.find(os.path.join(root, "docs"))
+check(spin(lambda: docs.files == 63), "new files, two folders down: they count")
+tab.tree.collapse(row_named("big", tab.model.index(0, 0)))
+tab.tree.expand(row_named("docs", tab.model.index(0, 0)))
+tab.tree.expand(row_named("deep", row_named("docs", tab.model.index(0, 0))))
+tab.tree.setCurrentIndex(row_named("30.txt", row_named("deep", row_named("docs", tab.model.index(0, 0)))))
+tab.types.setCurrentItem(next(tab.types.topLevelItem(i) for i in range(tab.types.topLevelItemCount())
+                              if tab.types.topLevelItem(i).text(0) == ".txt"))
+bar = tab.tree.verticalScrollBar()
+bar.setValue(bar.maximum() - 3)
+spin(timeout=0.05)
+at = bar.value()
+
+
+def as_it_was():
+    deep = row_named("deep", row_named("docs", tab.model.index(0, 0)))
+    return tab.tree.isExpanded(deep) and tab.tree.isExpanded(deep.parent()) and bar.value() == at and \
+        tab.tree.currentIndex().data() == "30.txt" and tab.treemap.highlight_ext == "txt" and \
+        not tab.tree.isExpanded(row_named("big", tab.model.index(0, 0)))
+
+
+check(at > 0 and as_it_was(), "(a folder in a folder is open, a file in it is chosen, a type too)")
+with open(os.path.join(root, "big", "more.mkv"), "wb") as fh:
+    fh.write(b"x" * 1000)
+with open(os.path.join(root, "docs", "new.pdf"), "wb") as fh:
+    fh.write(b"x")
+before = tab.scan.root.files
+ctx.bus.publish("fs.changed", paths=[os.path.join(root, "big"), os.path.join(root, "docs")])
+check(spin(lambda: tab.scan.root.files == before + 2) and as_it_was(), "files changed in two folders: all of that stays as it is")
+tab.start(fresh=True)
+scan_before = tab.scan
+check(spin(lambda: tab.scan is not scan_before) and as_it_was(), "...also when all of it is read again")
+tab.model.sort(0)
+check(tab.tree.isExpanded(row_named("deep", row_named("docs", tab.model.index(0, 0)))), "...and when it is sorted, what is open stays open")
+tab.model.sort(2, Qt.SortOrder.DescendingOrder)
+tab.types.setCurrentItem(None)
 tab.mode_btn.click()
 check(spin(lambda: getattr(ctx.commands.active_tab(), "KIND", "") == "usage") and not ctx.utilities.windows,
       "'Open as tab' moves it into the main window")
 
 print("shared with Search, in the interface")
+from explorer.core.folder_model import Arrivals, How  # noqa: E402
 from explorer.core.search_spec import SearchSpec  # noqa: E402
 
 manager = ctx.search.indexes
@@ -401,11 +515,10 @@ def make_tree(prefix, files):
 
 def search(spec):
     """Run a search; (stats, paths found)."""
-    found, done = [], []
-    ctx.search.search(spec, lambda batch: found.extend(e.path for e in batch), lambda _t: None, done.append,
-                      done.append)
+    done = []
+    ctx.search.search(spec, Arrivals(How, ctx.dispatcher.post), lambda _t: None, lambda *both: done.extend(both), done.append)
     spin(lambda: done, 10)
-    return done[0], found
+    return done[0], [e.path for e in done[1].entries]
 
 
 reads = []
@@ -444,7 +557,7 @@ with open(os.path.join(second, "added later.bin"), "wb") as fh:
     fh.write(b"x" * 5_000)                                   # (a change PyExplorer didn't see)
 shown = []
 real_fill = tab._fill
-tab._fill = lambda: (shown.append((tab.scan.source, tab.scan.root.size)), real_fill())[1]
+tab._fill = lambda again: (shown.append((tab.scan.source, tab.scan.root.size)), real_fill(again))[1]
 reads.clear()
 tab.start(second)
 check(spin(lambda: len(shown) == 2 and not tab._scanning, 10) and shown == [("index", 130_010), ("disk", 135_010)],

@@ -273,6 +273,6 @@ class Tags:
         self._bus.publish(Topics.TAGS_CHANGED, paths=paths)
 
     def save(self) -> None:
-        self._store.save({"tags": [list(t) for t in self.all()],
-                          "items": [[i.path, list(i.names), i.in_file] for i in self._items.values()]})
+        tags, items = [list(t) for t in self.all()], list(self._items.values())
         self.dirty = False
+        self._store.save_long(lambda: {"tags": tags, "items": [[i.path, list(i.names), i.in_file] for i in items]})

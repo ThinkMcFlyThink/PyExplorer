@@ -51,7 +51,7 @@ from .disk_io import rename_new
 log = logging.getLogger(__name__)
 
 FILE, FOLDER, UNKNOWN = "file", "folder", "unknown"
-SAME_TIME = 2.0                   # seconds: FAT drives and some servers keep times no more exactly than this
+SAME_TIME = 2.0                   # seconds: FAT drives, some servers and copy tools keep times no more exactly than this
 
 
 def in_the_way(fs, path: str, there: str) -> OSError:

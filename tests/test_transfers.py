@@ -21,13 +21,13 @@ disp = UIDispatcher(lambda ms, fn: None)
 runner = TaskRunner(disp)
 bus = EventBus()
 jobs = JobManager(disp, bus)
-vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json")), bus), CredentialsProvider())
+vfs = VfsRegistry(Connections(JsonStore(os.path.join(cfg, "c.json"))), CredentialsProvider())
 LocalFS = type(vfs.local)
 opts = {"verify": True, "algorithm": "blake2b", "verify_from_disk": True}
 events, history, answers = [], [], {"choice": ("rename", True)}
 log = TransferLog(None)
 engine = TransferEngine(vfs, runner, jobs, log, lambda: dict(opts), lambda s, d: answers["choice"],
-                        lambda folders: None, lambda kind, items: history.append((kind, items)),
+                        lambda folders: None, lambda kind, items, *more: history.append((kind, items)),
                         lambda ev, t: events.append((ev, t.id)))
 
 
@@ -306,11 +306,11 @@ done = []
 t = wait(plan_of([Leg(P("plan"), [P("plan")], [item(P("plan"), P("plan", "made"), "mkdir"),
                                              item(P("plan", "rename me"), P("plan", "made", "renamed"), "rename", expect=seen("rename me")),
                                              item(P("plan", "new"), P("plan", "old"), replace=True, expect=seen("old"))])],
-                 [(P("plan"), item(P("plan", "remove me"), "", "remove", expect=seen("remove me")))], finished=done.append))
+                 [(P("plan"), item(P("plan", "remove me"), "", "remove", expect=seen("remove me")))], finished=lambda t, there: done.append(t)))
 assert t.ok and t.kind == "sync" and t.title == "A test" and done == [t], (t.message, [f.error for f in t.files])
 assert [f.state for f in t.files] == [tm.VERIFIED, tm.MOVED, tm.VERIFIED, tm.REMOVED], states(t)
 assert sorted(os.listdir(P("plan"))) == ["folder", "made", "new", "old"] and open(P("plan", "old"), "rb").read() == b"new"
-assert t.did() == "2 copied (3 B), 1 renamed, 1 removed" or t.did() == "1 copied (3 B), 1 renamed, 1 removed", t.did()
+assert t.did() == "2 copied (3 B), 1 renamed, 1 deleted" or t.did() == "1 copied (3 B), 1 renamed, 1 deleted", t.did()
 # ...only what is still as it was seen is touched, and after a failure nothing is removed
 t = wait(plan_of([Leg(P("plan"), [P("plan")], [item(P("plan", "new"), P("plan", "old"), replace=True, expect=(5, 0.0)),
                                              item(P("plan", "new"), P("plan", "folder"))])],

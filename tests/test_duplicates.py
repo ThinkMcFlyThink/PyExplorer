@@ -37,9 +37,11 @@ from explorer.core.connections import Connections  # noqa: E402
 from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
 from explorer.core.tasks import JobManager, UIDispatcher  # noqa: E402
+from explorer.core.changes import DELETE, NEW, OVERWRITE, kind_of  # noqa: E402
 from explorer.services import duplicates as dup  # noqa: E402
 from explorer.services import hashing, old_versions  # noqa: E402
 from explorer.services.disk_usage import Scan  # noqa: E402
+from explorer.services.merging import LETTERS, MergePlan  # noqa: E402
 from explorer.services.transfer_engine import TransferEngine  # noqa: E402
 from explorer.vfs.registry import VfsRegistry  # noqa: E402
 from explorer.vfs.sftp import CredentialsProvider  # noqa: E402
@@ -59,11 +61,11 @@ class Now:
 
 
 _bus = EventBus()
-vfs = VfsRegistry(Connections(JsonStore(os.path.join(os.environ["PYEXPLORER_CONFIG_DIR"], "c.json")), _bus),
+vfs = VfsRegistry(Connections(JsonStore(os.path.join(os.environ["PYEXPLORER_CONFIG_DIR"], "c.json"))),
                   CredentialsProvider())
 engine = TransferEngine(vfs, Now, JobManager(UIDispatcher(lambda ms, fn: None), _bus), tm.TransferLog(None),
                         lambda: {"verify": True, "algorithm": "blake2b"}, None, lambda folders: None,
-                        lambda kind, items: None, lambda event, t: None)
+                        lambda kind, items, *more: None, lambda event, t: None)
 bin_dir = tempfile.mkdtemp(prefix="pyx-dup-bin-")
 trashed = []
 
@@ -77,10 +79,25 @@ def to_bin(path):
 old_versions.trash = SimpleNamespace(put=to_bin, has_trash=lambda path: True)
 
 
-def carry_out(make):
-    """``make(OldVersions)`` -> a Plan: the copy engine does it, as the app does with changes switched on."""
+old = old_versions.OldVersions(vfs)
+
+
+def carry_out(plan, force=True):
+    """The copy engine does it, as the app does with changes switched on."""
     trashed.clear()
-    return engine.start_plan("merge", "a test", [bin_dir], lambda t: make(old_versions.OldVersions(vfs)))
+    return dup.carry_out(engine, "merge", "a test", [bin_dir], plan, force)
+
+
+def refused(what, error=dup.ChangesDisabled):
+    try:
+        what()
+    except error as exc:
+        return str(exc) or True
+    return ""
+
+
+def steps_of(plan):
+    return [(kind_of(f), f.src, f.dst) for f in plan.files() if not f.is_dir or f.action == "remove"]
 
 
 def make_layout(root: str) -> None:
@@ -238,14 +255,11 @@ kinds = {(m.kind, tuple(sorted(os.path.relpath(p, nest) for p in m.paths))) for 
 check(("identical", ("ow/-Backup/2019-10-27", "ow/-Backup/Downloads")) in kinds and
       ("identical", ("OneDrive/CV/CVs", "ow/-Backup/2019-10-27/Work/CVs", "ow/-Backup/Downloads/Work/CVs")) in kinds,
       f"the real copies are still found: {sorted(kinds)}")
-check(dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "OneDrive/CV/CVs")]).nested() == [(0, 1)],
+check(MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "OneDrive/CV/CVs")]).nested() == [(0, 1)],
       "a merge of nested copies is refused (B is inside A)")
-cvs = dup.MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "ow/-Backup/Downloads/Work")])
-into_its_own = [dup.Step("copy", os.path.join(nest, "a"), os.path.join(nest, "OneDrive", "CV", "x"), dup.Version("", "", 1)),
-                dup.Step("trash", os.path.join(nest, "OneDrive"))]
-t = carry_out(lambda old: cvs.work(into_its_own, cvs.roots[0], old, force=True))
-check(t.state == tm.ERROR and "nothing was done" in t.message and not trashed,
-      "...and carrying out steps that copy into a folder, then trash it, is refused too")
+cvs = MergePlan.read([os.path.join(nest, "OneDrive/CV"), os.path.join(nest, "ow/-Backup/Downloads/Work")])
+check("nothing was done" in refused(lambda: cvs.plan(0, into=os.path.join(cvs.roots[1], "Together"), old=old), OSError),
+      "...and so is copying into a folder that goes to the trash afterwards")
 
 print("folders: only the outermost rows at the top")
 lib = tempfile.mkdtemp(prefix="pyx-dup-lib-")
@@ -337,6 +351,22 @@ check(len(links) == 1 and g.wasted == 2 * 300000 and res.progress.links == 1,
 res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000, links_count=True))
 check(res.groups[0].wasted == 3 * 300000, "...unless hard links count")
 os.remove(os.path.join(D, "Downloads", "Setup-link.exe"))
+many = tempfile.mkdtemp(prefix="pyx-dup-links-")
+for name, middle in (("one.bin", b"A"), ("two.bin", b"A"), ("other.bin", b"B"), ("alone.bin", b"C")):
+    with open(os.path.join(many, name), "wb") as fh:
+        fh.write(base[:200_000] + middle + base[200_001:])
+for n in range(300):
+    for name in ("one", "two", "other", "alone"):
+        os.link(os.path.join(many, name + ".bin"), os.path.join(many, f"{name}-{n:03}.bin"))
+res = dup.find_duplicate_files([Scan(many).run().root], dup.FileOptions(min_size=1))
+names = [c.name for c in res.groups[0].copies]
+check(len(res.groups) == 1 and len(names) == 602 and all(name.startswith(("one", "two")) for name in names) and res.groups[0].wasted == 400_000 and
+      res.progress.links == 1200, f"hundreds of hard links: with the files they are links of, and nowhere else ({len(names)})")
+first = next(c for c in res.groups[0].copies if not c.link_of)
+res.forget({first.path})
+real = [c for c in res.groups[0].copies if not c.link_of]
+check(len(real) == 2 and {c.link_of for c in res.groups[0].copies} == {"", *(c.path for c in real)}, "one of the two goes: a link of it is the file now, and the others are links of that")
+shutil.rmtree(many)
 res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=200_000, skip_below=[os.path.join(D, "Installers")]))
 check(not res.groups, "folders left out (the duplicate folders already listed)")
 res = dup.find_duplicate_files(roots(), dup.FileOptions(min_size=1, kind="image"))
@@ -364,7 +394,7 @@ check(dup.keep_one(g, "oldest", prefer=["/c"]).path == "/c/x/f", "...a copy in a
 print("merging copies of a folder")
 copies = [os.path.join(D, "Old PC", "Website"), os.path.join(D, "Projects", "Website"),
           os.path.join(E, "Backup", "Projects", "Website")]
-plan = dup.MergePlan.read(copies)
+plan = MergePlan.read(copies)
 plan.check_contents(full=True)
 files = {e.rel.replace(os.sep, "/"): e for e in plan.files()}
 check(plan.count == 3 and "drafts/ideas.md" in files and files["drafts/ideas.md"].present == [0],
@@ -376,7 +406,7 @@ with open(app.versions[0].path, "r+b") as fh:                                  #
 os.utime(app.versions[0].path, (time.time() + 100, time.time() + 100))
 with open(app.versions[2].path, "ab") as fh:                                   # C's is the largest
     fh.write(b"x" * 5000)
-plan = dup.MergePlan.read(copies)
+plan = MergePlan.read(copies)
 plan.check_contents(full=True)
 files = {e.rel.replace(os.sep, "/"): e for e in plan.files()}
 app = files["js/app.js"]
@@ -400,12 +430,17 @@ drafts = next(e for e in plan.top.walk() if e.name == "drafts")
 check(plan.decide(ideas, t, picks={drafts.rel: []}).kind == "out", "leaving a folder out leaves out what is in it")
 same = files["pages/about.html"]
 check(plan.decide(same, t).kind == "same", "the same everywhere: already there")
-ops = plan.operations(t, "newest")
-kinds = [o[0] for o in ops]
-check(kinds[-2:] == ["trash", "trash"] and ("replace", app.versions[0].path, app.versions[1].path) in [o[:3] for o in ops]
-      and ("copy", ideas.versions[0].path, os.path.join(copies[1], "drafts", "ideas.md")) in [o[:3] for o in ops],
-      "the steps: copies first, the other copies to the trash last")
-check("replace  " + app.versions[1].path in dup.describe(ops, 99), "...and they can be put into words")
+todo = plan.plan(t, "newest", old=old)
+steps = steps_of(todo)
+check(steps[-2:] == [(DELETE, copies[0], ""), (DELETE, copies[2], "")] and
+      (OVERWRITE, app.versions[0].path, app.versions[1].path) in steps and
+      (NEW, ideas.versions[0].path, os.path.join(copies[1], "drafts", "ideas.md")) in steps,
+      f"the plan: copies first, the other copies of the folder to the trash last {steps}")
+check([(f.rel, f.dst) for f in todo.files() if f.action == "mkdir"] == [("drafts", os.path.join(copies[1], "drafts"))],
+      "...a folder B doesn't have is made for what goes into it, and no other")
+extras = [f.rel for f in plan.plan(t, "all", "folder", old=old).files() if f.dst]
+check(os.path.join("js", "Other versions", "C") in extras and os.path.join("js", "Other versions", "C", "app.js") in extras,
+      f"...every version kept, in folders for them {extras}")
 cov = plan.coverage()
 check(len(cov) == 3 and all(0 < c <= 1 for c in cov) and plan.suggested() in (1, 2),
       "each copy's share of everything; the most complete one is suggested")
@@ -417,10 +452,9 @@ for i, c in enumerate(copies):
     target = os.path.join(work, f"copy{i}")
     shutil.copytree(c, target)
     mine.append(target)
-p2 = dup.MergePlan.read(mine)
+p2 = MergePlan.read(mine)
 p2.check_contents(full=True)
-t = carry_out(lambda old: p2.work(p2.operations(1), mine[1], old))
-check(t.state == tm.ERROR and "switched off" in t.message and not trashed and os.path.exists(mine[0]),
+check("switched off" in refused(lambda: carry_out(p2.plan(1, old=old), force=False)) and not trashed and os.path.exists(mine[0]),
       "the test build refuses to merge")
 
 
@@ -429,13 +463,13 @@ def again():
     for i, c in enumerate(copies):
         shutil.rmtree(mine[i], ignore_errors=True)
         shutil.copytree(c, mine[i])
-    plan = dup.MergePlan.read(mine)
+    plan = MergePlan.read(mine)
     plan.check_contents(full=True)
     return plan
 
 
-def merge(plan, steps=None):
-    return carry_out(lambda old: plan.work(steps or plan.operations(1, "newest"), mine[1], old, force=True))
+def merge(plan):
+    return carry_out(plan.plan(1, "newest", old=old))
 
 
 p2 = again()
@@ -462,7 +496,7 @@ check(t.ok and os.path.exists(os.path.join(mine[1], "drafts", "ideas.md")) and
 check({f.state for f in t.files} == {tm.VERIFIED, tm.REMOVED}, "every copy is verified, like any copy made in the app")
 p2 = again()
 new = os.path.join(work, "Together")
-t = carry_out(lambda old: p2.work(p2.operations(1, "newest", into=new), new, old, force=True))
+t = carry_out(p2.plan(1, "newest", into=new, old=old))
 check(t.ok and trashed == mine and os.path.exists(os.path.join(new, "js", "app.js")),
       f"merged into a new folder: all the copies go to the trash {t.message} {[f.error for f in t.files if f.error]}")
 extra = [os.path.join(work, n) for n in ("one.txt", "two.txt")]
@@ -472,15 +506,10 @@ for path in extra:
 twins = [dup.FileCopy(path, work, os.path.basename(path), 8, os.path.getmtime(path)) for path in extra]
 with open(extra[1], "w") as fh:
     fh.write("not any more")
-t = carry_out(lambda old: dup.trash_work(old, twins, force=True))
+t = carry_out(dup.trash_plan(old, twins))
 check(trashed == extra[:1] and os.path.exists(extra[1]), "duplicate files to the trash: not one that was changed since")
-for refused in (lambda: dup.trash_work(old_versions.OldVersions(vfs), twins), lambda: dup.execute_hard_links([("a", "b")])):
-    try:
-        refused()
-        check(False, "refused")
-    except dup.ChangesDisabled:
-        pass
-check(dup.CHANGES_ENABLED is False, "trashing and hard links are refused too: changes are off in this build")
+check(refused(lambda: carry_out(dup.trash_plan(old, twins), force=False)) and refused(lambda: dup.execute_hard_links([("a", "b")])) and
+      dup.CHANGES_ENABLED is False, "trashing and hard links are refused too: changes are off in this build")
 
 print("comparing without reading everything; checksums find renamed and moved files")
 cmp_root = tempfile.mkdtemp(prefix="pyx-dup-cmp-")
@@ -529,7 +558,7 @@ def counting_full(path, *a, **k):
 
 hashing.partial_hash, hashing.full_hash = counting_partial, counting_full
 hashing.forget_checksums()
-cp = dup.MergePlan.read([T, S, S2])
+cp = MergePlan.read([T, S, S2])
 cp.check_contents()
 cf = {e.rel.replace(os.sep, "/"): e for e in cp.files()}
 check(sorted(set(read_sample)) == ["edited.bin", "redated.bin"] and not read_full,
@@ -555,8 +584,7 @@ check(d.kind == "moved" and "(moved)" in d.result, f"a moved file too ({d.result
 one, two = cp.decide(cf["x-one.dat"], 0), cp.decide(cf["x-two.dat"], 0)
 check(sorted([one.kind, two.kind]) == ["copy", "moved"] and "which is copied in" in (one.result + two.result),
       "the same file in two other copies under two names: copied in once")
-ops = cp.operations(0)
-copied = [os.path.basename(op.path) for op in ops if op.kind == "copy"]
+copied = [os.path.basename(src) for kind, src, _dst in steps_of(cp.plan(0)) if kind == NEW]
 check("report.pdf" not in copied and "logo.png" not in copied and len({"x-one.dat", "x-two.dat"} & set(copied)) == 1
       and "unique.bin" in copied, f"the steps copy in only what the kept copy really lacks {copied}")
 check(cp.decide(cf["report.pdf"], 0, picks={cf["report.pdf"].rel: [1]}).kind == "copy",
@@ -569,14 +597,14 @@ body = rng.randbytes(120_000)
 put(os.path.join(three, "A"), "doc.bin", body)
 put(os.path.join(three, "B"), "doc.bin", body, when=1_700_000_500)
 put(os.path.join(three, "C"), "doc.bin", body + b"more")
-tp = dup.MergePlan.read([os.path.join(three, n) for n in "ABC"])
+tp = MergePlan.read([os.path.join(three, n) for n in "ABC"])
 tp.check_contents(full=True)
 doc = next(tp.files())
 ids = doc.content_ids()
 check(ids[0] == ids[1] != ids[2] and doc.comparison() == ("different (checksum)", True),
       "two copies the same size and one bigger: the two are checksummed, and found the same")
 read_full.clear()
-again = dup.MergePlan.read([T, S, S2])
+again = MergePlan.read([T, S, S2])
 again.check_contents(full=True)
 check(not read_full, "checksums are remembered: the same files aren't read again")
 hashing.partial_hash, hashing.full_hash = real_partial, real_full
@@ -584,11 +612,12 @@ hashing.partial_hash, hashing.full_hash = real_partial, real_full
 # ======================================================================
 print("in the interface")
 from PySide6.QtCore import QModelIndex, Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 app_qt = QApplication.instance() or QApplication(sys.argv)
 from explorer.app import build_context  # noqa: E402
 from explorer.ui import dialogs  # noqa: E402
+from explorer.ui.duplicates.changes import ChangesDialog  # noqa: E402
 
 ctx = build_context(app_qt)
 main = ctx.main
@@ -614,6 +643,15 @@ def spin(cond=lambda: False, timeout=10.0):
     return cond()
 
 
+def titles_over_numbers(view):
+    """Is each column's title at the edge its text is at?"""
+    model, role = view.model(), Qt.ItemDataRole.TextAlignmentRole
+    at_right = [[bool(int(getattr(value, "value", value) or 0) & Qt.AlignmentFlag.AlignRight.value) for value in values] for values in
+                ([model.headerData(c, Qt.Orientation.Horizontal, role) for c in range(model.columnCount())],
+                 [model.index(0, c).data(role) for c in range(model.columnCount())])]
+    return at_right[0] == at_right[1] and any(at_right[0])
+
+
 untouched = snapshot(root)
 ctx.commands.open_duplicates([D, E])
 check(spin(lambda: ctx.utilities.windows and ctx.utilities.windows[-1].tab is not None),
@@ -625,6 +663,7 @@ check(spin(lambda: tab.folder_result is not None, 30), "it reads the places and 
 tree = tab.folders.tree
 texts = {tree.topLevelItem(i).text(1): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
 check(set(texts) == {"Photos", "Projects", "Website", "Recipes", "Fonts"}, f"one row per match: {sorted(texts)}")
+check(titles_over_numbers(tree), "the titles of sizes and numbers are above them, at the right")
 from explorer.ui.duplicates.folders_page import NOTE_ROLE  # noqa: E402
 
 notes = {k: v.data(2, NOTE_ROLE) for k, v in texts.items()}
@@ -716,10 +755,39 @@ check(merge.colours["copy"] == ctx.theme.palette["accent"], "its colours are the
 ctx.theme.apply("dark")
 spin(timeout=0.2)
 check(merge.colours["copy"] == ctx.theme.palette["accent"], "...back to the dark theme")
-told.clear()
-merge.merge_btn.click()
-check(told and "test build" in told[0][0] and "The steps" in told[0][1], "Merge says what it would do...")
-check(snapshot(root) == untouched, "...and changes nothing")
+
+
+def shown_plan(ask):
+    """The plan that is shown after ``ask()``: (its dialog, {name or whole path: what is said of it})."""
+    ask()
+    dialog = next(d for d in tab.findChildren(ChangesDialog) if d.isVisible())
+    check(spin(lambda: dialog.plan is not None or "Working" not in dialog.bar.summary.text(), 10), "(the plan is worked out)")
+    said = {}
+
+    def walk(parent=QModelIndex()):
+        for r in range(dialog.view.model.rowCount(parent)):
+            at = dialog.view.model.index(r, 0, parent)
+            said[at.data()] = at.siblingAtColumn(2).data()
+            walk(at)
+    walk()
+    return dialog, said
+
+
+def closed(dialog):
+    dialog.reject()
+    dialog.deleteLater()
+    app_qt.sendPostedEvents(None, 52)                          # (deleted now: the next one is found by its class)
+
+
+asked, said = shown_plan(merge.merge_btn.click)
+kept_at, others = merge.plan.roots[merge.target], [r for i, r in enumerate(merge.plan.roots) if i != merge.target]
+check(f"Into {kept_at}" in said and all("with all that is in it" in said[r] for r in others) and
+      any(words.startswith("+ New: from ") for words in said.values()), f"Merge shows what it will do, file by file {said}")
+check(asked.view.counts[DELETE] == len(others) and "assumed identical" in asked.note.text(),
+      "...the other copies to the trash, and what isn't sure yet")
+check(not asked.bar.button.isEnabled() and "test build" in asked.bar.summary.text(), "...but it can't be run in this build")
+closed(asked)
+check(snapshot(root) == untouched, "...and nothing has changed")
 merge.back.emit()
 check(tab.stack.currentIndex() == 0, "Cancel goes back to the list")
 
@@ -732,11 +800,17 @@ check(spin(lambda: merge.plan is not None and merge.plan.level == "quick" and me
 merge.set_target(0)
 check(merge.checksum_btn.isEnabled() and "assumed identical" in merge.compared.text(),
       f"it says how the files were compared, and offers checksums ({merge.compared.text()})")
-told.clear()
-merge.merge_btn.click()
-check(told and "assumed identical are verified with checksums" in told[0][1], "Merge says it would checksum first")
-merge.checksum_btn.click()
-check(spin(lambda: merge.plan.level == "full" and merge._check_token is None, 20), "Checksum all files")
+asked, said = shown_plan(merge.merge_btn.click)
+verify = next(b for b in asked.findChildren(QPushButton) if b.text() == "Verify with checksums")
+check("verified with checksums before anything is merged" in asked.note.text(), "Merge says that it checksums first")
+verify.click()
+asked.deleteLater()
+app_qt.sendPostedEvents(None, 52)
+check(spin(lambda: merge.plan.level == "full" and merge._check_token is None, 20), "...does so")
+asked, said = shown_plan(lambda: spin(lambda: any(d.isVisible() for d in tab.findChildren(ChangesDialog)), 5))
+check(asked.note.isHidden() and not [b for b in asked.findChildren(QPushButton) if b.text() == "Verify with checksums"],
+      "...and shows the plan again, sure this time")
+closed(asked)
 check(merge.compared.text().startswith("✓") and "3 renamed or moved" in merge.compared.text() and
       not merge.checksum_btn.isEnabled(), f"...done: {merge.compared.text()}")
 result_text = merge.check_result.text()
@@ -873,7 +947,7 @@ spin(lambda: not preview._loading)
 merge.open(None, [T, S], "Kept")
 check(spin(lambda: merge.plan is not None and merge.plan.checked and merge._check_token is None and
            preview.path == merge._preview_uri and preview.breadcrumb.crumbs[0][0] ==
-           f"{os.path.basename(merge.plan.roots[merge.target])} ({dup.LETTERS[merge.target]})"),
+           f"{os.path.basename(merge.plan.roots[merge.target])} ({LETTERS[merge.target]})"),
       f"another match: the preview starts at its top, under its name ({preview.path}, {preview.breadcrumb.crumbs})")
 merge.views.setCurrentIndex(0)
 
@@ -922,10 +996,11 @@ names = [model.entry(model.index(r, 0)).name for r in range(model.rowCount())]
 check(names == sorted(names, key=lambda n: n.casefold(), reverse=True), f"the merge table sorts too (Name, Z to A) {names}")
 merge.back.emit()
 
-told.clear()
-tab.remove_inner(by_name(tab.folder_result, "Recipes"))
-check(told and os.path.isdir(os.path.join(D, "Documents", "Recipes", "backup", "Recipes")),
-      "Remove the inner copy: said, not done")
+nested = os.path.join(D, "Documents", "Recipes", "backup", "Recipes")
+asked, said = shown_plan(lambda: tab.remove_inner(by_name(tab.folder_result, "Recipes")))
+check(said == {nested: "✕ Delete: with all that is in it"} and not asked.bar.button.isEnabled() and os.path.isdir(nested),
+      f"Remove the inner copy: shown, not done {said}")
+closed(asked)
 
 tab.tabs.setCurrentIndex(1)
 check(spin(lambda: tab.files_result is not None, 20), "the Files page looks for duplicate files")
@@ -936,9 +1011,147 @@ kids = [head.child(i) for i in range(head.childCount())]
 for k in kids:
     k.setCheckState(0, Qt.CheckState.Checked)
 check(any(k.checkState(0) != Qt.CheckState.Checked for k in kids), "every group keeps at least one copy")
-told.clear()
-files_page.trash_btn.click()
-check(told and snapshot(root) == untouched, "Move to trash: said, not done")
+asked, said = shown_plan(files_page.trash_btn.click)
+check(asked.view.counts[DELETE] == len(files_page.ticked()) and set(said.values()) == {"✕ Delete"} and
+      not asked.bar.button.isEnabled() and snapshot(root) == untouched, f"Move to trash: shown, not done {said}")
+with_changes, dup.CHANGES_ENABLED = dup.CHANGES_ENABLED, True
+ran = []
+tab.run_plan, really_run = lambda *what: ran.append(what), tab.run_plan
+asked.update_run()
+check(asked.bar.button.isEnabled() and asked.bar.button.text() == f"Run {len(files_page.ticked())} change" +
+      ("s" if len(files_page.ticked()) != 1 else ""), f"with changes switched on it could be run ({asked.bar.button.text()})")
+asked.bar.button.click()
+check(len(ran) == 1 and ran[0][0] == "trash" and ran[0][3] is asked.plan, "...and what is shown is what is run")
+tab.run_plan, dup.CHANGES_ENABLED = really_run, with_changes
+closed(asked)
+
+print("  ...the picture of the selected file")
+import threading  # noqa: E402
+
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+
+from explorer.ui.duplicates import files_page as page_module  # noqa: E402
+
+pics = tempfile.mkdtemp(prefix="pyx-dup-pics-")
+sky = QImage(900, 600, QImage.Format.Format_RGB32)
+sky.fill(QColor("#2040c0"))
+sky.save(os.path.join(pics, "sky.png"))
+QImage(sky.scaled(300, 900)).save(os.path.join(pics, "tall.png"))
+put(pics, "broken.png", b"not a picture")
+put(pics, "words.txt", b"words")
+
+
+def pictures(*names):
+    copies = [dup.FileCopy(os.path.join(pics, name), pics, name, os.path.getsize(os.path.join(pics, name)), 5.0) for name in names]
+    return dup.FileGroup(copies[0].size, names[0].encode(), copies)
+
+
+def picture_shown():
+    image = files_page.picture.pixmap().toImage()
+    return image.width(), image.height()
+
+
+where, real_maker, hold = [], page_module.make_thumbnail, threading.Event()
+
+
+def watched(*args):
+    where.append((threading.current_thread() is threading.main_thread(), os.path.basename(args[0])))
+    hold.wait(5)
+    return real_maker(*args)
+
+
+page_module.make_thumbnail = watched
+hold.set()
+shutil.copy(os.path.join(pics, "sky.png"), os.path.join(pics, "sky again.png"))
+files_page.show_result(dup.FilesResult([pictures("sky.png", "sky again.png"), pictures("tall.png"), pictures("broken.png"), pictures("words.txt")],
+                                       dup.FilesProgress()))
+heads = files_page.tree.heads()
+files_page.tree.setCurrentItem(heads[0].child(0))
+check(spin(lambda: picture_shown() == (260, 173)) and where == [(False, "sky.png")], f"made by a thread, as big as there is room {picture_shown()} {where}")
+files_page.tree.setCurrentItem(heads[0].child(1))
+check(picture_shown() == (260, 173) and len(where) == 1 and files_page.preview_name.text() == "sky again.png", "its copy: the same picture, not read again")
+hold.clear()
+files_page.tree.setCurrentItem(heads[1].child(0))
+check(picture_shown() == (260, 173) and files_page.preview_name.text() == "tall.png", "another file: the last picture stays while its own is made...")
+check(spin(lambda: picture_shown() == (64, 64)), "...or its type's icon, if that takes long")
+hold.set()
+check(spin(lambda: picture_shown()[1] == 200), f"...an upright one is as high as there is room {picture_shown()}")
+files_page.tree.setCurrentItem(heads[2].child(0))
+check(spin(lambda: picture_shown() == (64, 64)) and where[-1][1] == "broken.png", "a file with no picture in it: its type's icon")
+made = len(where)
+files_page.tree.setCurrentItem(heads[3].child(0))
+check(picture_shown() == (64, 64) and len(where) == made, "a kind that has none: at once")
+hold.clear()
+files_page.tree.setCurrentItem(heads[1].child(0))
+files_page.tree.setCurrentItem(heads[0].child(0))
+hold.set()
+check(spin(lambda: picture_shown() == (260, 173)) and not spin(lambda: picture_shown() != (260, 173), 0.4),
+      "from one to the next quickly: the last one's picture")
+files_page.tree.setCurrentItem(None)
+check(files_page.picture.pixmap().isNull(), "nothing selected: none")
+page_module.make_thumbnail = real_maker
+files_page.show_result(tab.files_result)
+
+print("  ...the list on its own")
+from PySide6.QtWidgets import QTreeWidgetItemIterator  # noqa: E402
+
+from explorer.ui.columns import manage_columns  # noqa: E402
+from explorer.ui.duplicates.file_groups import NOTE, SIZE, FileGroups  # noqa: E402
+
+
+def file_copy(way, size, when, link_of=""):
+    path = os.path.join("/pics", *way.split("/"))
+    return dup.FileCopy(path, os.path.dirname(path), os.path.basename(path), size, when, link_of and os.path.join("/pics", *link_of.split("/")))
+
+
+groups = [dup.FileGroup(50, b"b", [file_copy("b/two.jpg", 50, 5.0), file_copy("b/one.jpg", 50, 6.0), file_copy("b/three.jpg", 50, 7.0)]),
+          dup.FileGroup(900, b"a", [file_copy("a/x.jpg", 900, 1.0), file_copy("a/y.jpg", 900, 2.0), file_copy("a/x link.jpg", 900, 1.0, "a/x.jpg")])]
+found = dup.FilesResult(groups, dup.FilesProgress())
+listed = FileGroups(ctx)
+manage_columns(listed, ctx, "test.groups", widths={0: 280}, stretch=1)
+listed.resize(900, 500)
+listed.show()
+listed.show_groups(groups)
+
+
+def rows():
+    out, at = [], QTreeWidgetItemIterator(listed)
+    while at.value() is not None:
+        out.append(at.value().text(0))
+        at += 1
+    return out
+
+
+check(rows() == ["two.jpg · 3 copies", "two.jpg", "one.jpg", "three.jpg", "x.jpg · 2 copies", "x.jpg", "y.jpg", "x link.jpg"], f"a heading for each group, its copies under it {rows()}")
+check(titles_over_numbers(listed), "the title of the sizes is above them, at the right")
+heads = listed.heads()
+check(listed.tick(lambda head: [c.path for c in head.copies[1:]]) and [c.name for c in listed.ticked()] == ["one.jpg", "three.jpg", "y.jpg"],
+      "ticked: all but one copy of each group; a hard link can't be")
+check(not listed.tick(lambda head: [c.path for c in head.copies], heads[:1]) and [c.name for c in listed.ticked()] == ["one.jpg", "three.jpg", "y.jpg"],
+      "all copies of a group asked for: one stays, the other groups keep their ticks")
+check(heads[0].child(0).text(NOTE) == "Keep" and heads[0].child(1).text(NOTE) == "different name" and heads[1].child(2).text(NOTE).startswith("hard link"),
+      "each says why it isn't ticked, or what is different")
+clicked = []
+listed.toggled.connect(lambda head, copy: clicked.append((head is heads[0], copy.name)))
+heads[0].child(1).setCheckState(0, Qt.CheckState.Unchecked)
+heads[1].child(2).setCheckState(0, Qt.CheckState.Checked)
+check(clicked == [(True, "one.jpg")], "a click on a tick box is passed on, unless it is a hard link's")
+listed.sortByColumn(SIZE, Qt.SortOrder.DescendingOrder)
+check(rows()[0].startswith("x.jpg") and rows()[4].startswith("two.jpg · 3"), "sorted: the groups by size, their copies with them")
+listed.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+check([c.name for c in heads[0].copies] == ["one.jpg", "three.jpg", "two.jpg"] and [c.name for c in listed.ticked()] == ["one.jpg", "three.jpg", "y.jpg"],
+      "...by name, in the groups too, and the ticks stay")
+found.forget({groups[0].copies[0].path, groups[1].copies[0].path})
+listed.forget()
+check(heads[0].childCount() == 2 and [c.name for c in heads[1].copies] == ["x link.jpg", "y.jpg"] and [c.name for c in listed.ticked()] == ["three.jpg", "y.jpg"],
+      f"two copies are gone: their rows too, and in each group one is still kept {[c.name for c in listed.ticked()]}")
+heir = heads[1].child(0)
+check(bool(heir.flags() & Qt.ItemFlag.ItemIsUserCheckable) and heir.checkState(0) == Qt.CheckState.Unchecked, "a hard link that is the file now can be ticked")
+found.forget({"/pics/a/y.jpg"})
+listed.forget()
+check(len(listed.heads()) == 1 and listed.heads()[0] is heads[0], "only one copy left: the group goes")
+listed.close()
+
 state = tab.get_state()
 check(state["places"] == [D, E] and state["utility"] == "duplicates", "the places are saved with the session")
 for view in (tab.folders.tree, tab.files.tree, merge.table):
@@ -952,5 +1165,6 @@ folder_tab = main.panel_area.active_panel.active_tab
 menu = build_item_menu(ctx, folder_tab, [FileEntry("D", D, "", True)])
 check(any(a.text() == "Find duplicates" for a in menu.actions()), "right-click a folder: Find duplicates")
 window.close()
+shutil.rmtree(pics, ignore_errors=True)
 shutil.rmtree(root, ignore_errors=True)
 print("\nDUPLICATES TESTS PASSED")

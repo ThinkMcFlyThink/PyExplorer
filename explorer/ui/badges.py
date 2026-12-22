@@ -12,7 +12,7 @@ Where they are drawn:
 * in views without columns (Icons, List, Columns), and when the Badges column is
   hidden: on the item's icon, each in its own corner (ui/icons.py does the drawing);
 * in Details and Tree with the Badges column shown: side by side in that column,
-  and the icons stay clean. FileDelegate (ui/views/base.py) calls paint() for it.
+  and the icons stay clean. FileDelegate (ui/views/delegate.py) calls paint() for it.
 """
 from __future__ import annotations
 
@@ -40,8 +40,7 @@ def badges_for(ctx, model, entry) -> List[Badge]:
     """Every badge ``entry`` has, in a fixed order."""
     out: List[Badge] = []
     icons = ctx.icons
-    pins = getattr(ctx, "pins", None)
-    if pins is not None and pins.contains(entry):
+    if ctx.pins is not None and ctx.pins.contains(entry):
         out.append(Badge("pin", "Pinned to the top (right-click → Unpin)",
                          icons.symbol("pin", force=True, tint="accent")))
     state, root = model.cloud_info(entry)
@@ -57,9 +56,8 @@ def badges_for(ctx, model, entry) -> List[Badge]:
     if mark:
         from .git_marks import tip
         out.append(Badge("git", "Git: " + tip(ctx, entry, mark), icons.git(mark)))
-    tags = getattr(ctx, "tags", None)
-    for name in tags.of(entry.path) if tags is not None else ():
-        out.append(Badge("tag", f"Tag: {name}", icons.tag(tags.colour(name)), narrow=True))
+    for name in ctx.tags.of(entry.path) if ctx.tags is not None else ():
+        out.append(Badge("tag", f"Tag: {name}", icons.tag(ctx.tags.colour(name)), narrow=True))
     return out
 
 

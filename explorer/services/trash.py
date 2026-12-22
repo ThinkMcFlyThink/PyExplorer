@@ -52,6 +52,7 @@ log = logging.getLogger(__name__)
 
 SEARCH_BACK = 6 * 3600             # seconds: a big folder can take a while to get to the trash
 PATIENCE = 3.0                     # seconds a network drive gets to say what is in its trash
+A_MOMENT = 1.0                     # seconds for which it is known where the trash folders are
 
 
 @dataclass
@@ -160,6 +161,7 @@ class FreedesktopTrash(_Bin):
         self._mounts = mounts
         self._uid = os.getuid() if uid is None else uid
         self._read: Dict[str, Tuple[int, str, str, float]] = {}    # note -> (its date, name, origin, when)
+        self._places: Tuple[float, List[Tuple[str, str]], Dict[Tuple[str, int], str]] = (-1e9, [], {})
 
     @property
     def home(self) -> str:
@@ -201,6 +203,14 @@ class FreedesktopTrash(_Bin):
                 t.join(max(0.0, until - time.monotonic()))
             out += list(found)
         return list(dict.fromkeys(out))
+
+    def _known(self) -> Tuple[List[Tuple[str, str]], Dict[Tuple[str, int], str]]:
+        """The trash folders that answer at once, and the tops of drives found so far (_top_of), as they were a moment
+        ago. (When a thousand files went in, all drives were looked at a thousand times: half of the time it took.)"""
+        now = time.monotonic()
+        if now - self._places[0] > A_MOMENT:
+            self._places = (now, self._bins(network=False), {})
+        return self._places[1:]
 
     # -- what is in them ---------------------------------------------------------------
     def items(self) -> List[TrashItem]:
@@ -289,7 +299,8 @@ class FreedesktopTrash(_Bin):
     def put(self, path: str) -> str:
         path = os.path.abspath(path)
         st = os.lstat(path)
-        for folder, _top in self._bins(network=False):
+        bins, tops = self._known()
+        for folder, _top in bins:
             if is_inside(path, folder) or is_inside(folder, path):
                 raise OSError("It is in the trash already, or the trash is in it")
         home = self.home
@@ -300,7 +311,10 @@ class FreedesktopTrash(_Bin):
             except OSError as exc:
                 if exc.errno != errno.EXDEV:                   # (one device, mounted in two places)
                     raise
-        top = self._top_of(path, st.st_dev)
+        here = (os.path.dirname(path), st.st_dev)
+        if here not in tops:
+            tops[here] = self._top_of(path, st.st_dev)
+        top = tops[here]
         for folder in self._of_drive(top):
             try:
                 return self._put_into(path, folder, top, st)
@@ -339,6 +353,7 @@ class FreedesktopTrash(_Bin):
         files, info = os.path.join(folder, "files"), os.path.join(folder, "info")
         for part in (folder, files, info):
             if not _real_folder(part):
+                self._places = (-1e9, [], {})                  # (one more than there were)
                 os.makedirs(part, 0o700, exist_ok=False)
         if os.lstat(files).st_dev != st.st_dev:
             raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
@@ -579,7 +594,7 @@ class MacTrash(_Bin):
                                'tell application "Finder" to set gone to delete (POSIX file (item 1 of argv))',
                                "-e", "return POSIX path of (gone as alias)", "-e", "end run", os.path.abspath(path)],
                               check=True, capture_output=True, timeout=30)
-        return os.fsdecode(getattr(done, "stdout", b"") or b"").strip().rstrip("/")
+        return os.fsdecode(done.stdout).strip().rstrip("/")
 
 
 # ======================================================================

@@ -246,7 +246,7 @@ class InfoPanel(QWidget):
         self._match_tab_strip()
 
     def _match_tab_strip(self) -> None:
-        main = getattr(self.ctx, "main", None)
+        main = self.ctx.main
         strip = main.findChild(QWidget, "TabStrip") if main is not None else None
         if strip is None:
             return
@@ -321,13 +321,13 @@ class InfoPanel(QWidget):
         if not keep_cache:
             self._cache.clear()
         tab = self.ctx.commands.active_tab()
-        entries = list(getattr(tab, "selected_entries", lambda: [])()) if tab is not None else []
+        entries = tab.selected_entries() if tab is not None else []
         if len(entries) == 1:
             self._show_entry(entries[0], force, quiet=quiet)
         elif len(entries) > 1:
             self._show_many(entries, force)
         else:
-            folder = getattr(tab, "current_folder", None) if tab is not None else None
+            folder = tab.current_folder if tab is not None else None
             if folder and not folder.startswith(("computer://", "device://")):
                 self._show_entry(self._folder_entry(folder), force, this_folder=True, quiet=quiet)
             else:
@@ -380,8 +380,7 @@ class InfoPanel(QWidget):
         self.icon.setPixmap(self.ctx.icons.for_entry(e).pixmap(36, 36))
         self.name.setText(e.name)
         fs = self.ctx.vfs.resolve(e.path)
-        is_local = bool(getattr(fs, "is_local", False))
-        root = self.ctx.cloud.find(e.path) if is_local else None
+        root = self.ctx.cloud.find(e.path) if fs.is_local else None
         state = cloud.effective_state(e.cloud, root is not None, root.reports_local if root else False)
         deep = state != cloud.ONLINE
         cached = self._cache.get(key)
@@ -399,7 +398,7 @@ class InfoPanel(QWidget):
             self._details_timer.start(0 if force else DETAILS_DELAY_MS)
         if not deep:
             self._set_note("Only in the cloud — the details aren't read, so the file isn't downloaded.")
-        self._set_actions(e.is_dir, not e.is_dir and is_local and deep)
+        self._set_actions(e.is_dir, not e.is_dir and fs.is_local and deep)
 
     def _start_details(self) -> None:
         if self._pending is None:
@@ -629,15 +628,19 @@ class InfoPanel(QWidget):
         QGuiApplication.clipboard().setText(head + "\n\n" + self._info.as_text())
         self.ctx.bus.publish(Topics.STATUS_MESSAGE, text="Details copied", level="info")
 
+    def _new_action(self) -> CancelToken:
+        """For what a button of the panel starts: the one before ends."""
+        if self._action_token is not None:
+            self._action_token.cancel()
+        self._action_token = CancelToken()
+        return self._action_token
+
     def _calculate_size(self) -> None:
         from ..services.walker import folder_size
         entries = list(self._entries)
         if not entries:
             return
-        if self._action_token is not None:
-            self._action_token.cancel()
-        token = self._action_token = CancelToken()
-        key = self._key
+        token, key = self._new_action(), self._key
         dirs = [e for e in entries if e.is_dir]
         file_bytes = sum(e.size for e in entries if not e.is_dir)
         post = self.ctx.dispatcher.post
@@ -672,17 +675,13 @@ class InfoPanel(QWidget):
         e = self._entry
         if e is None or e.is_dir:
             return
-        if self._action_token is not None:
-            self._action_token.cancel()
-        token = self._action_token = CancelToken()
-        key = self._key
+        token, key = self._new_action(), self._key
         self.action_result.setText("SHA-256: calculating…")
         self.action_result.show()
 
         def done(digest: str) -> None:
             if key == self._key:
                 self.action_result.setText(f"SHA-256:\n{_breakable(digest)}")
-        # Hashing is CPU work: a separate process keeps the window smooth.
-        self.ctx.runner.submit(sha256_file, e.path, pool="process", token=token, on_done=done,
+        self.ctx.runner.submit(sha256_file, e.path, token, token=token, on_done=done,
                                on_error=lambda exc: key == self._key and self.action_result.setText(str(exc)))
 

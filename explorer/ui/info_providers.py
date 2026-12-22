@@ -15,14 +15,16 @@ are safe in worker threads.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from functools import cached_property
+from typing import FrozenSet, Optional
 
 from PySide6.QtCore import QBuffer, QByteArray, QSize
-from PySide6.QtGui import QImage, QImageReader, QPainter
+from PySide6.QtGui import QImageReader
 
 from ..services.metadata import register
 from ..services.metadata import tools
-from ..services.metadata.base import Info, InfoProvider, Source
+from ..services.metadata.base import Info, InfoProvider, Section, Source
+from .thumbnails import pdf_pages
 
 log = logging.getLogger(__name__)
 
@@ -184,14 +186,16 @@ class ImageProvider(InfoProvider):
     priority = 75
     local_only = False
 
-    def __init__(self) -> None:
+    @cached_property
+    def exts(self) -> FrozenSet[str]:                                     # noqa: D102
+        """(Asked for by the thread that reads: Pillow has to load all its plugins to say, 40 ms.)"""
         from .thumbnails.pictures import pillow_formats
         formats = {bytes(f).decode().lower() for f in QImageReader.supportedImageFormats()}
         if "jpeg" in formats:
             formats |= {"jpg", "jfif"}
         if "tiff" in formats:
             formats.add("tif")
-        self.exts = frozenset((formats | pillow_formats()) - {"pdf"})     # (Pillow: AVIF, HEIC, JPEG 2000...)
+        return frozenset((formats | pillow_formats()) - {"pdf"})          # (Pillow: AVIF, HEIC, JPEG 2000...)
 
     def extract(self, src: Source) -> Optional[Info]:
         reader, keep = _reader(src)
@@ -228,47 +232,6 @@ class ImageProvider(InfoProvider):
 # ======================================================================================
 # PDF
 # ======================================================================================
-def _qtpdf():
-    try:
-        from PySide6.QtPdf import QPdfDocument
-        return QPdfDocument
-    except ImportError:
-        return None
-
-
-def render_pdf_page(path: str, width: int = 640, fit: int = 0) -> Optional[QImage]:
-    """Worker thread: the first page as an image, ``width`` wide - or, with ``fit``, as big as fits in a
-    ``fit`` x ``fit`` square (thumbnails)."""
-    QPdfDocument = _qtpdf()
-    if QPdfDocument is not None:
-        doc = QPdfDocument(None)
-        try:
-            if doc.load(path) != QPdfDocument.Error.None_ or doc.pageCount() < 1:
-                return None
-            pt = doc.pagePointSize(0)
-            if fit and pt.width() > 0 and pt.height() > pt.width():                  # (upright: as tall as fits)
-                height, width = fit, max(1, round(fit * pt.width() / pt.height()))
-            else:
-                width = fit or width
-                height = round(width * pt.height() / pt.width()) if pt.width() > 0 else round(width * 1.414)
-            image = doc.render(0, QSize(width, height))
-            if image.isNull():
-                return None
-            page = QImage(image.size(), QImage.Format.Format_RGB32)     # PDF pages are transparent: paper is white
-            page.fill(0xFFFFFF)
-            painter = QPainter(page)
-            painter.drawImage(0, 0, image)
-            painter.end()
-            return page
-        finally:
-            doc.close()
-    exe = tools.which("pdftoppm")
-    if exe:
-        data = tools.run([exe, "-jpeg", "-f", "1", "-l", "1", "-scale-to", str(fit or width), path], timeout=15)
-        return QImage.fromData(data) if data else None
-    return None
-
-
 def _pdfinfo(path: str, token) -> dict:
     out = tools.run([tools.which("pdfinfo"), "-isodates", path], timeout=10, token=token)
     fields = {}
@@ -289,7 +252,7 @@ class PdfProvider(InfoProvider):
     priority = 75
 
     def available(self) -> bool:
-        return bool(tools.which("pdfinfo") or _qtpdf())
+        return bool(tools.which("pdfinfo") or pdf_pages.qt_pdf())
 
     def missing_hint(self) -> str:
         return "Install poppler-utils (pdfinfo) to see PDF details."
@@ -328,37 +291,44 @@ class PdfProvider(InfoProvider):
                 else:
                     p.add("Page size", size)
         else:
-            QPdfDocument = _qtpdf()
-            doc = QPdfDocument(None)
-            try:
-                err = doc.load(src.path)
-                if err == QPdfDocument.Error.IncorrectPassword:
-                    d.add("Protected", "Password needed to open it")
+            with pdf_pages.in_turn:
+                if not self._by_qt(src.path, d, p):
                     return info
-                if err != QPdfDocument.Error.None_:
-                    raise OSError(f"Can't read this PDF ({err.name})")
-                F = QPdfDocument.MetaDataField
-                for label, field in (("Title", F.Title), ("Author", F.Author), ("Subject", F.Subject),
-                                     ("Keywords", F.Keywords)):
-                    d.add(label, str(doc.metaData(field) or "").strip())
-                for label, field in (("Created", F.CreationDate), ("Modified", F.ModificationDate)):
-                    value = doc.metaData(field)
-                    if hasattr(value, "toString"):
-                        value = value.toString("yyyy-MM-dd HH:mm") if value.isValid() else ""
-                    d.add(label, value)
-                d.add("Made with", " / ".join(dict.fromkeys(
-                    x for x in (str(doc.metaData(F.Creator) or ""), str(doc.metaData(F.Producer) or "")) if x)))
-                p.add("Pages", f"{doc.pageCount():,}")
-                pt = doc.pagePointSize(0)
-                if pt.width() > 0:
-                    w, h = pt.width() * 25.4 / 72, pt.height() * 25.4 / 72
-                    p.add("Page size", f"{w:.0f} × {h:.0f} mm" + (f"  ({paper_name(w, h)})" if paper_name(w, h) else ""))
-            finally:
-                doc.close()
         path = src.path
-        if _qtpdf() or tools.which("pdftoppm"):
-            info.preview = lambda token=None: render_pdf_page(path)
+        if pdf_pages.can_draw():
+            info.preview = lambda token=None: pdf_pages.first_page(path)
         return info
+
+    @staticmethod
+    def _by_qt(path: str, d: Section, p: Section) -> bool:
+        """The details as Qt's PDF module knows them. False: a password is needed."""
+        QPdfDocument = pdf_pages.qt_pdf()
+        doc = QPdfDocument(None)
+        try:
+            err = doc.load(path)
+            if err == QPdfDocument.Error.IncorrectPassword:
+                d.add("Protected", "Password needed to open it")
+                return False
+            if err != QPdfDocument.Error.None_:
+                raise OSError(f"Can't read this PDF ({err.name})")
+            F = QPdfDocument.MetaDataField
+            for label, field in (("Title", F.Title), ("Author", F.Author), ("Subject", F.Subject), ("Keywords", F.Keywords)):
+                d.add(label, str(doc.metaData(field) or "").strip())
+            for label, field in (("Created", F.CreationDate), ("Modified", F.ModificationDate)):
+                value = doc.metaData(field)
+                if hasattr(value, "toString"):
+                    value = value.toString("yyyy-MM-dd HH:mm") if value.isValid() else ""
+                d.add(label, value)
+            d.add("Made with", " / ".join(dict.fromkeys(
+                x for x in (str(doc.metaData(F.Creator) or ""), str(doc.metaData(F.Producer) or "")) if x)))
+            p.add("Pages", f"{doc.pageCount():,}")
+            pt = doc.pagePointSize(0)
+            if pt.width() > 0:
+                w, h = pt.width() * 25.4 / 72, pt.height() * 25.4 / 72
+                p.add("Page size", f"{w:.0f} × {h:.0f} mm" + (f"  ({paper_name(w, h)})" if paper_name(w, h) else ""))
+        finally:
+            doc.close()
+        return True
 
 
 _registered = False

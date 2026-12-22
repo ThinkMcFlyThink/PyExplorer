@@ -1,6 +1,6 @@
 """
 Tests for copying many small files quickly without losing any (services/group_copy.py, disk_io.py,
-disk_kind.py, unfinished.py, and the routes in services/transfer_engine.py).
+disk_kind.py, and the routes in services/transfer_engine.py).
 
     python tests/test_many_files.py
 
@@ -8,197 +8,31 @@ disk_kind.py, unfinished.py, and the routes in services/transfer_engine.py).
    threads as on Windows), side by side (a network drive), one at a time.
 2. It is quick for the right reason: the files share their flushes - and are still flushed, read back
    FROM THE DISK, and only then named; a move deletes an original last of all.
-3. Faults: a bad drive, an unreadable file, a full drive, a disk that fails to write, an original that
-   changes while it is moved, a name that is taken meanwhile, two files of one name.
-4. Cancelled, or killed, at any moment: a file with its real name is always a whole one, nothing is
-   lost, and nothing half-copied stays behind.
-5. The window: however many files there are, counting them takes next to no time.
+3. The window: however many files there are, counting them takes next to no time.
+
+And: which disk is it, Windows' own calls, and a network or a server is asked as little as needed.
+
+(What goes wrong: test_many_files_faults.py. Cancelled or killed: test_many_files_cancelled.py.)
 
 Windows itself isn't tested here. Its own calls are played by stand-ins, which refuse what Windows'
 documentation says it refuses.
 """
-import atexit
 import errno
 import os
-import random
 import shutil
-import signal
 import stat
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-many-")
+from many_files import (LINUX, NOTES, POSIX, REAL, SYSTEM, WAYS, WHOLE, answer, apart, asked, check, copy, disp,
+                        engine, finish, fresh, here, make_files, normal, options, pretend, rnd, tree, vfs,
+                        while_others_write, write)
 
-from explorer.core import transfer_model as tm  # noqa: E402
-from explorer.core.events import EventBus  # noqa: E402
-from explorer.core.tasks import JobManager, TaskRunner, UIDispatcher  # noqa: E402
-from explorer.services import disk_io, disk_kind, group_copy, safe_replace, transfer_engine, unfinished  # noqa: E402
-from explorer.services.disk_kind import MEMORY, NETWORK, SPINNING, SSD, STICK, UNKNOWN, Disk  # noqa: E402
-from explorer.vfs.local import LocalFileSystem as LocalFS  # noqa: E402
-
-LINUX = sys.platform.startswith("linux")
-POSIX = os.name == "posix"
-NOTES = os.path.join(os.environ["PYEXPLORER_CONFIG_DIR"], "unfinished")
-
-
-def check(cond, message):
-    if not cond:
-        raise AssertionError(message)
-    print("  ok -", message)
-
-
-class Vfs:
-    def __init__(self):
-        self.local, self.others = LocalFS(), {}
-
-    def resolve(self, path):
-        return next((fs for prefix, fs in self.others.items() if path.startswith(prefix)), self.local)
-
-
-disp = UIDispatcher(lambda ms, fn: None)
-runner = TaskRunner(disp)
-jobs = JobManager(disp, EventBus())
-vfs = Vfs()
-options = {"verify": True, "algorithm": "blake2b", "verify_from_disk": True, "small_files": "auto"}
-asked, history, answer = [], [], {"choice": "overwrite"}
-
-
-def ask(src, dst):
-    asked.append(dst.name)
-    return answer["choice"], False
-
-
-engine = transfer_engine.TransferEngine(vfs, runner, jobs, tm.TransferLog(None), lambda: dict(options), ask,
-                                        lambda folders: None, lambda kind, items: history.append((kind, items)),
-                                        lambda event, t: None, notes=NOTES)
-
-
-def wait(t, timeout=60):
-    end = time.time() + timeout
-    while t.active and time.time() < end:
-        disp.pump_once()
-        time.sleep(0.001)
-    for _ in range(10):
-        disp.pump_once()
-    assert not t.active, f"still {t.state}: {t.current}"
-    return t
-
-
-def copy(sources, dest, move=False):
-    asked.clear()
-    return wait(engine.start(sources if isinstance(sources, list) else [sources], dest, move))
-
-
-def write(path, data=b"x", when=None):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as fh:
-        fh.write(data)
-    if when:
-        os.utime(path, ns=(when, when))
-    return path
-
-
-def tree(folder):
-    """{path below it: content} - anything left behind would show."""
-    out = {}
-    for r, _ds, fs in os.walk(folder):
-        for n in fs:
-            p = os.path.join(r, n)
-            with open(p, "rb") as fh:
-                out[os.path.relpath(p, folder).replace(os.sep, "/")] = fh.read()
-    return out
-
-
-EVERYTHING = tempfile.mkdtemp(prefix="pyx-many-data-")                 # (hundreds of thousands of files: removed at the end)
-atexit.register(shutil.rmtree, EVERYTHING, ignore_errors=True)
-atexit.register(shutil.rmtree, os.environ["PYEXPLORER_CONFIG_DIR"], ignore_errors=True)
-
-
-def fresh():
-    root = tempfile.mkdtemp(dir=EVERYTHING)
-    return lambda *a: os.path.join(root, *a)
-
-
-def make_files(folder, count, rnd, per_folder=40, biggest=20_000):
-    made = {}
-    for i in range(count):
-        rel = f"part {i // per_folder}/{'deep/' if i % 7 == 0 else ''}file {i}.dat"
-        size = 0 if i % 23 == 0 else rnd.randrange(1, biggest)
-        made[rel] = rnd.randbytes(size) if hasattr(rnd, "randbytes") else os.urandom(size)
-        write(os.path.join(folder, *rel.split("/")), made[rel], 1_500_000_000_123_456_700 + i * 1_000_000_000)
-    return made
-
-
-def left_behind(folder):
-    return [n for r, ds, fs in os.walk(folder) for n in fs + ds if n.endswith((".part", ".old"))]
-
-
-# ---------------------------------------------------------------------- the ways a copy can go
-REAL = {"disk_of": disk_kind.disk_of, "tell": group_copy.CAN_TELL, "at_once": dict(disk_kind.AT_ONCE),
-        "same_volume": LocalFS.same_volume, "open_new": LocalFS.open_new, "open_read": LocalFS.open_read,
-        "remove_file": LocalFS.remove_file, "volume": disk_io._flush_volume, "others": disk_io._others_wait,
-        "tells": disk_io._syncfs_tells}
-
-
-def pretend(source, dest):
-    """Every path with /dst below it is on ``dest``, the others on ``source``."""
-    def disk_of(path):
-        return dest if f"{os.sep}dst" in path else source
-    disk_io.disk_of = transfer_engine.disk_of = disk_of
-
-
-def normal():
-    disk_io.disk_of = transfer_engine.disk_of = REAL["disk_of"]
-    disk_io.CAN_TELL = group_copy.CAN_TELL = REAL["tell"]
-    disk_kind.AT_ONCE.update(REAL["at_once"])
-    LocalFS.open_new, LocalFS.open_read, LocalFS.remove_file = REAL["open_new"], REAL["open_read"], REAL["remove_file"]
-    LocalFS.same_volume = REAL["same_volume"]
-    disk_io._flush_volume, disk_io._others_wait, disk_io._syncfs_tells = REAL["volume"], REAL["others"], REAL["tells"]
-    options.update(verify=True, verify_from_disk=True, small_files="auto")
-    answer["choice"] = "overwrite"
-
-
-here = REAL["disk_of"](tempfile.gettempdir())
-SYSTEM = here.system if LINUX else ""
-WHOLE = "btrfs" if LINUX else ""                                      # (stands for every one that is flushed as a whole)
-
-
-def threads_like_windows():
-    pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", SYSTEM))
-    disk_io.CAN_TELL = group_copy.CAN_TELL = False
-
-
-def while_others_write():
-    pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", SYSTEM))
-    disk_io._others_wait = lambda size: True
-
-
-def one_at_a_time():
-    options["small_files"] = "one"
-
-
-WAYS = {
-    "as this computer does it": lambda: None,
-    "an SSD to another": lambda: pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", SYSTEM)),
-    "within one spinning disk": lambda: pretend(Disk(SPINNING, "a", SYSTEM), Disk(SPINNING, "a", SYSTEM)),
-    "a spinning disk to a USB stick": lambda: pretend(Disk(SPINNING, "a", SYSTEM), Disk(STICK, "b", SYSTEM)),
-    "with threads, as on Windows": threads_like_windows,
-    "while other programs write a lot": while_others_write,
-    "to a disk that is flushed as a whole": lambda: pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", WHOLE)),
-    "from a disk with a driver of its own": lambda: pretend(Disk(SPINNING, "a", "fuseblk"), Disk(SPINNING, "b", SYSTEM)),
-    "to a network drive": lambda: pretend(Disk(SSD, "a", SYSTEM), Disk(NETWORK, "//nas/share", "cifs")),
-    "a spinning disk to a network drive": lambda: pretend(Disk(SPINNING, "a", SYSTEM), Disk(NETWORK, "//nas/s", "cifs")),
-    "from a network drive": lambda: pretend(Disk(NETWORK, "//nas/share", "cifs"), Disk(SSD, "b", SYSTEM)),
-    "a disk that can't be flushed as a whole": lambda: pretend(Disk(SSD, "a", SYSTEM), Disk(UNKNOWN, "", "fuse.other")),
-    "one at a time": one_at_a_time,
-}
-GROUPED = [w for w in WAYS if "network drive" not in w and "one at a time" not in w and "as a whole" not in w] + ["from a network drive"]
-apart = lambda self, a, b: False                                      # noqa: E731  (a move between two drives)
-rnd = random.Random(7)
+from explorer.core import transfer_model as tm
+from explorer.services import disk_io, disk_kind, group_copy, safe_replace, transfer_engine
+from explorer.services.disk_kind import MEMORY, NETWORK, SPINNING, SSD, STICK, UNKNOWN, Disk
+from explorer.vfs.local import LocalFileSystem as LocalFS
 
 # ======================================================================
 print("1. what arrives is what was sent")
@@ -392,7 +226,7 @@ for way in ("as this computer does it", "with threads, as on Windows", "one at a
         assert done.count("flush") >= 40, way
 normal()
 check(True, "a move without verification: still no original goes before its copy is on the disk")
-engine._clock["x"] = transfer_engine.deque([(0.0, 0)], 5)                # (paused and resumed while others look at the clock)
+engine._clock["x"] = transfer_engine.deque([(0.0, 0, 0)], 5)               # (paused and resumed while others look at the clock)
 x = tm.Transfer("copy", ["/a"], "/b")
 x.id, stop, trouble = "x", threading.Event(), []
 engine._running["x"] = threading.Event()
@@ -406,378 +240,18 @@ def look():
         trouble.append(exc)
 
 
+often = sys.getswitchinterval()
+sys.setswitchinterval(1e-5)                                            # (they take turns as often as they can)
 lookers = [threading.Thread(target=look) for _ in range(3)]
 [th.start() for th in lookers]
 for _ in range(3000):
     engine._running["x"].clear()
     threading.Thread(target=engine._running["x"].set).start()
-    engine._checkpoint(x)
+    engine.checkpoint(x)
 stop.set(), [th.join() for th in lookers]
+sys.setswitchinterval(often)
 del engine._clock["x"], engine._running["x"]
 check(not trouble, "pausing and resuming never upsets the speed clock")
-
-# ======================================================================
-print("3. faults")
-
-
-class BadDrive:
-    """It writes something else than it is given."""
-
-    def __init__(self, fh):
-        self.fh, self.first = fh, True
-
-    def write(self, data):
-        if self.first and data:
-            data, self.first = bytes([data[0] ^ 1]) + bytes(data[1:]), False
-        return self.fh.write(data)
-
-    def __getattr__(self, name):
-        return getattr(self.fh, name)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_a):
-        self.fh.close()
-
-
-for way, set_up in WAYS.items():
-    P = fresh()
-    sent = make_files(P("src", "data"), 120, rnd)
-    write(P("dst", "data", "part 0", "file 1.dat"), b"what was there")
-    os.makedirs(P("dst"), exist_ok=True)
-    set_up()
-    LocalFS.same_volume = apart
-
-    def open_new(self, path, private=False):
-        name = os.path.basename(path)
-        if "file 11.dat" in name:
-            raise PermissionError(errno.EACCES, "Permission denied", path)
-        fh = REAL["open_new"](self, path, private)
-        return BadDrive(fh) if "file 1.dat" in name or "file 5.dat" in name else fh
-
-    def open_read(self, path):
-        if path.endswith("file 17.dat"):
-            raise OSError(errno.EIO, "Input/output error", path)
-        return REAL["open_read"](self, path)
-    LocalFS.open_new, LocalFS.open_read = open_new, open_read
-    t = copy(P("src", "data"), P("dst"), move=True)
-    normal()
-    bad = {f"part 0/{n}": None for n in ("file 1.dat", "file 5.dat", "file 11.dat", "file 17.dat")}
-    states = {f.rel[5:]: f.state for f in t.files if not f.is_dir}
-    good = {rel: data for rel, data in sent.items() if rel not in bad}
-    assert t.state == tm.DONE and {r: s for r, s in states.items() if s != tm.VERIFIED} == \
-        {"part 0/file 1.dat": tm.VERIFY_FAILED, "part 0/file 5.dat": tm.VERIFY_FAILED,
-         "part 0/file 11.dat": tm.FAILED, "part 0/file 17.dat": tm.FAILED}, (way, states)
-    assert tree(P("dst", "data")) == {**good, "part 0/file 1.dat": b"what was there"}, way
-    assert tree(P("src", "data")) == {rel: sent[rel] for rel in bad}, way
-    shutil.rmtree(P())
-check(True, f"a bad drive, and files that can't be written or read: the others all arrive, whichever way ({len(WAYS)})")
-check(True, "...a bad copy isn't left under the file's name, the file that was there is, and so are the originals")
-
-for way, set_up in WAYS.items():
-    P = fresh()
-    sent = make_files(P("src", "data"), 150, rnd)
-    os.makedirs(P("dst"))
-    set_up()
-    room = [60]
-
-    def until_full(self, path, private=False):
-        with lock:
-            room[0] -= 1
-            if room[0] < 0:
-                raise OSError(errno.ENOSPC, "No space left on device", path)
-        return REAL["open_new"](self, path, private)
-    LocalFS.open_new = until_full
-    t = copy(P("src", "data"), P("dst"))
-    normal()
-    got = tree(P("dst", "data"))
-    states = {f.rel[5:]: f.state for f in t.files if not f.is_dir}
-    verified = {rel for rel, s in states.items() if s == tm.VERIFIED}
-    assert t.state == tm.NO_SPACE and "full" in t.message and len(got) == 60, (way, t.state, len(got))
-    assert got == {rel: sent[rel] for rel in verified} and tm.FAILED in states.values() and \
-        set(states.values()) == {tm.VERIFIED, tm.FAILED, tm.NOT_COPIED}, way
-    assert not left_behind(P("dst"))
-    shutil.rmtree(P())
-check(True, "the drive fills up: it stops there. What fitted is checked and stays, the rest is marked")
-
-P = fresh()
-sent = make_files(P("src", "data"), 90, rnd)
-os.makedirs(P("dst"))
-
-
-def fails(paths):
-    raise OSError(errno.EIO, "Input/output error")
-
-
-if LINUX:
-    pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", WHOLE))
-    disk_io._flush_volume = fails
-    real_one = disk_io._flush_one
-
-    def one(path):
-        if "file 8.dat" in path:
-            raise OSError(errno.EIO, "Input/output error", path)
-        return real_one(path)
-    disk_io._flush_one = one
-    for system in (WHOLE, "ext4"):
-        shutil.rmtree(P("dst")), os.makedirs(P("dst"))
-        pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", system))
-        disk_io._others_wait = lambda size: False
-        t = copy(P("src", "data"), P("dst"))
-    states = {f.rel[5:]: f.state for f in t.files if not f.is_dir}
-    check([r for r, s in states.items() if s != tm.VERIFIED] == ["part 0/file 8.dat"] and
-          tree(P("dst", "data")) == {r: d for r, d in sent.items() if r != "part 0/file 8.dat"},
-          "the disk reports an error: file by file it turns out which one it was, and the others are fine")
-    shutil.rmtree(P("dst")), os.makedirs(P("dst"))
-    pretend(Disk(SSD, "a", SYSTEM), Disk(SPINNING, "b", "ext4"))
-    disk_io._others_wait = lambda size: True
-    t = copy(P("src", "data"), P("dst"))
-    states = {f.rel[5:]: f.state for f in t.files if not f.is_dir}
-    check([r for r, s in states.items() if s != tm.VERIFIED] == ["part 0/file 8.dat"] and not left_behind(P("dst")),
-          "...the same where each has a flush of its own")
-    disk_io._flush_one = real_one
-    shutil.rmtree(P("dst")), os.makedirs(P("dst"))
-    pretend(Disk(SSD, "a", SYSTEM), Disk(SSD, "b", "fuseblk"))
-    LocalFS.same_volume = apart
-    t = copy(P("src", "data"), P("dst"), move=True)
-    normal()
-    check(not t.ok and tree(P("dst")) == {} and tree(P("src", "data")) == sent,
-          "a driver that can't say which: none of them counts as copied, and every original stays")
-
-for way in ("as this computer does it", "with threads, as on Windows", "one at a time", "to a network drive"):
-    P = fresh()
-    sent = make_files(P("src", "data"), 60, rnd)
-    os.makedirs(P("dst"))
-    WAYS[way]()
-    LocalFS.same_volume = apart
-    changed = P("src", "data", "part 0", "file 9.dat")
-    real_commit = safe_replace.SafeTarget.commit
-
-    def commit(self):
-        if "file 9.dat" in self.path:
-            write(changed, b"saved by another program meanwhile")
-        real_commit(self)
-    safe_replace.SafeTarget.commit = commit
-    t = copy(P("src", "data"), P("dst"), move=True)
-    safe_replace.SafeTarget.commit = real_commit
-    normal()
-    item = next(f for f in t.files if f.rel.endswith("file 9.dat"))
-    assert tree(P("src")) == {"data/part 0/file 9.dat": b"saved by another program meanwhile"} and \
-        tree(P("dst", "data")) == sent and item.state == tm.FAILED and "was changed" in item.error, (way, item.error)
-check(True, "an original that changes while it is being moved is not deleted")
-
-if LINUX:
-    P = fresh()
-    sent = make_files(P("src", "data"), 30, rnd)
-    os.makedirs(P("dst"))
-    LocalFS.same_volume = apart
-    real_names = disk_io.Flusher.flush_names
-    disk_io.Flusher.flush_names = lambda self, paths: {p: OSError(errno.EIO, "Input/output error") for p in paths}
-    t = copy(P("src", "data"), P("dst"), move=True)
-    disk_io.Flusher.flush_names = real_names
-    normal()
-    check(tree(P("src", "data")) == sent and tree(P("dst", "data")) == sent and t.failed == 30,
-          "the disk doesn't confirm the new names: the originals stay")
-
-# ======================================================================
-print("names")
-for how in ("copied", "moved to another drive", "moved within a drive"):
-    for way in (WAYS if how != "moved within a drive" else ["as this computer does it"]):
-        P = fresh()
-        for d in "abc":
-            write(P("src", d, "report.txt"), d.encode()), write(P("src", d, "album", "x.jpg"), d.encode() * 2)
-        os.makedirs(P("dst"))
-        sources = [P("src", d, n) for n in ("report.txt", "album") for d in "abc"]
-        WAYS[way]()
-        move = how != "copied"
-        if how == "moved to another drive":
-            LocalFS.same_volume = apart
-        history.clear()
-        t = copy(sources, P("dst"), move)
-        assert t.ok and not asked, (way, [(f.rel, f.state, f.error) for f in t.files])
-        recorded = [i["dst"] for i in history[-1][1]]
-        assert all(os.path.exists(p) for p in recorded) and len(set(recorded[:3])) == 3, recorded
-        normal()
-        got = tree(P("dst"))
-        assert sorted(got.values()) == [b"a", b"aa", b"b", b"bb", b"c", b"cc"], (how, way, got)
-        assert {"report.txt", "report (2).txt", "report (3).txt"} <= set(got), got
-        assert (tree(P("src")) == {}) == move, how
-check(True, "files and folders of one name, from three places: every one arrives, as “report (2).txt”. (Regression: "
-            "only the last was left, and all were ticked off)")
-
-for way in WAYS:
-    P = fresh()
-    sent = make_files(P("src", "data"), 50, rnd)
-    os.makedirs(P("dst"))
-    WAYS[way]()
-
-    def taken(self, path, private=False, theirs=P("dst", "data", "part 0", "file 3.dat")):
-        if "file 3.dat" in path and not os.path.exists(theirs):
-            fh = REAL["open_new"](self, path, private)
-            if path != theirs:
-                write(theirs, b"another program's")
-            return fh
-        return REAL["open_new"](self, path, private)
-    LocalFS.open_new = taken
-    t = copy(P("src", "data"), P("dst"))
-    normal()
-    got = tree(P("dst", "data"))
-    if "part 0/file 3 (2).dat" in got:
-        assert got.pop("part 0/file 3 (2).dat") == sent["part 0/file 3.dat"] and \
-            got.pop("part 0/file 3.dat") == b"another program's", way
-        assert any(f.rel == "data/part 0/file 3 (2).dat" and f.state == tm.VERIFIED for f in t.files)
-        assert got == {r: d for r, d in sent.items() if r != "part 0/file 3.dat"}
-    else:
-        assert got == sent and way not in GROUPED, way              # (it wrote under the name itself: nobody could take it)
-check(True, "another program takes the name while the file is being copied: both are there")
-if POSIX:
-    P = fresh()
-    write(P("dst", "precious.txt"), b"precious"), os.makedirs(P("src"))
-    os.symlink(P("dst", "precious.txt"), P("src", "precious.txt"))
-    for move in (False, True):
-        t = copy(P("src", "precious.txt"), P("dst"), move)
-        assert not t.ok and tree(P("dst")) == {"precious.txt": b"precious"} and os.path.islink(P("src", "precious.txt"))
-    check("link" in t.files[0].error, "a link never takes the place of the very file it leads to, even if asked to")
-
-# ======================================================================
-print("4. cancelled at any moment")
-
-
-def whole(folder, sent, came_from=None):
-    """Nothing half-copied, nothing lost. Returns how many arrived."""
-    got = tree(folder)
-    assert not left_behind(folder), left_behind(folder)[:3]
-    wrong = [r for r, d in got.items() if sent.get(r) != d]
-    assert not wrong, ("not whole:", wrong[:3])
-    if came_from is not None:
-        still = tree(came_from)
-        assert all(r in still or r in got for r in sent), "lost"
-        assert all(still[r] == sent[r] for r in still)
-    return len(got)
-
-
-moments = set()
-for way, set_up in WAYS.items():
-    counts = []
-    for move in (False, True):
-        P = fresh()
-        sent = make_files(P("src", "data"), 900, rnd, biggest=3000)
-        for attempt in range(5):
-            if not os.path.exists(P("src", "data")):                  # (moved to the end before the cancel came)
-                break
-            os.makedirs(P("dst", "data"), exist_ok=True)
-            set_up()
-            group_copy.GROUP_FILES = 150
-            LocalFS.same_volume = apart
-            answer["choice"] = "skip"
-            t = engine.start([P("src", "data")], P("dst"), move)
-            end = time.time() + 20
-            stop_at = rnd.randrange(5, 800)
-            while t.active and t.at < stop_at and time.time() < end:
-                time.sleep(0.0005)
-            time.sleep(rnd.random() ** 2 * 0.15)
-            if attempt == 2:                                           # (paused first)
-                engine.pause(t)
-                time.sleep(0.05)
-                before = t.done_bytes
-                time.sleep(0.05)
-                assert t.state != tm.PAUSED or t.done_bytes - before <= 4 * 3000, "paused: it stands still"
-            engine.cancel(t)
-            wait(t)
-            normal()
-            group_copy.GROUP_FILES = 1000
-            counts.append(whole(P("dst", "data"), sent, P("src", "data") if move else None))
-            states = [f.state for f in t.files if not f.is_dir]
-            assert set(states) <= {tm.VERIFIED, tm.NOT_COPIED, tm.SKIPPED}, (way, [f.error for f in t.files if f.error][:3])
-            assert t.state in (tm.CANCELLED, tm.DONE)
-            assert not os.listdir(NOTES)
-        LocalFS.same_volume = apart
-        answer["choice"] = "skip"
-        if os.path.exists(P("src", "data")):
-            t = copy(P("src", "data"), P("dst"), move)                 # ...and once more, to the end
-        normal()
-        assert whole(P("dst", "data"), sent) == 900 and t.state == tm.DONE, way
-        shutil.rmtree(P())
-    moments.update(counts)
-    check(True, f"{way}: files there after each cancel {counts} - whole ones, and nothing else")
-check(len(moments) > 12, f"...at {len(moments)} different moments")
-
-if POSIX:
-    print("killed at any moment")
-    child = """
-import sys, os
-sys.path.insert(0, sys.argv[1])
-os.environ["PYEXPLORER_CONFIG_DIR"] = sys.argv[2]
-from explorer.core import transfer_model as tm
-from explorer.core.events import EventBus
-from explorer.core.tasks import JobManager, TaskRunner, UIDispatcher
-from explorer.services import transfer_engine, group_copy
-from explorer.vfs.local import LocalFileSystem
-group_copy.GROUP_FILES = 200
-class Vfs:
-    local = LocalFileSystem()
-    def resolve(self, path): return self.local
-LocalFileSystem.same_volume = lambda self, a, b: False
-disp = UIDispatcher(lambda ms, fn: None)
-e = transfer_engine.TransferEngine(Vfs(), TaskRunner(disp), JobManager(disp, EventBus()), tm.TransferLog(None),
-    lambda: {"verify": True, "algorithm": "blake2b"}, lambda s, d: ("skip", True), lambda f: None, lambda k, i: None,
-    lambda ev, t: None, notes=os.path.join(sys.argv[2], "unfinished"))
-t = e.start([sys.argv[3]], sys.argv[4], sys.argv[5] == "move")
-import time
-print("started", flush=True)
-while t.active: time.sleep(0.005)
-os._exit(0)
-"""
-    repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-    tidied, arrived, untouched = [], [], 0
-    for move in (False, True):
-        P = fresh()
-        sent = make_files(P("src", "data"), 3000, rnd, per_folder=300, biggest=1500)
-        os.makedirs(P("dst", "data"))
-        for attempt in range(5):
-            proc = subprocess.Popen([sys.executable, "-c", child, repo, os.environ["PYEXPLORER_CONFIG_DIR"], P("src", "data"),
-                                     P("dst"), "move" if move else "copy"], stdout=subprocess.PIPE)
-            proc.stdout.readline()
-            time.sleep(0.05 + rnd.random() * 0.35)
-            if proc.poll() is None and os.listdir(NOTES):
-                os.kill(proc.pid, signal.SIGSTOP)
-                parts = left_behind(P("dst"))
-                assert unfinished.tidy_up(NOTES) == 0 and left_behind(P("dst")) == parts
-                untouched += bool(parts)
-            proc.kill()
-            proc.wait()
-            got = tree(P("dst", "data"))
-            real_names = {r: d for r, d in got.items() if not r.endswith(".part")}
-            assert all(sent[r] == d for r, d in real_names.items()), "a file with its real name is a whole one"
-            if move:
-                still = tree(P("src", "data"))
-                assert all(r in still or r in real_names for r in sent), "lost"
-            tidied.append(unfinished.tidy_up(NOTES))
-            arrived.append(whole(P("dst", "data"), sent))
-            assert not os.listdir(NOTES)
-        shutil.rmtree(P())
-    check(True, f"files there after each kill {arrived} - whole ones; none lost")
-    check(sum(tidied) > 0, f"the next start removes what was half-done {tidied}")
-    check(untouched > 0, "...but never that of a transfer still running in another window")
-    P = fresh()
-    os.makedirs(NOTES, exist_ok=True)
-    for name in (".a.txt.1234567890ab-1.part", ".a.txt.1234567890ab-1.partly", "a.txt.1234567890ab-1.part", ".a.txt.ffff67890abc-1.part"):
-        write(P("dst", name), b"x")
-    with open(os.path.join(NOTES, "1234567890ab.txt"), "w") as fh:
-        fh.write(f'[1, "{P("dst")}"]\n[2, "{P("gone")}"]\n[3, "/hal')
-    check(unfinished.tidy_up(NOTES) == 1 and len(os.listdir(P("dst"))) == 3 and os.listdir(NOTES),
-          "only files with that transfer's own mark; a drive that isn't there now keeps the note")
-    os.remove(os.path.join(NOTES, "1234567890ab.txt"))
-    note = unfinished.Note(NOTES, "abcdefabcdef")
-    unfinished.REWRITE_AFTER = 50
-    for n in range(100):
-        note.add(f"/somewhere/{n}", n), note.finished(n - 1)
-    with open(note.path) as fh:
-        lines = fh.readlines()
-    with open(note.path) as fh:
-        check(len(lines) < 60 and unfinished._folders_in(fh) == {"/somewhere/99"}, "a note stays short, and right")
-    note.close()
 
 # ======================================================================
 print("asking a network or a server as little as needed")
@@ -1074,7 +548,7 @@ if POSIX:
                    "mapped drive": Disk(NETWORK, "d:\\"), "share": Disk(NETWORK, "\\\\nas\\share\\")}, "what kind of disk: from its answers")
 
 # ======================================================================
-print("5. the window and half a million files")
+print("3. the window and half a million files")
 t = tm.Transfer("copy", ["/a"], "/b")
 t.state, t.total_bytes = tm.RUNNING, 1
 t.files = [tm.FileItem("/a/x", "/b/x", "x", 1, is_dir=i % 100 == 0) for i in range(500_000)]
@@ -1095,6 +569,4 @@ small = tm.Transfer("copy", ["/a"], "/b")
 small.files = [tm.FileItem("/a", "/b", "x", 1)]
 check(small.failed == 0 and setattr(small.files[0], "state", tm.FAILED) is None and small.failed == 1, "a few files are always counted")
 
-runner.shutdown()
-check(threading.active_count() < 25, "no threads are left running")
-print("\nMANY FILES TESTS PASSED")
+finish()

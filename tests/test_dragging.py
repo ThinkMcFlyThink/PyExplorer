@@ -55,6 +55,9 @@ if IS_LINUX:
         def same_volume(self, a, b):
             return a.startswith(self.prefix) and b.startswith(self.prefix)
 
+        def why_closed(self, path):
+            return "Nothing in here can be changed" if self.read_only else ""
+
     class Archive(Server):
         read_only = True
 
@@ -134,7 +137,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 qt = QApplication(sys.argv)
 from explorer.app import build_context  # noqa: E402
-from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_to_mime  # noqa: E402
 
 qt.styleHints().setContextMenuTrigger(Qt.ContextMenuTrigger.Release)        # as Windows does
 ctx = build_context(qt)

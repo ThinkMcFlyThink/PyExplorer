@@ -2,7 +2,8 @@
 The window's menu bar, described as data. Items are action ids (see
 actions.py), "-" for a separator, (label, [items]) for a sub-menu, or a
 "prefix.*" pattern meaning "every action whose id starts with prefix.", or
-"@themes": System, then the themes grouped into Dark / Light sub-menus.
+"@themes": System, then the themes grouped into Dark / Light sub-menus, or
+"@send_to": the tools that can do something with what is selected (send_to.py).
 
 Check marks are refreshed every time a menu opens.
 """
@@ -10,9 +11,11 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMenu, QMenuBar
 
+from . import send_to
+
 MENUS = [
     ("&File", ["tab.new", "tab.duplicate", "tab.reopen", "tab.close", "-", "file.new_folder", "file.new_file", "file.new_pod",
-               "-", "file.extract", "tools.compress", "-", "net.new", "net.map_drive", "-", "file.properties", "file.permissions", "-", "app.quit"]),
+               "-", "file.extract", "tools.compress", ("Send to", "@send_to"), "-", "net.new", "net.map_drive", "-", "file.properties", "file.permissions", "-", "app.quit"]),
     ("&Edit", ["edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.copy_path", "edit.pin", "-", "edit.rename", "edit.trash",
                "edit.delete", "edit.empty_trash", "-", "edit.select_all", "edit.invert", "-", "edit.filter", "edit.search", "-",
                "edit.copy_other", "edit.move_other"]),
@@ -45,7 +48,12 @@ def _theme_items():
     return items
 
 
-def _fill(menu: QMenu, items, registry) -> None:
+def _fill(menu: QMenu, items, ctx) -> None:
+    registry = ctx.actions
+    if items == "@send_to":
+        menu.setIcon(ctx.icons.symbol("send"))
+        menu.aboutToShow.connect(lambda: _send_to(menu, ctx))
+        return
     if items == "@themes":
         items = _theme_items()
     if isinstance(items, str) and items.endswith(".*"):
@@ -53,16 +61,22 @@ def _fill(menu: QMenu, items, registry) -> None:
         items = [a.id for a in registry.all() if a.id.startswith(prefix)]
     for item in items:
         if isinstance(item, str) and item.endswith(".*"):       # every action with that prefix, here
-            _fill(menu, item, registry)
+            _fill(menu, item, ctx)
         elif item == "-":
             menu.addSeparator()
         elif isinstance(item, tuple):
             label, sub_items = item
-            _fill(menu.addMenu(label), sub_items, registry)
+            _fill(menu.addMenu(label), sub_items, ctx)
         else:
             qa = registry.qaction(item)
             if qa is not None:
                 menu.addAction(qa)
+
+
+def _send_to(menu: QMenu, ctx) -> None:
+    menu.clear()
+    tab = ctx.commands.tab_in_use()
+    send_to.fill(menu, ctx, send_to.Picked(ctx, tab.selected_entries() if tab is not None else []))
 
 
 def build_menubar(window, ctx) -> QMenuBar:
@@ -70,6 +84,6 @@ def build_menubar(window, ctx) -> QMenuBar:
     bar.clear()
     for title, items in MENUS:
         menu = bar.addMenu(title)
-        _fill(menu, items, ctx.actions)
+        _fill(menu, items, ctx)
         menu.aboutToShow.connect(ctx.actions.sync_checks)
     return bar

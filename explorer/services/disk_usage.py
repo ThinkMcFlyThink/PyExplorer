@@ -7,20 +7,21 @@ in the spirit of WizTree / WinDirStat). No Qt.
     scan = from_index(index, "/home/me")   # the same, from a search index (no reading)
     scan.root                       # Node: the folder, with every sub-folder below it
     scan.types()                    # [(extension, size, count)] biggest first
-    scan.largest                    # [(size, folder node, file index)] biggest files
+    scan.largest                    # the biggest files: Large, biggest first
 
-How it reads: several threads at once (disks answer faster when asked in
-parallel), each listing one folder at a time with os.scandir. Links are not
+    change = scan.read_again(node)  # something changed in that folder (worker thread)
+    scan.put_in(change)             # ...and it counts (in the window's thread: nobody sees half of it)
+
+How it reads: folder after folder with os.scandir, by several threads if the
+disk is what takes the time (walker.py). Links are not
 followed (so nothing is counted twice and link loops can't happen), and by
 default the scan stays on the drive it started on (other drives mounted inside
 it - and /proc, /sys... - are left out). Each file is counted once, with its
 size and, where the system says, the space it really takes on the disk.
 
-Memory: folders are objects; the files of a folder are two compact lists (names
-and sizes), so a few million files fit in a few hundred MB.
-
-After a delete or a change, ``rescan(node)`` reads one folder again and fixes
-the totals of every folder above it.
+Memory: folders are objects; the names of the files in one are a single string,
+their sizes a single string of bytes. So a million files take 100 MB with their
+folders. (With an object for each name it was 170.)
 
 Shared with Search: the app reads folders for Disk usage through the search
 indexes (services/index_manager.py) - a folder Search has indexed opens here
@@ -31,29 +32,32 @@ sharing is off.
 from __future__ import annotations
 
 import heapq
+import itertools
 import os
 import stat as stat_mod
-import threading
 import time
 from array import array
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from operator import itemgetter
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from ..core.fileinfo import ext_of
-from ..core.formatting import human_size
+from ..core.formatting import human_size, reason
+from ..core.pace import give_way
 from ..core.paths import name_of
 from ..core.platform_info import IS_LINUX, IS_WINDOWS
 from ..core.tasks import Cancelled
-from .file_index import DIR, LINK, MOUNT, SPECIAL
-from .walker import walk_folders
+from .file_index import DIR, LINK, MOUNT, SPECIAL, UNIT
+from .walker import auto_workers, walk_folders
 
 SKIP_ON_LINUX = {"/proc", "/sys", "/dev", "/run", "/snap"}
 LARGEST = 1000                       # files kept in the "largest files" list
 
+Progress = Callable[[int, int, int, str], None]          # files, folders, bytes, the folder being read
+
 
 class Node:
     """One folder: its totals (it and everything below it), its sub-folders, and its own files."""
-    __slots__ = ("name", "path", "parent", "size", "alloc", "files", "folders", "dirs", "fnames", "fsizes",
-                 "fallocs", "error", "rows")
+    __slots__ = ("name", "path", "parent", "size", "alloc", "files", "folders", "dirs", "error", "_names", "_sizes")
 
     def __init__(self, name: str, path: str, parent: Optional["Node"]) -> None:
         self.name = name
@@ -63,25 +67,43 @@ class Node:
         self.alloc = 0               # bytes taken on the disk (0 = the system doesn't say)
         self.files = 0               # files, everything below
         self.folders = 0             # folders, everything below
-        self.dirs: List["Node"] = []
-        self.fnames: List[str] = []
-        self.fsizes = array("q")
-        self.fallocs = array("q")
+        self.dirs: Sequence["Node"] = ()
         self.error = ""              # why it couldn't be read, if it couldn't
-        self.rows = None             # the interface's sorted rows (filled when first shown)
+        self._names = ""             # of its own files, one behind the other
+        self._sizes = b""            # what is in them, then what they take on the disk: 8 bytes each
 
-    def file_path(self, i: int) -> str:
-        return os.path.join(self.path, self.fnames[i]) if "://" not in self.path else \
-            self.path.rstrip("/") + "/" + self.fnames[i]
+    def set_files(self, names: Sequence[str], sizes: Sequence[int], allocs: Sequence[int]) -> None:
+        self._names = "\0".join(names)
+        self._sizes = array("q", [*sizes, *allocs]).tobytes()
+
+    # Its own files. (Each of these is made when asked for: take it once, not for every file.)
+    @property
+    def fnames(self) -> List[str]:
+        return self._names.split("\0") if self._sizes else []
+
+    @property
+    def fsizes(self) -> Sequence[int]:
+        return memoryview(self._sizes).cast("q")[:len(self._sizes) // 16]
+
+    @property
+    def fallocs(self) -> Sequence[int]:
+        return memoryview(self._sizes).cast("q")[len(self._sizes) // 16:]
+
+    def size_of(self, name: str) -> int:
+        return self.fsizes[self.fnames.index(name)]
+
+    def file_path(self, name: str) -> str:
+        return os.path.join(self.path, name) if "://" not in self.path else self.path.rstrip("/") + "/" + name
 
     def add_up(self) -> None:
         """Its totals, from its own files and its sub-folders' totals; the biggest sub-folder first."""
-        self.size = sum(self.fsizes) + sum(d.size for d in self.dirs)
-        self.alloc = sum(self.fallocs) + sum(d.alloc for d in self.dirs)
-        self.files = len(self.fnames) + sum(d.files for d in self.dirs)
-        self.folders = len(self.dirs) + sum(d.folders for d in self.dirs)
-        self.dirs.sort(key=lambda d: d.size, reverse=True)
-        self.rows = None
+        dirs = self.dirs
+        self.size = sum(self.fsizes) + sum([d.size for d in dirs])
+        self.alloc = sum(self.fallocs) + sum([d.alloc for d in dirs])
+        self.files = len(self._sizes) // 16 + sum([d.files for d in dirs])
+        self.folders = len(dirs) + sum([d.folders for d in dirs])
+        if len(dirs) > 1:
+            self.dirs = sorted(dirs, key=lambda d: d.size, reverse=True)
 
     def chain(self) -> List["Node"]:
         """This folder and every folder above it, top first."""
@@ -103,122 +125,173 @@ class Node:
         return None
 
 
+def _all_in(tops: Iterable[Node]) -> List[Node]:
+    """``tops`` and every folder below them: a folder comes before those in it."""
+    nodes = list(tops)
+    for node in nodes:                                     # (it grows meanwhile. Folders can be very deep: no recursion)
+        nodes += node.dirs
+    return nodes
+
+
+class Large(NamedTuple):
+    """One of the largest files."""
+    size: int
+    number: int                      # (two of the same size: Python looks no further than this to order them)
+    node: Node                       # the folder it is in
+    name: str
+
+
+_SIZE = itemgetter(0)
+_number = itertools.count()
+
+
+class _Found:
+    """What a thread has read: how much, of which types, and the largest files."""
+    __slots__ = ("files", "folders", "bytes", "errors", "types", "largest")
+
+    def __init__(self) -> None:
+        self.files = self.folders = self.bytes = self.errors = 0
+        self.types: Dict[str, List[int]] = {}              # extension -> [bytes, files]
+        self.largest: List[Large] = []                     # (a heap: the smallest of them first)
+
+    def add(self, node: Node, names: Iterable[str], sizes: Sequence[int]) -> None:
+        self.files += len(sizes)
+        self.folders += len(node.dirs)
+        self.bytes += sum(sizes)
+        self.errors += bool(node.error)
+        types, largest = self.types, self.largest
+        least = largest[0].size if len(largest) >= LARGEST else -1
+        for name, size in zip(names, sizes):
+            ext = ext_of(name)
+            if ext in types:
+                kind = types[ext]
+                kind[0] += size
+                kind[1] += 1
+            else:
+                types[ext] = [size, 1]
+            if size > least:
+                heapq.heappush(largest, Large(size, next(_number), node, name))
+                if len(largest) > LARGEST:
+                    heapq.heappop(largest)
+                    least = largest[0].size
+
+    def take(self, other: "_Found", sign: int = 1) -> None:
+        """...and what another one has read (-1: no longer)."""
+        self.files += sign * other.files
+        self.folders += sign * other.folders
+        self.bytes += sign * other.bytes
+        self.errors += sign * other.errors
+        for ext, (size, count) in other.types.items():
+            kind = self.types.setdefault(ext, [0, 0])
+            kind[0] += sign * size
+            kind[1] += sign * count
+            if not kind[1]:
+                del self.types[ext]
+
+
+class Change(NamedTuple):
+    """What ``Scan.read_again`` has found out."""
+    node: Node
+    now: Node                        # the same folder, as it is now
+    came: _Found
+    went: _Found
+    gone: List[Node]                 # folders that aren't there any more, and those that were in them
+
+
 class Scan:
     def __init__(self, root: str, fs=None, same_drive: bool = True, workers: int = 0) -> None:
         self.root_path = root
         self.fs = fs                                 # None / a local file system: os.scandir
-        self.local = fs is None or getattr(fs, "is_local", True)
+        self.local = fs is None or fs.is_local
         self.same_drive = same_drive
-        self.workers = workers or (4 if self.local else 8)
-        name = name_of(root)
-        self.root = Node(name, root, None)
-        self.exts: Dict[str, List[int]] = {}
-        self.largest: List[Tuple[int, Node, int]] = []
-        self.files = self.folders = self.bytes = self.errors = 0
-        self.current = ""
-        self.started = self.ended = 0.0
+        self.workers = workers or auto_workers(self.fs)
+        self.root = Node(name_of(root), root, None)
+        self.largest: List[Large] = []
+        self.started = time.time()
+        self.ended = 0.0
         self.source = "disk"                         # "disk": read now | "index": made from a search index
-        self.as_of = 0.0                             # when the disk was read
-        self.has_alloc = False
-        self._lock = threading.Lock()
+        self.as_of = self.started                    # when the disk was read
+        self._found = _Found()
         self._root_dev = None
+        if self.local and not IS_WINDOWS:
+            try:
+                self._root_dev = os.stat(root).st_dev
+            except OSError:
+                pass                                 # (reading it says why)
 
     # ==================================================================
     # Reading
     # ==================================================================
-    def run(self, token=None, progress: Optional[Callable[["Scan"], None]] = None, every: float = 0.2) -> "Scan":
-        self.started = self.as_of = time.time()
+    def run(self, token=None, progress: Optional[Progress] = None, every: float = 0.2) -> "Scan":
         if self.local:
             try:
-                self._root_dev = os.stat(self.root_path).st_dev
+                os.stat(self.root_path)
             except OSError as exc:
-                raise OSError(f"Can't read {self.root_path}: {exc.strerror or exc}") from exc
-        self._walk(self.root, token, progress, every)
-        self.finalize()
+                raise OSError(f"Can't read {self.root_path}: {reason(exc)}") from exc
+        return self._done(self._walk([self.root], token, progress, every), progress)
+
+    def _done(self, found: _Found, progress: Optional[Progress] = None) -> "Scan":
+        self._add_up([self.root])
+        self._found = found
+        self.largest = heapq.nlargest(LARGEST, found.largest, key=_SIZE)
         self.ended = time.time()
         if progress is not None:
-            progress(self)
+            progress(self.root.files, self.root.folders, self.root.size, self.root_path)
         return self
 
-    def _walk(self, start, token, progress, every: float) -> None:
-        """Read ``start`` (a Node, or a list of them) and everything below it."""
-        last = [time.monotonic()]
+    def _walk(self, start: List[Node], token=None, progress: Optional[Progress] = None, every: float = 0.2,
+              before: Sequence[_Found] = ()) -> _Found:
+        """Read ``start`` and everything below. ``before``: this was found already, and counts in."""
+        parts, last = list(before), [time.monotonic()]     # (each thread has a part of its own: none waits for another)
 
-        def read(node: Node, own) -> List[Node]:
-            children = self._read(node, *own)
+        def part() -> _Found:
+            parts.append(_Found())
+            return parts[-1]
+
+        def read(node: Node, found: _Found) -> Sequence[Node]:
+            self._read(node, found)
             if progress is not None and time.monotonic() - last[0] >= every:
                 last[0] = time.monotonic()
-                self.current = node.path
-                progress(self)
-            return children
+                progress(sum(p.files for p in parts), sum(p.folders for p in parts), sum(p.bytes for p in parts), node.path)
+            return node.dirs
 
-        own = walk_folders(start if isinstance(start, list) else [start], read, self.workers, token,
-                           lambda: ({}, []), "px-usage")
-        if token is not None and getattr(token, "cancelled", False):
+        walk_folders(start, read, self.workers, token, part, "px-usage")
+        if token is not None and token.cancelled:
             raise Cancelled()
-        for exts, _heap in own:                          # every thread kept its own; put them together
-            for ext, (size, count) in exts.items():
-                total = self.exts.setdefault(ext, [0, 0])
-                total[0] += size
-                total[1] += count
-        merged = self.largest + [item for _exts, heap in own for item in heap]
-        self.largest = heapq.nlargest(LARGEST, merged, key=lambda item: item[0])
+        found = _Found()
+        for p in parts:
+            found.take(p)
+        found.largest = sorted([f for p in parts for f in p.largest], key=_SIZE)[-LARGEST:]
+        return found
 
-    def _read(self, node: Node, exts: Dict[str, List[int]], heap: list) -> List[Node]:
-        """List one folder: its files go into the node, its sub-folders are returned (to read next)."""
-        subdirs: List[Node] = []
-        count = size_sum = 0
+    def _read(self, node: Node, found: _Found) -> None:
+        """List one folder. (Its sub-folders are read next.)"""
+        names: List[str] = []
+        sizes: List[int] = []
+        allocs: List[int] = []
+        dirs: List[Node] = []
         try:
-            entries = self._list(node.path)
+            for name, path, size, alloc in self._list_local(node.path) if self.local else self._list_remote(node.path):
+                if path:
+                    dirs.append(Node(name, path, node))
+                else:
+                    names.append(name)
+                    sizes.append(size)
+                    allocs.append(alloc)
         except OSError as exc:
-            node.error = exc.strerror or str(exc)
-            with self._lock:
-                self.errors += 1
-            return []
-        for name, is_dir, size, alloc, dev, path in entries:
-            if is_dir:
-                if self.local and self.same_drive and dev is not None and dev != self._root_dev:
-                    continue                             # another drive mounted here
-                if IS_LINUX and path in SKIP_ON_LINUX and node.path != path:
-                    continue
-                child = Node(name, path, node)
-                node.dirs.append(child)
-                subdirs.append(child)
-                continue
-            node.fnames.append(name)
-            node.fsizes.append(size)
-            node.fallocs.append(alloc)
-            count += 1
-            size_sum += size
-            ext = ext_of(name)
-            slot = exts.get(ext)
-            if slot is None:
-                exts[ext] = [size, 1]
-            else:
-                slot[0] += size
-                slot[1] += 1
-            index = len(node.fnames) - 1
-            if len(heap) < LARGEST:
-                heapq.heappush(heap, (size, id(node), index, node))
-            elif size > heap[0][0]:
-                heapq.heapreplace(heap, (size, id(node), index, node))
-        with self._lock:
-            self.files += count
-            self.folders += len(subdirs)
-            self.bytes += size_sum
-        return subdirs
+            node.error = reason(exc)
+        node.dirs = dirs or ()
+        node.set_files(names, sizes, allocs)
+        found.add(node, names, sizes)
 
-    def _list(self, path: str) -> Iterable[tuple]:
-        """(name, is folder, size, bytes on disk, device of a folder, path) for each item; links skipped."""
-        if not self.local:
-            out = []
-            for e in self.fs.list_dir(path):
-                if e.is_link:
-                    continue
-                out.append((e.name, e.is_dir, 0 if e.is_dir else e.size, 0, None, e.path))
-            return out
-        out = []
-        with os.scandir(path) as it:
+    def _list_remote(self, folder: str) -> Iterator[Tuple[str, str, int, int]]:
+        """(name, its path if it is a folder, size, bytes on the disk) of each item; links left out."""
+        for e in self.fs.list_dir(folder):
+            if not e.is_link:
+                yield (e.name, e.path, 0, 0) if e.is_dir else (e.name, "", e.size, 0)
+
+    def _list_local(self, folder: str) -> Iterator[Tuple[str, str, int, int]]:
+        with os.scandir(folder) as it:
             for de in it:
                 try:
                     if de.is_symlink():
@@ -229,109 +302,87 @@ class Scan:
                 if IS_WINDOWS and getattr(st, "st_reparse_tag", 0) in (0xA000000C, 0xA0000003):
                     continue                               # junctions too
                 if stat_mod.S_ISDIR(st.st_mode):
-                    # (Windows: os.scandir gives st_dev 0 - no use; drives mounted in a folder are
-                    # junction-like reparse points, left out just above.)
-                    out.append((de.name, True, 0, 0, None if IS_WINDOWS else st.st_dev, de.path))
+                    # Another drive, mounted here? (On Windows os.scandir gives st_dev 0: no use. Drives mounted in a
+                    # folder are junction-like reparse points there, left out just above.)
+                    if self.same_drive and not IS_WINDOWS and st.st_dev != self._root_dev or \
+                            IS_LINUX and de.path in SKIP_ON_LINUX:
+                        continue
+                    yield de.name, de.path, 0, 0
                 elif stat_mod.S_ISREG(st.st_mode):
-                    blocks = getattr(st, "st_blocks", None)
-                    alloc = blocks * 512 if blocks is not None else 0
-                    out.append((de.name, False, st.st_size, alloc, None, de.path))
-        return out
+                    yield de.name, "", st.st_size, (getattr(st, "st_blocks", 0) or 0) * 512
 
     # ==================================================================
     # Totals
     # ==================================================================
-    def finalize(self, start: Optional[Node] = None) -> None:
-        """Add up every folder from the bottom (iteratively: folders can be very deep)."""
-        start = start or self.root
-        order: List[Node] = []
-        stack = [start]
-        while stack:
-            node = stack.pop()
-            order.append(node)
-            stack.extend(node.dirs)
-        for node in reversed(order):                       # children before their parents
+    @staticmethod
+    def _add_up(tops: Iterable[Node]) -> None:
+        for node in reversed(_all_in(tops)):               # children before their parents
             node.add_up()
-        self.has_alloc = self.has_alloc or start.alloc > 0
 
-    def _fix_up(self, node: Optional[Node]) -> None:
-        """Totals of ``node`` and every folder above it, after something below changed."""
-        while node is not None:
-            node.add_up()
-            node = node.parent
-
-    def rescan(self, node: Node, token=None) -> Node:
-        """Read ``node``'s folder again (after files were deleted or added there)."""
-        fresh = Node(node.name, node.path, node.parent)
-        exts: Dict[str, List[int]] = {}
-        saved = (self.exts, self.largest, self.files, self.folders, self.bytes)
-        self.exts, self.largest = {}, []
-        self._walk(fresh, token, None, 1.0)
-        self.finalize(fresh)
-        node.dirs, node.fnames, node.fsizes, node.fallocs, node.error = \
-            fresh.dirs, fresh.fnames, fresh.fsizes, fresh.fallocs, fresh.error
-        for d in node.dirs:
-            d.parent = node
-        exts, fresh_largest = self.exts, self.largest
-        self.exts, self.largest = saved[0], saved[1]
-        self._fix_up(node)
-        self._recount()
-        self.largest = heapq.nlargest(LARGEST, [it for it in self.largest if not _below(it[3], node)] +
-                                      [(s, id(n), i, n) for s, _id, i, n in fresh_largest],
-                                      key=lambda item: item[0])
-        self._recount_types()
-        del exts
-        return node
-
-    def remove(self, node: Node, index: Optional[int] = None) -> None:
-        """Take a deleted file (``index`` in ``node``) or folder (``node``) out of the totals."""
-        if index is not None:
-            del node.fnames[index]
-            del node.fsizes[index]
-            del node.fallocs[index]
-            self.largest = [(s, i_d, (i - 1 if n is node and i > index else i), n) for s, i_d, i, n in self.largest
-                            if not (n is node and i == index)]
-            self._fix_up(node)
-        elif node.parent is not None:
-            parent = node.parent
-            parent.dirs = [d for d in parent.dirs if d is not node]
-            self.largest = [it for it in self.largest if not _below(it[3], node)]
-            self._fix_up(parent)
-        self._recount()
-        self._recount_types()
-
-    def _recount(self) -> None:
-        self.files, self.folders, self.bytes = self.root.files, self.root.folders, self.root.size
-
-    def _recount_types(self) -> None:
-        exts: Dict[str, List[int]] = {}
-        stack = [self.root]
-        while stack:
-            node = stack.pop()
-            stack.extend(node.dirs)
-            for name, size in zip(node.fnames, node.fsizes):
-                slot = exts.setdefault(ext_of(name), [0, 0])
-                slot[0] += size
-                slot[1] += 1
-        self.exts = exts
-
-    # ==================================================================
-    # Views of the result
-    # ==================================================================
     def types(self) -> List[Tuple[str, int, int]]:
         """[(extension, bytes, files)], biggest first ("" = files without an extension)."""
-        return sorted(((ext, v[0], v[1]) for ext, v in self.exts.items()), key=lambda t: t[1], reverse=True)
+        return sorted(((ext, size, count) for ext, (size, count) in self._found.types.items()),
+                      key=lambda t: t[1], reverse=True)
+
+    @property
+    def errors(self) -> int:
+        """How many folders couldn't be read."""
+        return self._found.errors
+
+    @property
+    def has_alloc(self) -> bool:
+        return self.root.alloc > 0
 
     @property
     def seconds(self) -> float:
-        return (self.ended or time.time()) - (self.started or time.time())
+        return (self.ended or time.time()) - self.started
+
+    # ==================================================================
+    # After a change
+    # ==================================================================
+    def read_again(self, node: Node, token=None, below: bool = False) -> Change:
+        """(Worker thread) What is in ``node``'s folder now, after files were deleted or added there. A folder in it
+        that was there before is taken as it was - with ``below`` everything in it is read. The scan stays as it is
+        until ``put_in``."""
+        came, went = _Found(), _Found()
+        now = Node(node.name, node.path, node.parent)
+        self._read(now, came)
+        known = {} if below else {d.name: d for d in node.dirs}
+        new = [d for d in now.dirs if d.name not in known]
+        now.dirs = [known.pop(d.name, d) for d in now.dirs] or ()
+        if new:
+            came = self._walk(new, token, before=[came])
+            self._add_up(new)
+        gone = _all_in(node.dirs if below else known.values())
+        for old in (node, *gone):
+            went.add(old, old.fnames, old.fsizes)
+            give_way()
+        return Change(node, now, came, went, gone)
+
+    def put_in(self, change: Change) -> None:
+        """(The window's thread) From now on it counts: in every folder above it too."""
+        node, now, came, went, gone = change
+        if node.chain()[0] is not self.root:
+            return                                         # (its folder has gone since)
+        for old in gone:
+            old.parent = None
+        node.dirs, node.error, node._names, node._sizes = now.dirs, now.error, now._names, now._sizes
+        for d in node.dirs:
+            d.parent = node
+        for above in reversed(node.chain()):
+            above.add_up()
+        old_places = {id(node), *map(id, gone)}
+        self._found.take(went, -1)
+        self._found.take(came)
+        self.largest = heapq.nlargest(LARGEST, [f for f in self.largest if id(f.node) not in old_places] + [
+            f._replace(node=node) if f.node is now else f for f in came.largest], key=_SIZE)
 
 
 # ======================================================================
 # From a search index (shared with Search)
 # ======================================================================
 def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
-               progress: Optional[Callable[[Scan], None]] = None) -> Optional[Scan]:
+               progress: Optional[Progress] = None) -> Optional[Scan]:
     """The tree a scan of ``root`` makes, built from a search index that holds it
     (services/file_index.py) instead of reading the disk again. The same rules as a
     scan: links, other drives and /proc-like folders left out, files only. Folders the
@@ -340,108 +391,39 @@ def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
     d0 = idx.folder_id(root)
     if d0 is None:
         return None
-    scan = Scan(root, fs, same_drive)
-    scan.started = time.time()
+    scan, found, sep = Scan(root, fs, same_drive), _Found(), idx.sep
     scan.source, scan.as_of = "index", idx.built_at
-    if scan.local and not IS_WINDOWS:
-        try:
-            scan._root_dev = os.stat(root).st_dev              # for folders read now
-        except OSError:
-            pass
-
-    def cancelled() -> bool:
-        return token is not None and getattr(token, "cancelled", False)
-
-    dirs, dir_entry, parent, flags, sep = idx.dirs, idx.dir_entry, idx.parent, idx.flags, idx.sep
-    # Every name at once is quickest for a whole index; for a folder deep inside a big
-    # one (the whole computer), fetch just the names below it.
-    named = idx.names().__getitem__ if d0 == 0 else idx.name
-    nodes: List[Optional[Node]] = [None] * len(dirs)
-    nodes[d0] = scan.root
-    for d in range(d0 + 1, len(dirs)):                     # a folder's id is above its parent's
-        i = dir_entry[d]
-        if i < 0:
-            continue                                       # gone since
-        up = nodes[parent[i]]
-        if up is None:
-            continue                                       # not below root, or below a folder left out
-        f = flags[i]
-        if f & LINK or (same_drive and f & MOUNT):
-            continue
-        path = dirs[d]
-        if IS_LINUX and path in SKIP_ON_LINUX:
-            continue
-        node = Node(named(i), path, up)
-        up.dirs.append(node)
-        nodes[d] = node
-    if cancelled():
-        raise Cancelled()
-
-    entered = bytearray(idx.count)                         # entries that are folders the index read
-    for i in dir_entry:
-        if i >= 0:
-            entered[i] = 1
-    sizes, allocs, exts = idx.size, idx.alloc, scan.exts
-    heap: list = []
-    gaps: List[Node] = []
+    gaps: List[Node] = []                                  # left out by the index: read now
     not_a_file = DIR | LINK | SPECIAL
-    for i, p in enumerate(parent):
-        node = nodes[p]
-        if node is None:
-            continue
-        f = flags[i]
-        if f & not_a_file:
-            if f & DIR and not f & LINK and not entered[i] and not (same_drive and f & MOUNT):
-                name = named(i)
-                path = (node.path if node.path.endswith(sep) else node.path + sep) + name
-                if not (IS_LINUX and path in SKIP_ON_LINUX):
-                    gap = Node(name, path, node)           # left out by the index: read it now
-                    node.dirs.append(gap)
-                    gaps.append(gap)
-            continue
-        name, size = named(i), sizes[i]
-        node.fnames.append(name)
-        node.fsizes.append(size)
-        node.fallocs.append(allocs[i] if allocs is not None else 0)
-        ext = ext_of(name)
-        slot = exts.get(ext)
-        if slot is None:
-            exts[ext] = [size, 1]
-        else:
-            slot[0] += size
-            slot[1] += 1
-        if len(heap) < LARGEST:
-            heapq.heappush(heap, (size, id(node), len(node.fnames) - 1, node))
-        elif size > heap[0][0]:
-            heapq.heapreplace(heap, (size, id(node), len(node.fnames) - 1, node))
-    for d, why in idx.unreadable.items():
-        node = nodes[d] if 0 <= d < len(nodes) else None
-        if node is not None:
-            node.error = why
-            scan.errors += 1
-    if cancelled():
-        raise Cancelled()
-    shown = [n for n in nodes if n is not None]
-    scan.files = sum(len(n.fnames) for n in shown)
-    scan.folders = len(shown) - 1
-    scan.bytes = sum(sum(n.fsizes) for n in shown)
-    scan.largest = heap
-    if gaps:
-        scan._walk(gaps, token, progress, 0.2)             # (adds their types and largest files)
-    else:
-        scan.largest = heapq.nlargest(LARGEST, heap, key=lambda item: item[0])
-    scan.finalize()
-    scan._recount()
-    scan.ended = time.time()
-    return scan
-
-
-def _below(node: Node, top: Node) -> bool:
-    while node is not None:
-        if node is top:
-            return True
-        node = node.parent
-    return False
+    todo = [(d0, scan.root)]
+    while todo:
+        if token is not None and token.cancelled:
+            raise Cancelled()
+        give_way()
+        d, node = todo.pop()
+        base = node.path if node.path.endswith(sep) else node.path + sep
+        names: List[str] = []
+        sizes: List[int] = []
+        units: List[int] = []
+        dirs: List[Node] = []
+        for name, f, size, _mtime, on_disk in idx.rows(d):
+            if not f & not_a_file:
+                names.append(name)
+                sizes.append(size)
+                units.append(on_disk)
+            elif f & DIR and not f & LINK and not (same_drive and f & MOUNT) and \
+                    not (IS_LINUX and base + name in SKIP_ON_LINUX):
+                child = Node(name, base + name, node)
+                dirs.append(child)
+                if size:                                   # (its number: the index has read it)
+                    todo.append((size, child))
+                else:
+                    gaps.append(child)
+        node.error = idx.unreadable.get(d, "")
+        node.dirs = dirs or ()
+        node.set_files(names, sizes, [n * UNIT for n in units])
+        found.add(node, names, sizes)
+    return scan._done(scan._walk(gaps, token, progress, before=[found]) if gaps else found)
 
 
 def load_tree(fs, root: str, token, indexes=None, report: Callable[[str], None] = lambda text: None,
@@ -458,31 +440,30 @@ def load_tree(fs, root: str, token, indexes=None, report: Callable[[str], None] 
     def tell(files: int, folders: int, size: int, current: str) -> None:
         report(f"{lead[0]}{files:,} files in {folders:,} folders ({human_size(size)}) · {current}")
 
-    def scanning(s: Scan) -> None:
-        tell(s.files, s.folders, s.bytes, s.current)
-
     began = time.time()
     if indexes is None:
-        return Scan(root, remote).run(token, scanning), False
+        return Scan(root, remote).run(token, tell), False
     if remote is None:
         try:
             os.stat(root)
         except OSError as exc:
-            raise OSError(f"Can't read {root}: {exc.strerror or exc}") from exc
-    if not indexes.ensure_loaded(lambda: token.cancelled):
-        raise Cancelled()
-    if not fresh:
-        idx = indexes.index_for(root)
-        if idx is not None:
-            scan = from_index(idx, root, token, fs=remote, progress=scanning)
-            if scan is not None:
-                return scan, indexes.is_stale(idx)
-    if indexes.building(root):
-        lead[0] = "Search is reading this folder - sharing it · "
-    idx = indexes.build(root, token, lambda st: tell(max(0, st.entries - st.folders), st.folders, st.bytes, st.current))
-    indexes.announce(root)                          # open Search tabs: a new index is there
-    scan = from_index(idx, root, token, fs=remote, progress=scanning)
-    if scan is None:                                # (not something an index can hold)
-        return Scan(root, remote).run(token, scanning), False
+            raise OSError(f"Can't read {root}: {reason(exc)}") from exc
+    with indexes.searching():
+        if not indexes.ensure_loaded(lambda: token.cancelled):
+            raise Cancelled()
+        if not fresh:
+            idx = indexes.index_for(root)
+            if idx is not None:
+                scan = from_index(idx, root, token, fs=remote, progress=tell)
+                if scan is not None:
+                    return scan, indexes.is_stale(idx)
+        if indexes.building(root):
+            lead[0] = "Search is reading this folder - sharing it · "
+        idx = indexes.build(root, token,
+                            lambda st: tell(max(0, st.entries - st.folders), st.folders, st.bytes, st.current))
+        indexes.announce(root)                          # open Search tabs: a new index is there
+        scan = from_index(idx, root, token, fs=remote, progress=tell)
+    if scan is None:                                    # (not something an index can hold)
+        return Scan(root, remote).run(token, tell), False
     scan.source, scan.started = "disk", began
     return scan, False

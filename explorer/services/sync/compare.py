@@ -11,12 +11,12 @@ What differs between the folders, and what a sync does about it. No Qt.
 An item's ``kind``
 ------------------
     same        the same everywhere
-    new         copied to the folders that don't have it            these four: something happens, and
-    replaced    an older (or not chosen) version is replaced        ``acts`` says what in each folder
-    renamed     gets the name it got in another folder
-    deleted     gone from one folder, so deleted in the others
+    new         copied to the folders that don't have it            these four (core/changes.py): something
+    overwrite   an older (or not chosen) version is replaced        happens, and ``acts`` says what in each
+    rename      gets the name it got in another folder              folder
+    delete      gone from one folder, so deleted in the others
     decide      changed in more than one folder: you choose
-    left        left alone, and ``why``
+    skip        left alone, and ``why``
     out         on the list of what is left out
 
 Two-way goes by the memory of the last sync (memory.py): a file that isn't what it was has changed, one
@@ -35,29 +35,31 @@ disk, or has the same name in another folder, or the same beginning and end.
 from __future__ import annotations
 
 import os
+import re
 import unicodedata
 from collections import defaultdict
 from typing import Callable, Dict, Hashable, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
+from ...core.changes import DECIDE, DELETE, DOES_SOMETHING, NEW, OVERWRITE, RENAME, SKIP
 from ...core.cloud import ONLINE
-from ...core.formatting import human_size
-from ...core.paths import name_problem
+from ...core.formatting import human_size, reason
+from ...core.pace import by_turns
+from ...core.paths import is_inside, name_problem
 from ...core.patterns import Patterns
 from ...core.platform_info import IS_LINUX, IS_WINDOWS
 from ...core.sorting import natural_key
 from .. import hashing
 from ..disk_kind import disk_of
-from ..lineup import SAME_TIME, UNREADABLE, Entry, Side, Version, line_up, read_checksums
+from ..lineup import UNREADABLE, Entry, Side, Version, line_up, read_checksums
 from ..old_versions import BIN
-from ..safe_replace import is_temporary
+from ..safe_replace import SAME_TIME, is_temporary
 from .memory import MARKER, Memories, Memory, Seen
 from .model import BY_CONTENT, LETTERS, MIRROR, NEWEST, TWO_WAY, UPDATE, SyncSetup, problem_with
 
-SAME, NEW, REPLACED, RENAMED, DELETED = "same", "new", "replaced", "renamed", "deleted"
-DECIDE, LEFT, OUT = "decide", "left", "out"
-KINDS = (NEW, REPLACED, RENAMED, DELETED, DECIDE, SAME, LEFT, OUT)
-CHANGES = (NEW, REPLACED, RENAMED, DELETED, DECIDE)
-_STRONGEST = (DELETED, REPLACED, NEW, RENAMED)               # what an item is called when several things happen to it
+SAME, OUT = "same", "out"
+KINDS = (NEW, OVERWRITE, RENAME, DELETE, DECIDE, SAME, SKIP, OUT)
+CHANGES = (NEW, OVERWRITE, RENAME, DELETE, DECIDE)
+_STRONGEST = (DELETE, OVERWRITE, NEW, RENAME)                # what an item is called when several things happen to it
 
 LEAVE = -1                                                   # a choice: leave it alone
 NUMBER = (1 << 64) - 1                                       # (of lineup.inode_of: without the device, whose number changes)
@@ -88,6 +90,11 @@ class Item(Entry):
     def act(self, i: int) -> str:
         return self.acts[i] if self.acts is not None else ""
 
+    def older(self, i: int) -> bool:
+        """What replaces it in folder ``i`` is older than what is there."""
+        there, v = self.versions[i], self.versions[self.src]
+        return there.mtime > v.mtime and not self.same_time(there.mtime, v.mtime)
+
     @property
     def counted(self) -> bool:
         """Does it count as something that happens? A folder does only by itself: with nothing in it that does."""
@@ -106,13 +113,19 @@ class FatItem(Item):
 
 class Total:
     """What changes in one of the folders."""
-    __slots__ = ("new", "replaced", "renamed", "deleted", "copy", "older", "files_gone")
+    __slots__ = (NEW, OVERWRITE, RENAME, DELETE, "copy", "older", "files_gone")
 
     def __init__(self) -> None:
-        self.new = self.replaced = self.renamed = self.deleted = 0      # files, and folders with nothing in them
+        self.new = self.overwrite = self.rename = self.delete = 0       # files, and folders with nothing in them
         self.files_gone = 0                                             # ...of the deleted ones
         self.copy = 0                                                   # bytes copied there
         self.older = 0                                                  # replaced by a version older than it
+
+    def __bool__(self) -> bool:
+        return bool(self.new or self.overwrite or self.rename or self.delete)
+
+    def counts(self) -> Dict[str, int]:
+        return {kind: getattr(self, kind) for kind in DOES_SOMETHING}
 
 
 # ======================================================================
@@ -126,14 +139,14 @@ def read(setup: SyncSetup, sides: Sequence[Side], memories: Memories, token=None
     if problem:
         raise ValueError(problem)
     for i, side in enumerate(sides):
-        if getattr(side.fs, "read_only", False):
+        if side.fs.read_only:
             raise OSError(f"Nothing can be changed in {LETTERS[i]}: {side.root}")
         try:
             side.fs.stat(side.root)
         except FileNotFoundError:
             raise OSError(f"{LETTERS[i]} isn't there: {side.root}. Is its drive plugged in?") from None
         except OSError as exc:
-            raise OSError(f"{LETTERS[i]} can't be read: {side.root} ({exc.strerror or exc})") from exc
+            raise OSError(f"{LETTERS[i]} can't be read: {side.root} ({reason(exc)})") from exc
     local = [i for i, side in enumerate(sides) if side.fs.is_local]
     problem = problem_with([os.path.realpath(sides[i].root) for i in local], [LETTERS[i] for i in local]) if len(local) > 1 else ""
     if problem:                                              # (one of them reached through a link)
@@ -274,26 +287,26 @@ class Comparison:
         self.totals = [Total() for _ in self.sides]
         self.alike = 0
         folders = []
-        for item in self._differ:
+        for item in by_turns(self._differ):
             item.was = item.into = None
             up = item.parent
             while up is not None and up.sums is not None and any(map(any, up.sums)):
                 up.sums = [[0, 0] for _ in self.sides] + [[0]]
                 up = up.parent
-        for item in self._differ:
+        for item in by_turns(self._differ):
             if item.is_dir:
                 folders.append(item)
             else:
                 self._decide_file(item)
         if self.setup.mode != UPDATE:
             self._find_renames(token, look)
-        for item in self._differ:
+        for item in by_turns(self._differ):
             if not item.is_dir:
                 self._count(item, 1)
         for item in reversed(folders):                       # (from the bottom up: what is in them is decided)
             self._decide_folder(item)
             self._count(item, 1)
-        self.counts[SAME] = sum(1 for item in self.top.walk() if not item.is_dir and item.kind == SAME and item.into is None)
+        self.counts[SAME] = sum(1 for item in by_turns(self.top.walk()) if not item.is_dir and item.kind == SAME and item.into is None)
 
     # -- files ------------------------------------------------------------------------------------
     def _unchanged(self, item: Item, i: int) -> bool:
@@ -368,7 +381,7 @@ class Comparison:
 
     def _spread(self, item: Item, src: int, ids: List[Optional[tuple]]) -> None:
         """``src``'s version everywhere - or nowhere, if it has none."""
-        acts = ["" if x == ids[src] else DELETED if ids[src] is None else NEW if x is None else REPLACED for x in ids]
+        acts = ["" if x == ids[src] else DELETE if ids[src] is None else NEW if x is None else OVERWRITE for x in ids]
         self._set(item, next((k for k in _STRONGEST if k in acts), SAME), acts, src)
 
     def _decide_file(self, item: Item) -> None:
@@ -377,10 +390,10 @@ class Comparison:
             return
         why = self._why_left(item)
         if why:
-            self._set(item, LEFT, why=why)
+            self._set(item, SKIP, why=why)
             return
         if item.choice == LEAVE:
-            self._set(item, LEFT, why="You chose to leave it alone")
+            self._set(item, SKIP, why="You chose to leave it alone")
             return
         ids = self._versions(item)
         if item.choice is not None and item.choice < self.count:
@@ -427,7 +440,7 @@ class Comparison:
         src = self.setup.source
         mine = item.versions[src]
         if mine is None:
-            self._set(item, LEFT, why=f"Only in {_and(item.present)}: an update deletes nothing")
+            self._set(item, SKIP, why=f"Only in {_and(item.present)}: an update deletes nothing")
             return
         acts, why = [""] * self.count, ""
         for i, v in enumerate(item.versions):
@@ -436,15 +449,15 @@ class Comparison:
             if v is None:
                 acts[i] = NEW
             elif mine.mtime > v.mtime and not item.same_time(mine.mtime, v.mtime):
-                acts[i] = REPLACED
+                acts[i] = OVERWRITE
             elif item.same_time(mine.mtime, v.mtime):
                 why = why or f"Not the same file as in {LETTERS[i]}, but with the same date: which one is newer isn't known"
             else:
                 why = why or f"The one in {LETTERS[i]} is newer"
         if any(acts):
-            self._set(item, REPLACED if REPLACED in acts else NEW, acts, src)
+            self._set(item, OVERWRITE if OVERWRITE in acts else NEW, acts, src)
         else:
-            self._set(item, LEFT, why=why)
+            self._set(item, SKIP, why=why)
 
     def _nearest(self, among: Sequence[int]) -> int:
         """Of folders with the same version: the one to copy it from."""
@@ -454,7 +467,7 @@ class Comparison:
     def _find_renames(self, token, look: bool) -> None:
         """A file that is gone and one that is new, and are the same: renamed in the others, not copied.
         (What you chose a version of: only with its other half, see choose.)"""
-        gone = [i for i in self._differ if i.kind == DELETED and not i.is_dir]
+        gone = [i for i in self._differ if i.kind == DELETE and not i.is_dir]
         new = [i for i in self._differ if i.kind == NEW and not i.is_dir and i.versions[i.src].size]
         if not gone or not new:
             return
@@ -481,17 +494,17 @@ class Comparison:
                 found = sign(item, False) if by_sign else None
                 old = next((o for o in by_sign.get((v.size, found), ()) if o.into is None and o.choice == item.choice and
                             item.same_time(self._when(o), v.mtime) and
-                            any(o.acts[i] == DELETED and item.acts[i] == NEW for i in range(self.count))), None) \
+                            any(o.acts[i] == DELETE and item.acts[i] == NEW for i in range(self.count))), None) \
                     if found is not None else None
                 if old is None:
                     left.append(item)
                     continue
                 item.was, old.into = old, item
                 for i in range(self.count):
-                    if old.acts[i] == DELETED and item.acts[i] == NEW:
-                        old.acts[i] = item.acts[i] = RENAMED
+                    if old.acts[i] == DELETE and item.acts[i] == NEW:
+                        old.acts[i] = item.acts[i] = RENAME
                 item.kind = next(k for k in _STRONGEST if k in item.acts)
-                if DELETED not in old.acts:
+                if DELETE not in old.acts:
                     old.kind = SAME                          # (it is in the new one's row)
                 if token is not None:
                     token.check()
@@ -545,7 +558,7 @@ class Comparison:
             return
         acts = [""] * self.count
         for i in range(self.count):
-            if item.versions[i] is None and any(c.act(i) in (NEW, RENAMED) and c.into is None for c in item.children):
+            if item.versions[i] is None and any(c.act(i) in (NEW, RENAME) and c.into is None for c in item.children):
                 acts[i] = NEW
         why = self._why_left(item)
         setup, choice = self.setup, item.choice
@@ -565,13 +578,13 @@ class Comparison:
                     acts[i] = NEW
             elif goes and gone:
                 for i in there:
-                    if all(c.act(i) == DELETED or c.act(i) == RENAMED and c.into is not None or
+                    if all(c.act(i) == DELETE or c.act(i) == RENAME and c.into is not None or
                            c.versions[i] is None and not c.act(i) for c in item.children):
-                        acts[i] = DELETED
+                        acts[i] = DELETE
         if not any(acts):
-            self._set(item, LEFT if why or choice == LEAVE else SAME, why=why or ("You chose to leave it alone" if choice == LEAVE else ""))
+            self._set(item, SKIP if why or choice == LEAVE else SAME, why=why or ("You chose to leave it alone" if choice == LEAVE else ""))
             return
-        kind = NEW if NEW in acts else DELETED
+        kind = NEW if NEW in acts else DELETE
         src = self._nearest(item.present) if kind == NEW else next(i for i in range(self.count) if item.versions[i] is None)
         self._set(item, kind, acts, src)
 
@@ -592,11 +605,11 @@ class Comparison:
                     continue
                 total = self.totals[i]
                 setattr(total, act, getattr(total, act) + n)
-                if act == DELETED and not item.is_dir:
+                if act == DELETE and not item.is_dir:
                     total.files_gone += n
-                if act in (NEW, REPLACED) and v is not None:
+                if act in (NEW, OVERWRITE) and v is not None:
                     total.copy += n * v.size
-                if act == REPLACED and item.versions[i].mtime > v.mtime and not item.same_time(item.versions[i].mtime, v.mtime):
+                if act == OVERWRITE and item.older(i):
                     total.older += n
         elif item.kind != DECIDE:
             return
@@ -607,7 +620,7 @@ class Comparison:
             else:
                 for i, act in enumerate(item.acts):
                     if act:
-                        up.sums[i][1 if act == DELETED else 0] += n
+                        up.sums[i][1 if act == DELETE else 0] += n
             up = up.parent
 
     # ==================================================================
@@ -686,6 +699,29 @@ class Comparison:
         if v is not None:
             return v.path
         return self.sides[i].fs.join(self.path_in(item.parent, i), item.name)
+
+    def still_so(self, folder: str) -> bool:
+        """(Worker thread.) Something was changed in ``folder``, perhaps: are its files still as they were compared?"""
+        for i, side in enumerate(self.sides):
+            item = self.top if is_inside(folder, side.root) else None
+            for name in re.split(r"[/\\]+", folder[len(side.root):].strip("/\\")) if folder != side.root else ():
+                item = next((c for c in item.children if c.versions[i] is not None and c.versions[i].name == name), None) \
+                    if item is not None and not item.left_out else None
+            if item is None or item.left_out:
+                continue                                     # (it takes no part, or is new: then the folder it is in has changed)
+            known = {v.name: (c, v) for c in item.children if (v := c.versions[i]) is not None}
+            try:
+                for e in side.fs.list_dir(folder):
+                    c, v = known.pop(e.name, (None, None))
+                    if ours(e.name) or c is not None and (c.left_out or v.odd or (c.is_dir if e.is_dir else e.size == v.size and
+                                                                                  c.same_time(e.mtime, v.mtime))):
+                        continue
+                    return False
+            except OSError:
+                return False
+            if known:
+                return False
+        return True
 
 
 def _and(numbers: Sequence[int]) -> str:

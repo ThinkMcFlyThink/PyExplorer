@@ -18,20 +18,24 @@ import os
 import time
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
+from PySide6.QtCore import QModelIndex, Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
-                               QTableView, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from ...core.events import Topics
-from ...core.formatting import human_size, plural, time_left
+from ...core.formatting import human_size, plural, reason, time_left
 from ...core.paths import folder_of, is_inside, name_of
 from ...core.tasks import Cancelled
 from ...services import checksums as cs
 from .. import dialogs
-from ..columns import manage_columns, sort_spec, sorted_by
-from ..elided_label import ElidedLabel, path_columns
+from ..columns import as_it_is, manage_columns
+from ..elided_label import ElidedLabel
+from ..file_rows import file_row
+from ..menus import add
 from ..segments import Segments
+from ..table_rows import FreshRows, LongList, RowTable, chosen_rows
+from ..views.cells import RIGHT_MIDDLE, path_columns
 from .reading import ReadingTab
 
 # state -> (mark, words, palette colour)
@@ -43,67 +47,37 @@ SHOW = {"all": None, "problems": cs.BAD, "same": {cs.SAME, cs.DONE}, "extra": {c
 TICK_MS = 200
 
 
-class ChecksumModel(QAbstractTableModel):
+class ChecksumModel(LongList):
     COLUMNS = ["", "File", "Size", "Result", "Checksum"]
+    RIGHT = (2,)
 
     def __init__(self, ctx, parent=None) -> None:
-        super().__init__(parent)
-        self.ctx = ctx
+        super().__init__(ctx, parent)
         self.rows: List[cs.Row] = []
         self.which = "all"
-        self._shown: Optional[List[int]] = None
-        self._sort = None
 
     def set_rows(self, rows: List[cs.Row]) -> None:
-        self.beginResetModel()
         self.rows = rows
-        self._arrange()
-        self.endResetModel()
+        self.arrange(another=True)
 
     def set_filter(self, which: str) -> None:
-        self.beginResetModel()
         self.which = which
-        self._arrange()
-        self.endResetModel()
+        self.arrange()
 
-    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
-        self.beginResetModel()
-        self._sort = sort_spec(column, order)
-        self._arrange()
-        self.endResetModel()
+    def size(self) -> int:
+        return len(self.rows)
 
-    def _arrange(self) -> None:
-        wanted = SHOW[self.which]
-        self._shown = None if wanted is None else [i for i, r in enumerate(self.rows) if r.state in wanted]
-        if self._sort is not None:
-            self._shown = sorted_by(range(len(self.rows)) if self._shown is None else self._shown, self._key, self._sort)
+    def wanted(self):
+        states, rows = SHOW[self.which], self.rows
+        return None if states is None else lambda n: rows[n].state in states
 
-    def _key(self, i: int, column: int):
-        r = self.rows[i]
-        return (LOOK[r.state][0], r.name, r.size, LOOK[r.state][1], r.digest or r.wanted)[column]
-
-    def moved_on(self) -> None:
-        """States changed (a timer, while it reads)."""
-        if self.rowCount():
-            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, len(self.COLUMNS) - 1))
+    def key(self, number: int, column: int):
+        r = self.rows[number]
+        return as_it_is(r.digest or r.wanted) if column == 4 else (LOOK[r.state][0], r.name, r.size, LOOK[r.state][1])[column]
 
     def row_at(self, row: int) -> Optional[cs.Row]:
-        if 0 <= row < self.rowCount():
-            return self.rows[row if self._shown is None else self._shown[row]]
-        return None
-
-    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:            # noqa: N802
-        return 0 if parent.isValid() else len(self.rows) if self._shown is None else len(self._shown)
-
-    def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:         # noqa: N802
-        return len(self.COLUMNS)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):    # noqa: N802
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return self.COLUMNS[section]
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole:
-            return int((Qt.AlignmentFlag.AlignRight if section == 2 else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter)
-        return None
+        number = self.number(row)
+        return self.rows[number] if number >= 0 else None
 
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
         r = self.row_at(index.row())
@@ -120,7 +94,7 @@ class ChecksumModel(QAbstractTableModel):
             if col == 0:
                 return int(Qt.AlignmentFlag.AlignCenter)
             if col == 2:
-                return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                return RIGHT_MIDDLE
         if role == Qt.ItemDataRole.ToolTipRole:
             if col == 4 and r.state == cs.CHANGED:
                 return f"In the list: {r.wanted}\nNow: {r.digest}"
@@ -142,7 +116,7 @@ class ChecksumsTab(ReadingTab):
         self.outside = False
         self._meter = cs.Meter()
         self._total = 0
-        self._began = 0.0
+        self._began, self._at = 0.0, 0
         self._timer = QTimer(self, interval=TICK_MS, timeout=self._tick)
         super().build(body)
         self.bar.setRange(0, 1000)
@@ -188,17 +162,13 @@ class ChecksumsTab(ReadingTab):
         rows.addLayout(line)
         v.addWidget(panel)
         self.model = ChecksumModel(self.ctx, self)
-        self.table = QTableView(page)
+        self.table = RowTable(page)
         self.table.setModel(self.model)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
         manage_columns(self.table, self.ctx, "checksums", fixed=2, widths={0: 30, 1: 420, 2: 90, 3: 150})
         path_columns(self.table, (1,))
         self.table.doubleClicked.connect(lambda i: self._show_file(i.row()))
+        self._fresh = FreshRows(self.table, lambda row: self.model.row_at(row).state)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._menu)
         v.addWidget(self.table, 1)
@@ -284,7 +254,7 @@ class ChecksumsTab(ReadingTab):
                 listed = cs.read_list(fs, list_path)
                 files = cs.rows_of(fs, list_path, listed, outside)
                 post(self._found, token, files, listed)
-                cs.verify(fs, list_path, files, listed.algorithm, token, None, meter.add)
+                cs.verify(fs, files, listed.algorithm, token, None, meter.add)
                 return files, cs.not_listed(fs, list_path, files, token)
             files = cs.gather(fs, paths, token, progress=lambda n: report(f"Looking at the files… {n:,}"))
             post(self._found, token, files, None)
@@ -300,7 +270,7 @@ class ChecksumsTab(ReadingTab):
         if listed is not None:
             self.algorithm = listed.algorithm
         self._total = sum(r.size for r in files.rows if r.state == cs.WAITING)
-        self._began = time.monotonic()
+        self._began, self._at = time.monotonic(), 0
         self.bar.setRange(0, 1000)
         self.model.set_rows(files.rows)
         self.show_page()
@@ -313,15 +283,26 @@ class ChecksumsTab(ReadingTab):
             return
         done, took = self._meter.done, time.monotonic() - self._began
         self.bar.setValue(int(1000 * done / self._total) if self._total else 1000)
-        now = next((r.name for r in self.files.rows if r.state == cs.READING), "") if self._scanning else ""
+        now = self._reading() if self._scanning else ""
         speed = done / took if took > 0.5 else 0
         text = f"{human_size(done)} of {human_size(self._total)}"
         if speed:
             text += f" · {human_size(speed)}/s · {time_left((self._total - done) / speed)} left"
         self.progress_label.set_path(text + (" · " if now else ""), now)
-        self.model.moved_on()
+        self._fresh.update()
         if not self._scanning:
             self._timer.stop()
+
+    def _reading(self) -> str:
+        """The first file that is being read just now. (They are begun in the order of the list.)"""
+        rows = self.files.rows
+        for n in range(self._at, len(rows)):
+            if rows[n].state == cs.READING:
+                self._at = n
+                return rows[n].name
+            if rows[n].state == cs.WAITING:
+                break
+        return ""
 
     def _done(self, token, files: cs.Files, extra: List[cs.Row]) -> None:
         if not self.ended(token):
@@ -340,7 +321,7 @@ class ChecksumsTab(ReadingTab):
         self._timer.stop()
         self.files = None
         self._show_idle()
-        self.header.set_subtitle(f"{self._what()} · couldn't be read: {getattr(exc, 'strerror', None) or exc}")
+        self.header.set_subtitle(f"{self._what()} · couldn't be read: {reason(exc)}")
 
     def cancelled(self) -> None:
         self._timer.stop()
@@ -350,7 +331,7 @@ class ChecksumsTab(ReadingTab):
             for r in self.files.rows:
                 if r.state == cs.READING:
                     r.state = cs.WAITING
-            self.model.moved_on()
+            self._fresh.update()
         self.header.set_subtitle(f"{self._what()} · cancelled")
         self._buttons()
         self.updated()
@@ -454,7 +435,7 @@ class ChecksumsTab(ReadingTab):
                 with fs.open_write(path) as fh:
                     fh.write(cs.list_text(rows).encode("utf-8", "surrogateescape"))
         except OSError as exc:
-            dialogs.show_errors(self, "The list could not be saved", [f"{path}: {exc.strerror or exc}"])
+            dialogs.show_errors(self, "The list could not be saved", [f"{path}: {reason(exc)}"])
             return
         self.ctx.history.record("create", [{"src": None, "dst": path, "dir": False}], source="Checksums")
         self.ctx.bus.publish(Topics.FS_CHANGED, paths=[base])
@@ -474,26 +455,44 @@ class ChecksumsTab(ReadingTab):
             self.save(path if os.path.splitext(path)[1] else path + ext)
 
     # -- the rows ------------------------------------------------------------------------------------
+    def changed_in(self, folders) -> None:
+        self.find_gone([r.path for r in self.files.rows if folder_of(r.path) in folders and
+                        r.state not in (cs.MISSING, cs.OUTSIDE)], self._gone)
+
+    def _gone(self, paths) -> None:
+        """Deleted, moved or renamed since: missing, if a list is being checked, and not in a list that is being made."""
+        if self.files is None or self._scanning:
+            return
+        if self.list_path:
+            for r in self.files.rows:
+                if r.path in paths:
+                    r.state = cs.MISSING
+            self.files.rows = [r for r in self.files.rows if r.state != cs.MISSING or r.wanted]
+        else:
+            self.files.rows = [r for r in self.files.rows if r.path not in paths]
+        self.model.set_rows(self.files.rows)
+        self.say_changed()
+        self._buttons()
+        self._say()
+
     def _show_file(self, row: int) -> None:
         r = self.model.row_at(row)
         if r is not None and r.state not in (cs.MISSING, cs.OUTSIDE):
             self.navigate(folder_of(r.path) or r.path, select=[r.path])
 
     def _menu(self, pos) -> None:
-        index = self.table.indexAt(pos)
-        r = self.model.row_at(index.row()) if index.isValid() else None
-        if r is None:
-            return
-        menu = QMenu(self)
-        menu.addAction("Show in folder").triggered.connect(lambda: self._show_file(index.row()))
-        copy = menu.addAction("Copy checksum")
-        copy.setEnabled(bool(r.digest or r.wanted))
-        copy.triggered.connect(lambda: self.ctx.commands.copy_text(r.digest or r.wanted))
-        chosen = [self.model.row_at(i.row()) for i in self.table.selectionModel().selectedRows()]
-        if len(chosen) > 1:
-            menu.addAction(f"Copy {len(chosen):,} lines of the list").triggered.connect(
-                lambda: self.ctx.commands.copy_text(cs.list_text([c for c in chosen if c is not None])))
-        menu.exec(self.table.viewport().mapToGlobal(pos))
+        rows = [self.model.row_at(i.row()) for i in chosen_rows(self.table, pos)]
+
+        def own(menu) -> None:
+            copy, icon = self.ctx.commands.copy_text, self.ctx.icons.symbol("checksum")
+            if len(rows) > 1:
+                add(menu, f"Copy {len(rows):,} lines of the list", lambda: copy(cs.list_text(rows)), icon)
+            else:
+                digest = rows[0].digest or rows[0].wanted
+                add(menu, "Copy checksum", lambda: copy(digest), icon, enabled=bool(digest))
+        if rows:
+            self.show_menu(self.table.viewport().mapToGlobal(pos), [file_row(r.path, False, r.size) for r in rows
+                                                                    if r.state not in (cs.MISSING, cs.OUTSIDE)], own)
 
     def shutdown(self) -> None:
         self._timer.stop()

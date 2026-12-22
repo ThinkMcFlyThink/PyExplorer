@@ -10,13 +10,16 @@ Tests for Pods - folders of links (core/pods.py, services/pod_links.py).
 3. Deleting a Pod removes the links only - the originals are untouched; anything
    saved straight into the Pod (not a link) is kept, with the Pod.
 4. Deleting an item in a Pod removes that link only, even for a linked folder.
-5. In the interface: the Pod's own icon, "Pod" in the Type column, the link
+5. A Pod that is packed, or whose items are handed on to Checksums or copied to a folder of your choice, stands
+   for the files themselves: an archive full of links would be empty on another computer.
+6. In the interface: the Pod's own icon, "Pod" in the Type column, the link
    badge on its items, "Show the original", renaming keeps it a Pod.
 """
 from __future__ import annotations
 
 import os
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -25,9 +28,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-pods-")
 
 from explorer.core.events import EventBus  # noqa: E402
-from explorer.core.pods import MARKER, Pods  # noqa: E402
+from explorer.core.pods import MARKER, Pods, is_marked, original, write_marker  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
-from explorer.services import pod_links  # noqa: E402
+from explorer.services import archives, pod_links  # noqa: E402
 from explorer.vfs.local import LocalFileSystem  # noqa: E402
 
 
@@ -89,11 +92,72 @@ store = os.path.join(tempfile.mkdtemp(), "pods.json")
 pods = Pods(JsonStore(store), EventBus())
 pods.add(os.path.join(root, "A"))
 check(pods.is_pod(os.path.join(root, "A") + os.sep) and not pods.is_pod(root), "known by path")
-pods.rename(os.path.join(root, "A"), os.path.join(root, "B"))
+pods.renamed([(os.path.join(root, "A"), os.path.join(root, "B"))])
 check(pods.is_pod(os.path.join(root, "B")) and not pods.is_pod(os.path.join(root, "A")), "a rename keeps it a Pod")
 check(Pods(JsonStore(store), EventBus()).is_pod(os.path.join(root, "B")), "kept between sessions")
-pods.notice(os.path.join(root, "C"), ["x.txt", MARKER])
-check(pods.is_pod(os.path.join(root, "C")), "a folder with the marker is noticed when listed (made elsewhere)")
+made_elsewhere = tempfile.mkdtemp()
+check(not is_marked(made_elsewhere), "a folder like any other")
+write_marker(made_elsewhere)
+check(is_marked(made_elsewhere), "...and one with the marker, made elsewhere")
+
+# ---------------------------------------------------------------------------
+print("packed: the files, not the links")
+packing = os.path.join(root, "Packing")
+os.makedirs(os.path.join(packing, "far", "Album", "deep"))
+for name, text in (("far/list.txt", "list"), ("far/Album/one.jpg", "one"), ("far/Album/deep/two.jpg", "two"), ("list.txt", "other")):
+    with open(os.path.join(packing, *name.split("/")), "w") as fh:
+        fh.write(text)
+holder = os.path.join(packing, "Holder")
+os.mkdir(holder)
+collected = pod_links.create_pod(holder, "Collected")
+pod_links.add_to_pod(collected, [os.path.join(packing, *n.split("/")) for n in ("far/list.txt", "list.txt", "far/Album")])
+os.symlink(os.path.join(packing, "gone"), os.path.join(collected, "dead"))
+with open(os.path.join(collected, "own.txt"), "w") as fh:
+    fh.write("own")
+WANTED = {"list.txt": "list", "list (2).txt": "other", "Album/one.jpg": "one", "Album/deep/two.jpg": "two", "own.txt": "own"}
+kinds = [kind for kind in ("zip", "tar.gz", "tar", "7z") if not archives.FORMATS[kind][2] or archives.seven_zip()]
+
+
+def packed(sources, kind, **options):
+    """{name: its text} of an archive of ``sources``."""
+    made = archives.create(sources, os.path.join(root, "made." + kind), archives.CreateOptions(fmt=kind, **options))
+    assert not made.errors, made.errors
+    index = archives.read_index(made.created[0])
+    if kind.startswith("tar"):
+        with tarfile.open(made.created[0]) as tf:
+            assert all(m.isfile() or m.isdir() for m in tf), "a link in the archive"
+    out = {}
+    for m in index.members.values():
+        if not m.is_dir:
+            with archives.open_member(made.created[0], m.name) as fh:
+                out[m.name] = fh.read().decode()
+    return out
+
+
+items = [os.path.join(collected, name) for name in ("list.txt", "list (2).txt", "Album", "own.txt")]
+for kind in kinds:
+    check(packed(items, kind) == WANTED, f"{kind}: what is in a Pod, picked there")
+for kind in kinds:
+    check(packed([holder], kind) == {f"Holder/Collected/{k}": v for k, v in WANTED.items()},
+          f"{kind}: a folder with a Pod in it. What was a Pod is a folder there")
+check(packed([collected], "zip", exclude=["*.jpg", "list (*"]) == {"Collected/list.txt": "list", "Collected/own.txt": "own"},
+      "what is left out by its name is left out there too")
+pod_links.add_to_pod(collected, [packing, holder])
+round_trip = packed([collected], "zip")
+check(round_trip["Collected/Packing/far/list.txt"] == "list" and "Collected/Packing/Holder/Collected/own.txt" in round_trip and
+      len(round_trip) < 60, "a Pod that leads to the folder it is in: it ends")
+try:
+    archives.create([collected], os.path.join(root, "round.7z"), archives.CreateOptions(fmt="7z"))
+    refused = ""
+except OSError as exc:
+    refused = str(exc)
+check("round" in refused, "...and with 7-Zip, which would go round for ever, it isn't begun")
+os.symlink("list.txt", os.path.join(packing, "far", "same.txt"))
+archives.create([os.path.join(packing, "far")], os.path.join(root, "links.tar"), archives.CreateOptions(fmt="tar"))
+with tarfile.open(os.path.join(root, "links.tar")) as tf:
+    check(tf.getmember("far/same.txt").linkname == "list.txt", "a link in any other folder stays a link in a tar")
+check(original(items[0]) == os.path.join(packing, "far", "list.txt") and original(items[3]) == items[3],
+      "an item leads to its original; what was saved straight into the Pod is one itself")
 
 # ---------------------------------------------------------------------------
 print("in the interface")
@@ -153,6 +217,20 @@ check([b.kind for b in badges_for(ctx, tab.qmodel, linked)] == ["link"], "they c
 from explorer.ui.context_menu import build_item_menu  # noqa: E402
 check("Show the original" in [a.text() for a in build_item_menu(ctx, tab, [linked]).actions()],
       "right-click: Show the original")
+from PySide6.QtWidgets import QFileDialog  # noqa: E402
+both = [os.path.join(pod, name) for name in ("report.pdf", "Holiday")]
+ctx.commands.open_checksums(both)
+sums = ctx.utilities.windows[-1].tab
+check(spin(lambda: sums.files is not None and len(sums.files.rows) >= 2) and
+      all(row.path.startswith(originals + os.sep) for row in sums.files.rows), "Checksums of a Pod's items: of the files they lead to")
+ctx.utilities.windows[-1].close()
+chosen = os.path.join(root, "Chosen")
+os.mkdir(chosen)
+QFileDialog.getExistingDirectory = lambda *a, **k: chosen
+ctx.commands.transfer_to_a_folder(both)
+check(spin(lambda: not ctx.transfer_log.active() and os.path.isdir(os.path.join(chosen, "Holiday")) and os.listdir(os.path.join(chosen, "Holiday"))) and
+      not os.path.islink(os.path.join(chosen, "Holiday")) and os.path.isfile(os.path.join(chosen, "report.pdf")) and
+      not os.path.islink(os.path.join(chosen, "report.pdf")) and originals_intact(), "Send to → Copy to a folder…: copies of the files")
 ctx.commands.show_original(linked.path)
 check(spin(lambda: tab.path == originals and [e.name for e in tab.selected_entries()] == ["report.pdf"]),
       "...which opens its folder with it selected")

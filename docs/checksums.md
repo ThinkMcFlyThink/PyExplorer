@@ -23,7 +23,8 @@ Right-click a list (`.sha256`, `.md5`, `SHA256SUMS`…) → **Verify the checksu
 | ✗ Missing | It isn't there any more |
 | + Not in the list | It was added since |
 
-The buttons above the list show only one kind, or only the problems.
+The buttons above the list show only one kind, or only the problems. Right-click files in it to open them, or to
+[send them](send-to.md) to another utility. If files are changed or deleted while the list is open, it says so.
 
 The lists are the ones that `sha256sum` and `md5sum` write and check, so anybody can use them without PyExplorer. It
 also reads the BSD form and `.sfv` files. Names in a list that lead out of its own folder are only looked up if you say so.

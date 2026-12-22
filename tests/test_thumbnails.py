@@ -24,8 +24,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zipfile
+import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -33,7 +35,7 @@ os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="pyx-thumbs-cfg-")
 os.environ["XDG_DATA_HOME"] = tempfile.mkdtemp(prefix="pyx-thumbs-share-")
 
 from PySide6.QtCore import QBuffer, QByteArray, QRectF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPageSize, QPdfWriter  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QPainter, QPageSize, QPdfWriter, QPen  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication([])
@@ -41,7 +43,7 @@ app = QApplication([])
 from explorer.core.paths import thumbnails_dir  # noqa: E402
 from explorer.core.tasks import CancelToken  # noqa: E402
 from explorer.services.metadata import audio_covers, books, raw_previews  # noqa: E402
-from explorer.ui.thumbnails import makers, pictures  # noqa: E402
+from explorer.ui.thumbnails import makers, pdf_pages, pictures  # noqa: E402
 from explorer.ui.thumbnails.disk_cache import DiskCache, file_uri, png_texts, same_mtime  # noqa: E402
 from explorer.ui.thumbnails.provider import ThumbnailProvider, make_thumbnail  # noqa: E402
 
@@ -388,6 +390,36 @@ p.end()
 image = thumb(f"{D}/manual.pdf")
 check(image is not None and image.height() == 128 and abs(image.width() - 90) <= 2 and near(colour_of(image), BLUE, 40),
       "PDF: the first page, its shape kept")
+check(thumb(f"{D}/plain.xlsx") is None and pdf_pages.first_page(f"{D}/plain.xlsx", fit=128) is None, "(not a PDF: none)")
+if pdf_pages.qt_pdf() is not None:
+    pdf = QPdfWriter(f"{D}/plan.pdf")                    # a page that takes a while to draw
+    pdf.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    p = QPainter(pdf)
+    for n in range(6000):
+        p.setPen(QPen(QColor(n * 7 % 256, n * 13 % 256, n * 29 % 256), 4))
+        p.drawLine(n * 97 % pdf.width(), n * 61 % pdf.height(), n * 41 % pdf.width(), n * 89 % pdf.height())
+    p.end()
+
+    def drawn(*ways):
+        """The pages those make in a thread each; how long that took, and how long this one had to wait meanwhile."""
+        pages = []
+        threads = [threading.Thread(target=lambda way=way: pages.append(way())) for way in ways]
+        began = last = time.perf_counter()
+        for t in threads:
+            t.start()
+        worst = 0.0
+        while any(t.is_alive() for t in threads):
+            now = time.perf_counter()
+            worst, last = max(worst, now - last), now
+            time.sleep(0)
+        return pages, time.perf_counter() - began, worst
+    pages, took, waited = drawn(*[lambda: pdf_pages.first_page(f"{D}/plan.pdf", fit=512)] * 2)
+    if pdf_pages._reads_pages():
+        check(waited < took / 3, f"two pages drawn in {took * 1000:.0f} ms: nothing else waited longer than {waited * 1000:.0f} ms")
+        real, pdf_pages._reads_pages = pdf_pages._reads_pages, lambda: False
+        other = pdf_pages.first_page(f"{D}/plan.pdf", fit=512)
+        pdf_pages._reads_pages = real
+        check(pages[0] == pages[1] == other and other.height() == 512, "where Qt has no reader for PDF pages: the same picture")
 
 # =====================================================================================================
 print("fonts")
@@ -428,7 +460,8 @@ name = hashlib.md5(file_uri(photo).encode()).hexdigest() + ".png"
 kept = os.path.join(root, "large", name)
 check(image is not None and os.path.exists(kept) and not os.path.exists(os.path.join(root, "normal", name)),
       "a big photo is kept, at the standard size above what is shown (200 -> large, 256)")
-texts = png_texts(open(kept, "rb").read())
+with open(kept, "rb") as fh:
+    texts = png_texts(fh)
 check(texts.get("Thumb::URI") == file_uri(photo) and texts.get("Thumb::MTime") == str(int(mtime)) and
       QImage(kept).width() == 256, "...a PNG saying which file and when it changed, 256 px")
 check(oct(os.stat(kept).st_mode & 0o777) == "0o600" and oct(os.stat(os.path.dirname(kept)).st_mode & 0o777) == "0o700",
@@ -436,6 +469,17 @@ check(oct(os.stat(kept).st_mode & 0o777) == "0o600" and oct(os.stat(os.path.dirn
 check(cache.load(photo, mtime, 200) is not None and cache.load(photo, mtime, 100) is not None and
       cache.load(photo, mtime, 400) is None, "found again for any size it is big enough for")
 check(cache.load(photo, mtime + 5, 200) is None, "not when the file has changed since")
+with open(kept, "rb") as fh:
+    whole = fh.read()
+colours = b"iCCP" + os.urandom(300_000)                 # (a colour profile before the texts, as photo programs write it)
+with open(kept, "wb") as fh:
+    fh.write(whole[:33] + struct.pack(">I", 300_000) + colours + struct.pack(">I", zlib.crc32(colours)) + whole[33:])
+check(cache.load(photo, mtime, 200) is not None, "another program's, with a large colour profile in front of what it says")
+with open(kept, "wb") as fh:
+    fh.write(whole[:60])
+check(cache.load(photo, mtime, 200) is None, "one that was cut off is none")
+with open(kept, "wb") as fh:
+    fh.write(whole)
 check(same_mtime("1709472912", 1709472912.7) and same_mtime("1709472912.700001", 1709472912.700001) and
       not same_mtime("1709472912.100000", 1709472912.7) and not same_mtime("1709472913", 1709472912.2),
       "change times as the standard writes them, and as GNOME does (with microseconds)")
@@ -549,7 +593,7 @@ for mode, zoom, size in (("details", 2, 0), ("details", 3, 32), ("tree", 4, 48),
     c.set_view_mode(mode)
     spin(lambda: tab.view is not None and tab.view.mode == mode, 2)
     tab.view.set_zoom(zoom)
-    check(tab.qmodel.thumbnail_size == size, f"{mode}, {tab.view.icon_px} px icons: " + (f"thumbnails" if size else "type icons"))
+    check(tab.qmodel.thumbnail_size == size, f"{mode}, {tab.view.icon_px} px icons: " + ("thumbnails" if size else "type icons"))
 c.set_view_mode("details")
 spin(lambda: tab.view.mode == "details", 2)
 tab.view.set_zoom(3)

@@ -25,7 +25,7 @@ import re
 import shlex
 import time
 from datetime import datetime
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
 from .fileinfo import FileEntry
 
@@ -128,26 +128,18 @@ def _text_predicate(term: str, case: bool, on_path: bool) -> Predicate:
         else:
             tests.append(lambda hay, needle=needle: needle in hay)
 
+    test = tests[0] if len(tests) == 1 else lambda hay: any(t(hay) for t in tests)
     if on_path:
-        def pred(e: FileEntry, n: str) -> bool:
-            hay = e.path if case else e.path.lower()
-            return any(t(hay) for t in tests)
-    elif case:
-        def pred(e: FileEntry, n: str) -> bool:
-            return any(t(e.name) for t in tests)
-    else:
-        def pred(e: FileEntry, n: str) -> bool:
-            return any(t(n) for t in tests)
-    return pred
+        return lambda e, n: test(e.path if case else e.path.lower())
+    return (lambda e, n: test(e.name)) if case else (lambda e, n: test(n))
 
 
 class Query:
     """A compiled query. ``match(entry)`` -> bool."""
 
-    def __init__(self, text: str, predicates: List[Predicate], needs_stat: bool = False) -> None:
+    def __init__(self, text: str, predicates: List[Predicate]) -> None:
         self.text = text
         self._predicates = predicates
-        self.needs_stat = needs_stat      # uses size:/dm: -> entries need their size/date first
 
     @property
     def is_empty(self) -> bool:
@@ -172,20 +164,24 @@ def _split(text: str) -> List[str]:
         return text.split()
 
 
-def compile_query(text: str, case_sensitive: bool = False) -> Query:
-    """Parse ``text`` (see module docstring). Raises QueryError on bad input."""
-    predicates: List[Predicate] = []
-    needs_stat = False
-    case = case_sensitive
+def _terms(text: str, case: bool) -> Iterator[Tuple[bool, str, str, bool]]:
+    """(is it negated, the term, in lower case, do capitals matter) for each term. ("case:" isn't one: they matter from
+    there on.)"""
     for raw in _split(text or ""):
         negate = raw.startswith("!") and len(raw) > 1
         token = raw[1:] if negate else raw
         lower = token.lower()
-        pred: Optional[Predicate] = None
-
         if lower == "case:":
             case = True
-            continue
+        else:
+            yield negate, token, lower, case
+
+
+def compile_query(text: str, case_sensitive: bool = False) -> Query:
+    """Parse ``text`` (see module docstring). Raises QueryError on bad input."""
+    predicates: List[Predicate] = []
+    for negate, token, lower, case in _terms(text, case_sensitive):
+        pred: Optional[Predicate] = None
         if lower in ("file:", "type:file"):
             pred = lambda e, n: not e.is_dir
         elif lower in ("folder:", "type:folder", "dir:"):
@@ -195,10 +191,8 @@ def compile_query(text: str, case_sensitive: bool = False) -> Query:
             pred = lambda e, n, exts=exts: e.ext in exts
         elif lower.startswith("size:"):
             pred = _size_predicate(token[5:])
-            needs_stat = True
         elif lower.startswith(("dm:", "datemodified:", "modified:")):
             pred = _date_predicate(token.split(":", 1)[1])
-            needs_stat = True
         elif lower.startswith("path:"):
             pred = _text_predicate(token[5:], case, on_path=True)
         elif lower.startswith("tag:"):
@@ -217,7 +211,7 @@ def compile_query(text: str, case_sensitive: bool = False) -> Query:
         if negate:
             pred = (lambda p: (lambda e, n: not p(e, n)))(pred)
         predicates.append(pred)
-    return Query(text, predicates, needs_stat)
+    return Query(text, predicates)
 
 
 def safe_compile(text: str, case_sensitive: bool = False) -> Query:
@@ -253,14 +247,7 @@ def scan_terms(text: str, case_sensitive: bool = False) -> Tuple[List[Tuple[str,
     make ``exact`` False; they are checked afterwards on the candidates."""
     terms: List[Tuple[str, str, bool]] = []
     exact = True
-    case = case_sensitive
-    for raw in _split(text or ""):
-        negate = raw.startswith("!") and len(raw) > 1
-        token = raw[1:] if negate else raw
-        lower = token.lower()
-        if lower == "case:":
-            case = True
-            continue
+    for negate, token, lower, case in _terms(text, case_sensitive):
         if negate or not token:
             exact = False
             continue

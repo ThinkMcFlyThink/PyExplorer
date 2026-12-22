@@ -52,6 +52,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Callable, Deque, List, Optional, Sequence
 
+from ..core.formatting import reason
 from ..core.platform_info import IS_WINDOWS
 from ..core.tasks import Cancelled
 from ..core.transfer_model import COPIED, COPYING, FAILED, FINAL, PENDING, VERIFIED, VERIFY_FAILED, VERIFYING
@@ -87,8 +88,8 @@ class DiskFull(Exception):
 
 class _Job:
     """One file on its way."""
-    __slots__ = ("item", "src_fs", "at", "mark", "group", "reader", "coming", "target", "digest", "bytes", "seen",
-                 "mode", "copied", "named")
+    __slots__ = ("item", "src_fs", "at", "mark", "group", "reader", "coming", "target", "digest", "bytes", "checked",
+                 "seen", "mode", "copied", "named")
 
     def __init__(self, item, src_fs, at: int, mark: str) -> None:
         self.item, self.src_fs, self.at, self.mark = item, src_fs, at, mark
@@ -97,7 +98,7 @@ class _Job:
         self.coming: Optional[Future] = None           # ...or being read into memory
         self.target: Optional[SafeTarget] = None
         self.digest = b""
-        self.bytes = 0
+        self.bytes = self.checked = 0                  # copied so far, and read back
         self.seen = None                               # what the original was like when it was copied
         self.mode: Optional[int] = None                # permissions to give it at the very end
         self.copied = self.named = False
@@ -119,8 +120,8 @@ class GroupCopier:
                  checkpoint: Callable[[], None], count: Callable[..., None], flusher: Optional[Flusher] = None,
                  note=None, threads: int = 0) -> None:
         """``target_for(item, src_fs, mark)``: how a copy gets to its place (a SafeTarget). ``checkpoint()``
-        waits while the transfer is paused and raises Cancelled; ``count(done, total=0)`` adds to the
-        bytes done (and to do). ``note``: where temporary files are, in case
+        waits while the transfer is paused and raises Cancelled; ``count(done, total=0, checked=0)`` adds to
+        the bytes done (to do, read back). ``note``: where temporary files are, in case
         everything stops (services/unfinished.py). ``threads``: files at once, instead of what the
         disks like."""
         self._t, self._dst_fs, self._target_for, self._dest, self._move = t, dst_fs, target_for, dest, move
@@ -281,13 +282,18 @@ class GroupCopier:
         self._given_up = True
         self._no_more.set()
 
+    def _take_back(self, job: _Job) -> None:
+        """Its bytes count as not copied after all."""
+        self._count(-job.bytes, 0, -job.checked)
+        job.bytes = job.checked = 0
+
     def _failed(self, job: _Job, exc: OSError) -> None:
         """This file didn't make it. The others go on - unless the drive is full."""
         item = job.item
         if job.target is not None:
             job.target.discard()
-        self._count(-job.bytes)                            # (counted as not copied)
-        job.bytes, job.copied = 0, False
+        self._take_back(job)
+        job.copied = False
         item.error = str(exc) or exc.__class__.__name__
         if is_disk_full(exc):
             item.error = FULL_TEXT
@@ -332,10 +338,7 @@ class GroupCopier:
             st = job.seen = look_at(reader, item.src if local else "")
             ask = min(max(item.size, 0) + 1, CHUNK)        # (one more than it has: its end shows in the first answer)
             with target.open() as writer:
-                while True:
-                    chunk = reader.read(ask)
-                    if not chunk:
-                        break
+                while chunk := reader.read(ask):
                     writer.write(chunk)
                     if hasher is not None:
                         hasher.update(chunk)
@@ -355,7 +358,8 @@ class GroupCopier:
         if job.bytes != item.size:                         # it changed since the folder was listed: the new size counts
             self._count(0, job.bytes - item.size)
         job.digest = hasher.digest() if hasher is not None else b""
-        item.state = VERIFYING
+        if t.verify:
+            item.state = VERIFYING
         job.copied = True
 
     @staticmethod
@@ -470,16 +474,14 @@ class GroupCopier:
         ask = min(job.bytes + 1, CHUNK)
         try:
             with reader:
-                while True:
-                    chunk = reader.read(ask)
-                    if not chunk:
-                        break
+                while chunk := reader.read(ask):
                     check.update(chunk)
+                    job.checked += len(chunk)
+                    self._count(0, 0, len(chunk))
                     self._checkpoint()
         except OSError as exc:
             self._failed(job, exc)
             return
-        self._count(0)                                     # (time goes on, for the speed)
         if check.digest() == job.digest:
             return
         item = job.item
@@ -487,6 +489,7 @@ class GroupCopier:
                      ("the file that was there was kept" if job.target.replacing else "it was removed")
         job.target.discard()
         job.copied = False
+        self._take_back(job)
         item.state = VERIFY_FAILED
 
     def _give_name(self, job: _Job) -> bool:
@@ -518,7 +521,7 @@ class GroupCopier:
                 remove_original(job.src_fs, item.src, job.seen, item.size, item.mtime)
                 item.state = VERIFIED if self._t.verify else COPIED
             except OSError as exc:
-                item.error = f"Copied, but the original couldn't be removed: {exc.strerror or exc}"
+                item.error = f"Copied, but the original couldn't be removed: {reason(exc)}"
                 item.state = FAILED
 
     def _drop_unfinished(self, group: _Group) -> None:
@@ -527,8 +530,7 @@ class GroupCopier:
                 continue
             if job.target is not None:
                 job.target.discard()
-            self._count(-job.bytes)
-            job.bytes = 0
+            self._take_back(job)
             job.item.state = PENDING                       # (the transfer marks it "not copied" when it ends)
 
 

@@ -175,8 +175,7 @@ class QuickSearch(QLineEdit):
 
     def _on_location(self, **_) -> None:
         tab = self.ctx.commands.active_tab() if self.ctx.main else None
-        folder = getattr(tab, "current_folder", None) if tab is not None else None
-        name = tab.title if folder and tab is not None else "the computer"
+        name = tab.title if tab is not None and tab.current_folder else "the computer"
         self.setPlaceholderText(f"Search {name}")
 
     def _search(self) -> None:

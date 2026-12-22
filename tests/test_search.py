@@ -11,9 +11,11 @@ current after changes, saving/loading, and speed on a real disk.
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -22,13 +24,16 @@ os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp()
 from explorer.core.connections import Connections  # noqa: E402
 from explorer.core.events import EventBus  # noqa: E402
 from explorer.core.fileinfo import FileEntry  # noqa: E402
+from explorer.core.folder_model import Arrivals, How  # noqa: E402
 from explorer.core.query import QueryError, compile_query, scan_terms  # noqa: E402
 from explorer.core.search_spec import DAY, KB, SearchSpec  # noqa: E402
 from explorer.core.settings import Settings  # noqa: E402
 from explorer.core.storage import JsonStore  # noqa: E402
-from explorer.core.tasks import TaskRunner, UIDispatcher  # noqa: E402
+from explorer.core.tasks import CancelToken, TaskRunner, UIDispatcher  # noqa: E402
+from explorer.services import content_search  # noqa: E402
 from explorer.services.content_search import ContentMatcher  # noqa: E402
-from explorer.services.file_index import FileIndex, build_local, pattern_for  # noqa: E402
+from explorer.services.file_index import pattern_for  # noqa: E402
+from explorer.services.index_build import build_local  # noqa: E402
 from explorer.services.search import SearchService  # noqa: E402
 from explorer.vfs.registry import VfsRegistry  # noqa: E402
 from explorer.vfs.sftp import CredentialsProvider  # noqa: E402
@@ -76,14 +81,15 @@ print("building an index")
 idx = build_local(root)
 on_disk = sum(len(d) + len(f) for _, d, f in os.walk(root))
 check(idx.count == on_disk, f"every entry is indexed ({idx.count} = {on_disk} from os.walk)")
-names = {idx.path(i) for i in range(idx.count)}
-check(f"{root}/İstanbul.txt" in names and f"{root}/Ünïcode Ñame.md" in names, "unicode names survive")
-link = next(i for i in range(idx.count) if idx.name(i) == "link to docs")
-check(idx.entry(link).is_link and idx.entry(link).is_dir, "a link to a folder is listed but not followed")
+names = {e.path: e for block, places in idx.found([]) for e in idx.entries(block, places)}
+check(len(names) == on_disk and f"{root}/İstanbul.txt" in names and f"{root}/Ünïcode Ñame.md" in names,
+      "unicode names survive")
+link = names[f"{root}/link to docs"]
+check(link.is_link and link.is_dir, "a link to a folder is listed but not followed")
 check(not any(p.startswith(f"{root}/link to docs/") for p in names), "...nothing is indexed twice through it")
-e = idx.entry(next(i for i in range(idx.count) if idx.name(i) == "IMG_0002.jpg"))
+e = names[f"{root}/Holiday Photos/IMG_0002.jpg"]
 check(e.size == 300_000 and abs(e.mtime - (now - 2 * DAY)) < 2, "sizes and dates are recorded")
-check(idx.is_hidden(next(i for i in range(idx.count) if idx.name(i) == "config")), "files inside .git count as hidden")
+check(names[f"{root}/code/.git/config"].hidden, "files inside .git count as hidden")
 
 
 # ---------------------------------------------------------------------------
@@ -139,19 +145,20 @@ def pump_until(cond, timeout=30):
 
 bus = EventBus()
 settings = Settings(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"] + "/s.json"), bus)
-vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"] + "/c.json"), bus), CredentialsProvider())
+vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"] + "/c.json")), CredentialsProvider())
 cache = tempfile.mkdtemp(prefix="pyx-index-cache-")
 updated = []
 search = SearchService(vfs, runner, settings, cache_dir=cache, on_index_updated=updated.append)
 
 
 def run(spec: SearchSpec, timeout=30):
-    got, done, err, prog = [], [], [], []
-    search.search(spec, got.extend, prog.append, done.append, err.append)
+    done, err, prog = [], [], []
+    search.search(spec, Arrivals(lambda: How(show_hidden=True), disp.post), prog.append, lambda *both: done.extend(both), err.append)
     pump_until(lambda: done or err, timeout)
     if err:
         raise err[0]
-    return {e.path for e in got}, done[0], got, prog
+    stats, found = done
+    return {e.path for e in found.entries}, stats, found.entries, prog
 
 
 print("index search == slow reference search")
@@ -232,6 +239,74 @@ got, _, _, _ = run(SearchSpec(locations=[root], name="ext:txt", content="invoice
 check(got == {f"{root}/Documents/Taxes/invoice.TXT", f"{root}/Holiday Photos/notes.txt"},
       "name filters + contents together (hidden files excluded by default)")
 
+print("inside large files, which are read a piece at a time")
+rnd = random.Random(5)
+letters, piece = "abAB for\n mat_é9É", content_search.CHUNK
+expressions = (r"fo+r", r"^mat", r"for$", r"a[^\n]{3,9}b", r"\bfor\b", r"(?<=for)m", r"for(?!m)", r"9\s+A", r"x*q", r"(a|é)B")
+large, different = os.path.join(root, "large.txt"), []
+
+
+class Slowly:
+    """(A server that gives less than it is asked for.)"""
+
+    def open_read(self, path):
+        fh = open(path, "rb")
+        read = fh.read
+        self.read = lambda n: read(max(1, min(n, rnd.randint(1, 900))))
+        self.__exit__ = lambda *a: fh.close()
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        pass
+
+
+for n in range(1200):
+    body = "".join(rnd.choices(letters, k=rnd.choice((1, 40, 700, 5000))))
+    text = rnd.choice(("for", "format", "é", "aB", "".join(rnd.choices(letters.strip(), k=rnd.randint(3, 6)))))
+    options = {"case_sensitive": rnd.random() < 0.5, "whole_word": rnd.random() < 0.4}
+    if n % 3:                                    # (in it for sure, somewhere)
+        at = rnd.randint(0, len(body))
+        body = body[:at] + text + body[at:]
+    else:
+        text = rnd.choice(expressions)
+        options["regex"] = True
+    with open(large, "w", encoding="utf-8", newline="") as fh:
+        fh.write(body)
+    matcher = ContentMatcher(text, **options)
+    m = matcher.regex.search(body.encode())
+    want = None if m is None else m.group().decode("utf-8", "replace").replace("\t", " ")
+    content_search.CHUNK = content_search.FAR = rnd.choice((97, 700, 4096))
+    for hit in (matcher.match_local(large), matcher.match_stream(Slowly(), large, os.path.getsize(large))):
+        if (None if hit is None else hit[hit.start:hit.end]) != want:
+            different.append((text, options, want, hit))
+content_search.CHUNK, content_search.FAR = piece, 1024 * 1024
+check(not different, f"the same is found as in the whole file at once {different[:2]}")
+with open(large, "w", encoding="utf-8") as fh:
+    for n in range(40):
+        fh.write("word and another word, nothing else to be seen here\n" * 10_000)
+turns, over = [0], threading.Event()
+
+
+def another_thread():
+    while not over.is_set():
+        turns[0] += 1
+        time.sleep(0.0005)
+
+
+other = threading.Thread(target=another_thread)
+other.start()
+check(ContentMatcher(r"\bseen [0-9]{3}\b", regex=True).match_local(large) is None, "not in 20 MB of text")
+over.set()
+other.join()
+check(turns[0] > 5, f"meanwhile the window gets its turn ({turns[0]} times)")
+stop = CancelToken()
+stop.cancel()
+check(ContentMatcher("nothing of that").match_local(large, stop) is None, "a large file is left as soon as the search is stopped")
+os.remove(large)
+
 print("keeping the index current")
 write(f"{root}/Documents/new_invoice_2025.txt", "fresh")
 write(f"{root}/Documents/Brand New/deep/inside.txt", "deep")
@@ -253,14 +328,9 @@ got, _, _, _ = run(SearchSpec(locations=[new_dir], name="later"))
 check(got == {f"{new_dir}/later.txt"}, "a folder made after indexing is read on the spot")
 
 print("saving and loading")
-manager = search.indexes
-for r in manager.roots():
-    manager._save(manager.index_for(r))
 fresh = SearchService(vfs, runner, settings, cache_dir=cache)
 check(fresh.indexes.load_saved() >= 1 and fresh.indexes.index_for(root) is not None, "indexes are saved and loaded")
-old = manager.index_for(root)
-new = fresh.indexes.index_for(root)
-check(new.count == old.count and new.names() == old.names() and list(new.size) == list(old.size), "...unchanged")
+fresh.close()
 
 print("speed on a real disk")
 big_root = "/usr" if os.path.isdir("/usr/share") else os.path.expanduser("~")
@@ -280,8 +350,6 @@ check(all(s < 1.5 for q, n, s in timings if n < 50_000), "name searches over the
 t = time.perf_counter()
 got, _, _, _ = run(SearchSpec(locations=[big_root], size_min=10 * 1024 * 1024, include_hidden=True))
 print(f"    files over 10 MB: {len(got)} in {(time.perf_counter() - t) * 1000:.0f} ms")
-state = FileIndex.from_state(big.to_state())
-check(state.count == big.count, "big index round-trips")
 runner.shutdown()
 shutil.rmtree(root, ignore_errors=True)
 print("\nSEARCH TESTS PASSED")

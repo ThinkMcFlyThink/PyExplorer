@@ -28,7 +28,7 @@ class FolderWatcher:
         self.interval_ms = interval_ms
         self.enabled = True
         self._stamps: Dict[str, object] = {}              # folder -> what FileSystem.changed_at last said
-        self._busy = False
+        self._busy = self._stopped = False
 
     def start(self) -> None:
         self._stopped = False
@@ -46,7 +46,7 @@ class FolderWatcher:
             self._stamps.pop(path, None)
 
     def _tick(self) -> None:
-        if getattr(self, "_stopped", False):
+        if self._stopped:
             return
         if self.enabled and not self._busy:
             paths = []
@@ -58,11 +58,7 @@ class FolderWatcher:
                     pass
             if paths:
                 self._busy = True
-                try:
-                    self._runner.submit(self._stat_all, paths, pool="misc",
-                                        on_done=self._compare, on_error=self._failed)
-                except RuntimeError:          # the app is shutting down
-                    return
+                self._runner.submit(self._stat_all, paths, pool="misc", on_done=self._compare, on_error=self._failed)
         self._schedule(self.interval_ms, self._tick)
 
     def _stat_all(self, paths) -> Dict[str, object]:

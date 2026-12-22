@@ -517,6 +517,12 @@ def _transfer(c: Canvas) -> None:
     c.line((6, 7.8), (3, 10.5), (6, 13.2))
 
 
+@shape("send")
+def _send(c: Canvas) -> None:
+    c.poly((2.25, 7.25), (13.75, 2.25), (9, 13.75), (7, 9))
+    c.line((7, 9), (13.75, 2.25))
+
+
 @shape("history")
 def _history(c: Canvas) -> None:
     c.arc(8, 8, 5.5, 150, -300)

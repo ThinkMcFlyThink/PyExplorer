@@ -12,6 +12,9 @@ Where a file goes when a sync replaces or deletes it. No Qt.
     old.put(fs, path, root)                     ``path`` goes away
     old.in_one_piece(fs, root)                  may ``path`` be a folder with everything in it?
 
+``put`` says where it is now, so that it can be taken back from there (History, services/plan_undo.py):
+"trash:" and the trash's own name for it, a path, or "" for nowhere.
+
 A file about to be replaced is linked into its new place where the drive can do that, so that it keeps
 its name until the new version takes it in one step. Otherwise it is moved. If anything goes wrong,
 put() raises OSError and the file is still there: then it isn't replaced, or deleted, either.
@@ -29,13 +32,14 @@ from .safe_replace import free_path
 
 TRASH, FOLDER, NOWHERE = "trash", "folder", "none"
 BIN = ".sync-trash"
+IN_TRASH = "trash:"                      # (what put() returns begins with it)
 
 
 class OldVersions:
     def __init__(self, vfs, how: str = TRASH, folder: str = "", copy: Optional[Callable[[str, str], str]] = None,
                  when: Optional[float] = None) -> None:
         """``copy(path, to)``: for a "folder" on another drive."""
-        self._vfs, self.how, self._folder, self._copy = vfs, how, folder, copy
+        self._vfs, self.how, self.folder, self._copy = vfs, how, folder, copy
         self.stamp = time.strftime("%Y-%m-%d %H%M%S", time.localtime(when))
         self._trashes: Dict[str, bool] = {}                      # root -> does the trash keep what is in it?
         self._made: Set[str] = set()
@@ -55,24 +59,23 @@ class OldVersions:
         if self.how == NOWHERE:
             return ""
         if self.how == FOLDER:
-            return self._folder
+            return self.folder
         return "the trash" if self.uses_trash(fs, root) else fs.join(fs.join(root, BIN), self.stamp)
 
     def put(self, fs, path: str, root: str, replaced: bool = False) -> str:
-        """Returns where it is now ("": in the trash, or nowhere)."""
+        """Returns where it is now (see the top of this file)."""
         if self.how == NOWHERE:
             if not replaced:                                      # (else the new version simply takes its place)
                 fs.remove_file(path)
             return ""
         if self.uses_trash(fs, root):
-            trash.put(path)
-            return ""
+            return IN_TRASH + (trash.put(path) or "")
         parts = [p for p in _below(path, root).replace("\\", "/").split("/") if p]
         if self.how == TRASH:
             return self._move(fs, path, fs, self._folder_for(fs, root, [BIN, self.stamp, *parts[:-1]]), parts[-1], replaced)
         stem, ext = os.path.splitext(parts[-1])
-        to_fs = self._vfs.resolve(self._folder)
-        return self._move(fs, path, to_fs, self._folder_for(to_fs, self._folder, [name_of(root), *parts[:-1]]),
+        to_fs = self._vfs.resolve(self.folder)
+        return self._move(fs, path, to_fs, self._folder_for(to_fs, self.folder, [name_of(root), *parts[:-1]]),
                           f"{stem} ({self.stamp}){ext}", replaced)
 
     def _folder_for(self, fs, top: str, parts) -> str:

@@ -10,13 +10,18 @@ new ones, saving them to disk, and keeping them up to date.
 
 Freshness, without a background service:
   * indexes are saved to ~/.cache/pyexplorer/index (the whole-computer index
-    loads in about a second instead of being rebuilt) - when PyExplorer starts,
+    loads in a moment instead of being rebuilt) - when PyExplorer starts,
     or at the first search if "search.load_at_start" is off (saves memory);
   * folders the app itself changes, and folders open in a tab (the folder
-    watcher), are patched into the index within a couple of seconds;
+    watcher), are patched into the index within a couple of seconds. On the disk
+    only their names are added to the saved index, and they are read again when it
+    is loaded: a big one is 100 MB and more, too much to write for every change;
   * an index older than "search.refresh_minutes" still answers instantly, and
     a fresh one is built in the background and swapped in. ``on_updated(root)``
     is then called so open Search tabs can quietly re-run.
+
+Memory: a while after the last search, what only makes searching quicker goes (a third of an
+index); with "search.keep_minutes" the indexes themselves, until the next search loads them again.
 
 Shared: Disk usage reads folders through here too (its scans are index builds,
 and it builds its tree from an index that is fresh enough), so a folder read for
@@ -31,16 +36,17 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import pickle
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from ..core.pace import give_back
 from ..core.paths import is_inside, make_private
 from ..core.platform_info import IS_LINUX, IS_MAC, IS_WINDOWS
 from ..core.tasks import Cancelled, CancelToken
-from .file_index import (DIR, HIDDEN, LINK, BuildStatus, FileIndex, build_from_entries, build_local,
-                         seconds)
+from .file_index import FileIndex
+from .index_build import BuildStatus, build_from_entries, build_local, list_local, patched, row_of
 from .walker import auto_workers, parallel_walk
 
 log = logging.getLogger(__name__)
@@ -49,7 +55,8 @@ log = logging.getLogger(__name__)
 SYSTEM_SKIP = (["/proc", "/sys", "/dev", "/run", "/snap", "/var/lib/docker", "/var/snap"] if IS_LINUX else
                ["/System/Volumes", "/dev", "/private/var/vm", "/Volumes"] if IS_MAC else [])
 PATCH_DELAY = 1.5                    # seconds of quiet before changed folders are patched in
-SAVE_EVERY = 60.0                    # write a patched index to disk at most this often
+REST_AFTER = 60.0                    # seconds after the last search: its lower-case copies leave memory
+NOTED = 1000                         # changed folders noted in a saved index before it is written anew
 
 
 class IndexManager:
@@ -68,9 +75,14 @@ class IndexManager:
         self._refreshing: set = set()
         self._lock = threading.RLock()
         self._dirty: Dict[str, set] = {}              # root -> folders to patch
+        self._missed: Set[str] = set()                # ...while no index was loaded that could tell the root
         self._patch_timer: Optional[threading.Timer] = None
-        self._last_save: Dict[str, float] = {}
+        self._noted: Dict[str, Set[str]] = {}         # root of a saved index -> folders changed since it was written
+        self._disk_lock = threading.Lock()
         self._closed = False
+        self._searches = 0                            # running now
+        self._last_search = 0.0
+        self._rest_timer: Optional[threading.Timer] = None
         # The indexes saved last time are read once, before the first search needs them
         # (so a restored Search tab never rebuilds what is on disk).
         self._load_lock = threading.Lock()
@@ -94,7 +106,7 @@ class IndexManager:
 
     def is_stale(self, idx: FileIndex) -> bool:
         minutes = float(self._settings.get("search.refresh_minutes", 30) or 0)
-        return minutes > 0 and time.time() - idx.built_at > minutes * 60
+        return minutes > 0 and time.time() - idx.built_at > minutes * 60 or idx.worn
 
     # -- "whole computer" ----------------------------------------------------------------
     def computer_roots(self) -> List[str]:
@@ -143,9 +155,8 @@ class IndexManager:
             return self.build(root, token, progress)   # that one was cancelled (or went wrong)
         try:
             idx = self._read(root, token, progress, status)
-            idx.hidden_dirs()                      # work it out now, not during the first search
             self._store(idx)
-            self._save_soon(idx, force=True)
+            self._save_soon(root)
             return idx
         finally:
             with self._lock:
@@ -208,7 +219,8 @@ class IndexManager:
 
         def work():
             try:
-                self.build(root, CancelToken())
+                with self.searching():
+                    self.build(root, CancelToken())
             finally:
                 with self._lock:
                     self._refreshing.discard(root)
@@ -224,24 +236,27 @@ class IndexManager:
         with self._lock:
             self._indexes.pop(root, None)
             self._used.pop(root, None)
+            self._noted.pop(root, None)
         _remove(self._file_for(root))
 
     # -- keeping it current ------------------------------------------------------------------
     def folder_changed(self, folder: str) -> None:
         """Called (any thread) when something inside ``folder`` changed."""
         with self._lock:
-            touched = False
-            for root in self._indexes:
-                if is_inside(folder, root):
-                    self._dirty.setdefault(root, set()).add(folder)
-                    touched = True
-            if not touched or self._closed:
-                return
-            if self._patch_timer is not None:
-                self._patch_timer.cancel()
-            self._patch_timer = threading.Timer(PATCH_DELAY, self._apply_patches)
-            self._patch_timer.daemon = True
-            self._patch_timer.start()
+            if not self.loaded and len(self._missed) < NOTED:
+                self._missed.add(folder)
+            roots = [root for root in self._indexes if is_inside(folder, root)]
+            for root in roots:
+                self._dirty.setdefault(root, set()).add(folder)
+            if roots:
+                self._patch_soon()
+
+    def _patch_soon(self) -> None:
+        if self._closed:
+            return
+        if self._patch_timer is not None:
+            self._patch_timer.cancel()
+        self._patch_timer = _timer(PATCH_DELAY, self._apply_patches)
 
     def _apply_patches(self) -> None:
         with self._lock:
@@ -251,9 +266,7 @@ class IndexManager:
             if idx is None:
                 continue
             try:
-                fs = self._vfs.resolve(root)
-                lister = None if fs.is_local else _vfs_lister(fs)
-                new = idx.patched(folders, skip=self.skip_for(root), lister=lister, now=idx.built_at)
+                new = patched(idx, folders, self.skip_for(root), idx.built_at, self._lister(root))
             except Exception:  # noqa: BLE001 - a failed patch just means a slightly stale index
                 log.exception("Patching the search index failed")
                 continue
@@ -261,34 +274,88 @@ class IndexManager:
                 if self._indexes.get(root) is not idx:  # replaced meanwhile (a full rebuild, a bigger index)
                     continue
                 self._indexes[root] = new
-            self._save_soon(new)
+            self._note(root, folders)
             self._notify(root)
+
+    def _lister(self, root: str) -> Callable[..., list]:
+        fs = self._vfs.resolve(root)
+        return list_local if fs.is_local else lambda folder, _device=None: [row_of(e) for e in fs.list_dir(folder)]
+
+    # -- memory --------------------------------------------------------------------------------
+    @contextmanager
+    def searching(self):
+        """Around whatever needs the indexes, ``ensure_loaded`` too: a while after the last one they are put to rest."""
+        with self._lock:
+            self._searches += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._searches -= 1
+                self._last_search = time.monotonic()
+                if self._rest_timer is None and not self._closed:
+                    self._rest_timer = _timer(REST_AFTER, self._rest)
+
+    def _rest(self) -> None:
+        with self._lock:
+            quiet = 0.0 if self._searches else time.monotonic() - self._last_search
+            keep = 60 * float(self._settings.get("search.keep_minutes", 0) or 0)
+            wait = REST_AFTER - quiet
+            if quiet >= REST_AFTER - 0.1:
+                for idx in self._indexes.values():
+                    idx.rest()
+                wait = keep - quiet
+                if keep and wait <= 0.1:
+                    # Those that aren't saved (of a network folder) stay.
+                    self._indexes = {root: idx for root, idx in self._indexes.items() if root not in self._noted}
+                    self.loaded = False
+                give_back()
+            self._rest_timer = _timer(wait, self._rest) if wait > 0.1 and not self._closed else None
 
     # -- on disk ---------------------------------------------------------------------------------
     def _file_for(self, root: str) -> str:
         return os.path.join(self._cache_dir, hashlib.sha1(root.encode("utf-8")).hexdigest()[:16] + ".idx")
 
-    def _save_soon(self, idx: FileIndex, force: bool = False) -> None:
-        if not self._vfs.resolve(idx.root).is_local:
-            return                                      # remote indexes are kept for this session only
-        now = time.time()
-        if not force and now - self._last_save.get(idx.root, 0) < SAVE_EVERY:
-            return
-        self._last_save[idx.root] = now
-        threading.Thread(target=self._save, args=(idx,), daemon=True, name="px-index-save").start()
+    def _save_soon(self, root: str) -> None:
+        if self._vfs.resolve(root).is_local:            # (remote indexes are kept for this session only)
+            threading.Thread(target=self._save, args=(root,), daemon=True, name="px-index-save").start()
 
-    def _save(self, idx: FileIndex) -> None:
-        try:
-            make_private(self._cache_dir)               # file names can be private: 700, files 600
-            path = self._file_for(idx.root)
-            tmp = path + ".tmp"
-            # (O_BINARY: Windows would otherwise write "\n" bytes of the pickle as "\r\n")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(fd, "wb") as fh:
-                pickle.dump(idx.to_state(), fh, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(tmp, path)
-        except OSError:
-            log.warning("Could not save the search index for %s", idx.root, exc_info=True)
+    def _save(self, root: str) -> None:
+        """Write the index of ``root``, as it is now, to the disk."""
+        path = self._file_for(root)
+        tmp = path + ".tmp"
+        with self._disk_lock:
+            idx = self._indexes.get(root)
+            if idx is None:
+                return
+            try:
+                make_private(self._cache_dir)           # file names can be private: 700, files 600
+                # (O_BINARY: Windows would otherwise write "\n" bytes of the pickle as "\r\n")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    idx.write(fh)
+                os.replace(tmp, path)
+                self._noted[root] = set()
+            except OSError:
+                log.warning("Could not save the search index for %s", root, exc_info=True)
+
+    def _note(self, root: str, folders: Iterable[str]) -> None:
+        """At the end of the saved index of ``root``: these folders have changed. (What is saved in the meantime has the
+        change in it; then they are read once more than needed.)"""
+        with self._disk_lock:
+            noted = self._noted.get(root)
+            if noted is None:
+                return                                  # not saved
+            new = set(folders) - noted
+            noted |= new
+            if new and len(noted) <= NOTED:
+                try:
+                    with open(self._file_for(root), "ab") as fh:
+                        FileIndex.write_changed(fh, new)
+                except OSError:
+                    log.warning("Could not add to the saved search index of %s", root, exc_info=True)
+        if len(noted) > NOTED:
+            self._save_soon(root)
 
     def ensure_loaded(self, cancelled: Callable[[], bool] = lambda: False) -> bool:
         """Read the indexes saved last time, once (blocking: call from a worker thread).
@@ -312,11 +379,11 @@ class IndexManager:
             files = [os.path.join(self._cache_dir, n) for n in os.listdir(self._cache_dir) if n.endswith(".idx")]
         except OSError:
             return 0
-        found: Dict[str, tuple] = {}                 # root -> (index, file)
+        found: Dict[str, tuple] = {}                 # root -> (index, file, folders changed since)
         for path in files:
             try:
                 with open(path, "rb") as fh:
-                    idx = FileIndex.from_state(_StateUnpickler(fh).load())
+                    idx, changed = FileIndex.read(fh)
             except Exception:  # noqa: BLE001 - old format / damaged file / not ours: just rebuild later
                 _remove(path)
                 continue
@@ -326,9 +393,11 @@ class IndexManager:
             if idx.root in found and found[idx.root][0].built_at >= idx.built_at:
                 _remove(path)
                 continue
-            found[idx.root] = (idx, path)
+            found[idx.root] = (idx, path, changed)
         loaded = 0
-        for root, (idx, path) in found.items():
+        with self._lock:
+            missed, self._missed = self._missed, set()
+        for root, (idx, path, changed) in found.items():
             if any(other != root and is_inside(root, other) for other in found):
                 _remove(path)
                 continue
@@ -336,24 +405,27 @@ class IndexManager:
                 current = self._indexes.get(root)
                 if current is None or current.built_at < idx.built_at:
                     self._indexes[root] = idx
+                    self._noted[root] = set(changed)
                     loaded += 1
+                    late = {f for f in missed if is_inside(f, root)}.union(changed)
+                    if late:                         # (read again in a moment: the search needn't wait for it)
+                        self._dirty.setdefault(root, set()).update(late)
+                        self._patch_soon()
         return loaded
 
     def close(self) -> None:
         self._closed = True
         with self._lock:
-            if self._patch_timer is not None:
-                self._patch_timer.cancel()
+            for timer in (self._patch_timer, self._rest_timer):
+                if timer is not None:
+                    timer.cancel()
 
 
-class _StateUnpickler(pickle.Unpickler):
-    """Reads a saved index - and nothing else. A pickle can name any Python function to call
-    while it loads, so a file planted in the index folder could run code in PyExplorer. A saved
-    index holds only plain dicts, lists, strings, bytes and numbers, which need no names at
-    all: any name asked for is refused."""
-
-    def find_class(self, module: str, name: str):
-        raise pickle.UnpicklingError(f"a saved index doesn't name {module}.{name}")
+def _timer(seconds: float, fn: Callable[[], None]) -> threading.Timer:
+    timer = threading.Timer(seconds, fn)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def _remove(path: str) -> None:
@@ -362,15 +434,4 @@ def _remove(path: str) -> None:
     except OSError:
         pass
 
-
-def _vfs_lister(fs) -> Callable[[str], list]:
-    """FileIndex.patched wants [(name, flags, size, mtime, bytes on disk, device)] (see
-    file_index._list_local); read it through a VFS (which doesn't know the last two)."""
-    def lister(folder: str):
-        out = []
-        for e in fs.list_dir(folder):
-            f = (DIR if e.is_dir else 0) | (LINK if e.is_link else 0) | (HIDDEN if e.hidden or e.name.startswith(".") else 0)
-            out.append((e.name, f, 0 if e.is_dir else max(0, int(e.size or 0)), seconds(e.mtime or 0), 0, 0))
-        return out
-    return lister
 

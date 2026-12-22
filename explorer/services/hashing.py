@@ -5,8 +5,7 @@ Checksums of files, all in one place: copying, Duplicates, Sync, the Info panel 
     full_hash(path, ...)               the checksum of a whole file, read now
     checksum(path, ...)                the same, remembered for the session while the file is unchanged
     partial_hash(path, size)           its first and last 64 KB: files that differ nearly always differ there
-    sha256_file(path)                  as text. Runs in a separate PROCESS (TaskRunner pool="process"), so it
-                                       has to stay a plain function here with simple arguments
+    sha256_file(path, token)           as text (all of them let other threads run while they compute)
 """
 from __future__ import annotations
 
@@ -51,10 +50,17 @@ def partial_hash(path: str, size: int, open_read: Optional[Callable] = None) -> 
 
 
 def full_hash(path: str, token=None, read: Optional[Callable[[int], None]] = None, pause=None,
-              open_read: Optional[Callable] = None) -> bytes:
+              open_read: Optional[Callable] = None, name: str = FASTEST) -> bytes:
     """The checksum of the whole file (read now; see checksum() for the remembered one).
     ``read(bytes)``: called as it goes on. ``open_read``: how to open it, if it isn't a local file."""
-    h = new_hasher()
+    h = new_hasher(name)
+    read_into(h, path, token, read, pause, open_read)
+    return h.digest()
+
+
+def read_into(h, path: str, token=None, read: Optional[Callable[[int], None]] = None, pause=None,
+              open_read: Optional[Callable] = None) -> None:
+    """Give all of a file to ``h`` (see full_hash)."""
     with open_read(path) if open_read is not None else open(path, "rb") as fh:
         while True:
             if token is not None:
@@ -67,7 +73,6 @@ def full_hash(path: str, token=None, read: Optional[Callable[[int], None]] = Non
             h.update(block)
             if read is not None:
                 read(len(block))
-    return h.digest()
 
 
 _known: Dict[tuple, bytes] = {}
@@ -106,12 +111,5 @@ def forget_checksums() -> None:
         _known.clear()
 
 
-def sha256_file(path: str, chunk: int = 4 * 1024 * 1024) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while True:
-            block = fh.read(chunk)
-            if not block:
-                break
-            digest.update(block)
-    return digest.hexdigest()
+def sha256_file(path: str, token=None) -> str:
+    return full_hash(path, token, name="sha256").hex()

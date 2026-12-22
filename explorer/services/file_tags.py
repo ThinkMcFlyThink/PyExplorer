@@ -127,15 +127,17 @@ def write_many(wanted: Dict[str, Tuple[str, ...]], colour: Callable[[str], str])
     return [path for path, names in wanted.items() if write(path, names, colour)]
 
 
-def read_many(paths: Iterable[str], token=None) -> List[Tuple[str, Tuple[str, ...]]]:
+def read_many(paths: Iterable[str], token=None, rest: Callable[[], None] = lambda: None) -> List[Tuple[str, Tuple[str, ...]]]:
     """(Worker thread) Every file that can say what tags it has, and what it says. A drive that can't keep them is
-    known after the first file."""
+    known after the first file. ``rest()`` is called now and then."""
     out: List[Tuple[str, Tuple[str, ...]]] = []
     if not possible():
         return out
     for n, path in enumerate(paths):
-        if token is not None and n % 256 == 0:
-            token.check()
+        if n % 256 == 255:
+            rest()
+            if token is not None:
+                token.check()
         try:
             out.append((path, unpack(_get(path))))
         except OSError as exc:

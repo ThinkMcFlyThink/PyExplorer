@@ -41,6 +41,7 @@ from ..services.devices import Device
 from ..vfs.tagged import is_tag_path, name_in, uri_of
 from ..vfs.trash import ROOT as TRASH
 from . import dialogs, eject_button, symbols
+from .eject_button import EjectButtons
 from .drag import DropSession, has_files
 from .safe_text import plain_tip
 from .usage_bar import ROW_EXTRA, bar_rect, paint_usage_bar, text_margin
@@ -158,7 +159,9 @@ class SidebarDelegate(QStyledItemDelegate):
         return True
 
 
-class Sidebar(QTreeWidget):
+class Sidebar(EjectButtons, QTreeWidget):
+    _shown_once = False
+
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
         self.ctx = ctx
@@ -192,8 +195,6 @@ class Sidebar(QTreeWidget):
         self._rebuilding = False
         self._tags_shown: list = []                  # (a new sidebar only when these change)
         self._middle_pressed = None                  # the row a middle-click started on
-        self._eject_hover = None                     # path of the drive whose eject button is under the mouse
-        self._eject_pressed = False                  # a click on an eject button: its release is ours too
         self._dragged = False                        # a row was dragged since the button went down
         self._drop: Optional[DropSession] = None     # files being dragged over the sidebar
         self.setMouseTracking(True)                  # the eject button lights up under the mouse
@@ -201,7 +202,7 @@ class Sidebar(QTreeWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not getattr(self, "_shown_once", False):
+        if not self._shown_once:
             # Row sizes are measured before the theme's spacing reaches us; measure again.
             self._shown_once = True
             self.rebuild()
@@ -350,9 +351,7 @@ class Sidebar(QTreeWidget):
         if path:
             self.ctx.commands.open_location(path, new_tab=False)
 
-    # -- the eject button (ui/eject_button.py) ----------------------------------------
-    def _eject_at(self, pos) -> Optional[str]:
-        """Path of the drive whose eject button is at ``pos`` (viewport coordinates)."""
+    def _eject_at(self, pos) -> Optional[str]:         # (ui/eject_button.py)
         item = self.itemAt(pos)
         path = item.data(0, EJECT_ROLE) if item is not None else None
         if not path:
@@ -360,20 +359,15 @@ class Sidebar(QTreeWidget):
         rect = eject_button.button_rect(self.visualItemRect(item), eject_button.side_for(self.fontMetrics()))
         return path if rect.contains(pos) else None
 
-    def _set_eject_hover(self, path: Optional[str]) -> None:
-        if path != self._eject_hover:
-            self._eject_hover = path
-            self.viewport().update()
-
     def mouseMoveEvent(self, event) -> None:
         if event.buttons() not in (Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton):
             event.accept()                           # only the left button drags (Qt would with any)
             return
-        self._set_eject_hover(self._eject_at(event.position().toPoint()))
+        self._eject_over(self._eject_at(event.position().toPoint()))
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._set_eject_hover(None)
+        self._eject_over(None)
         super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -384,13 +378,8 @@ class Sidebar(QTreeWidget):
 
     def mousePressEvent(self, event) -> None:
         self._dragged = False
-        if event.button() == Qt.MouseButton.LeftButton:
-            path = self._eject_at(event.position().toPoint())
-            if path:
-                self._eject_pressed = True           # not passed to Qt: no selection, no "open" on release
-                self.ctx.commands.press_eject_button(path)
-                event.accept()
-                return
+        if self._eject_press(event):
+            return
         if event.button() == Qt.MouseButton.MiddleButton:
             # Not passed to Qt: a middle press must not select the row, because selecting
             # can scroll the sidebar and put a different row under the mouse before release.

@@ -18,13 +18,15 @@ from typing import Optional
 from PySide6.QtCore import QByteArray, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget
 
+from ..file_rows import FileRows
+from ..goes_first import GoesFirst
 from .base import UtilityTab
 
 TICK_MS = 250
 FIGURE_SPACE = "\u2007"                       # as wide as a digit: the tab keeps its width from 5 % to 100 %
 
 
-class HostedPanel(QWidget):
+class HostedPanel(FileRows, QWidget):
     mode_requested = Signal()                     # the "Open as tab / in a window" button
 
     def __init__(self, ctx, summary: str = "", clear_tip: str = "", parent=None) -> None:
@@ -51,6 +53,18 @@ class HostedPanel(QWidget):
         self.split.setHandleWidth(1)              # a 1px line like everywhere else (Qt keeps a 5px grab area)
         outer.addWidget(self.split, 1)
 
+    @property
+    def panel(self):
+        """Where folders open from here (file_rows.py)."""
+        return self.ctx.main.panel_area.active_panel
+
+    def _open_tab(self, path: str, n: int = 0, activate: bool = True):
+        tab = super()._open_tab(path, n, activate)
+        if activate:
+            self.ctx.main.raise_()
+            self.ctx.main.activateWindow()
+        return tab
+
     def set_mode_label(self, in_tab: bool) -> None:
         self.mode_btn.setText("Open in a window" if in_tab else "Open as tab")
         self.mode_btn.setToolTip("Move this to its own window" if in_tab else "Move this into the main window, as a tab")
@@ -62,7 +76,7 @@ class HostedPanel(QWidget):
         raise NotImplementedError
 
 
-class PanelWindow(QWidget):
+class PanelWindow(GoesFirst, QWidget):
     """Closing it only hides it."""
 
     def __init__(self, ctx, title: str, geometry_key: str, size=(900, 640)) -> None:

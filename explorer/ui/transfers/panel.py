@@ -9,7 +9,7 @@ widget, moved between the two by ui/transfers/controller.py.
     │ ✗ Copied 3 items → USB                 40    1.2 GB   35 MB/s   13:58    2 failed│
     ├──────────────────────────────────────────────────────────────────────────────────┤
     │ Copying 1,204 files (5.6 GB) from Pictures to Backup                             │
-    │ [██████████████████████░░░░░░░░░░░░░░]                 3.5 GB of 5.6 GB · 62 %   │
+    │ [▓▓▓▓▓▓▓▓▓▓██████████████░░░░░░░░░░░]          3.5 GB of 5.6 GB copied · 48 %   │
     │ Now      2024/Summer/IMG_0042.JPG                                                │
     │ Speed    112 MB/s (average 98 MB/s)   Elapsed  36 s       Remaining  about 20 s  │
     │ Files    ✓ 740   ✗ 2 failed           Verify   BLAKE2B checksums, read back      │
@@ -26,35 +26,43 @@ is laid out once, and a long path loses its start instead of pushing the rest as
 """
 from __future__ import annotations
 
-from typing import Dict, Optional
+import time
+from typing import Dict, Optional, Set
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel,
-                               QProgressBar, QPushButton, QTableView, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import transfer_model as tm
 from ...core.formatting import human_size, human_time, plural, time_left, time_taken
 from ...core.paths import folder_of, name_of
 from ..columns import SORT_ROLE, manage_columns
-from ..elided_label import ElidedLabel, PathLabel, path_columns, reserve
+from ..elided_label import ElidedLabel, PathLabel, reserve
+from ..file_rows import file_row
+from ..menus import add
+from ..table_rows import FreshRows, RowTable, chosen_rows
 from ..utility.hosted import HostedPanel
-from .files_model import FILTERS, TransferFilesModel
-from .speed_plot import SpeedPlot
+from ..views.cells import path_columns, right_columns
+from .files_model import FILTERS, FilesDelegate, TransferFilesModel
+from .gauges import SpeedPlot, WorkBar
 
 ID_ROLE = Qt.ItemDataRole.UserRole
+TIP_NAMES = 20                     # of what was selected, so many are in the tooltip
 
 
 def title_of(t: tm.Transfer) -> str:
     if t.title:
         return f"{t.verb} {t.title}"
-    what = name_of(t.sources[0]) if len(t.sources) == 1 else f"{len(t.sources)} items"
+    what = name_of(t.sources[0]) if t.items == 1 else f"{t.items:,} items"
     return f"{t.verb} {what} → {name_of(t.dest)}"
 
 
 def paths_of(t: tm.Transfer) -> str:
-    return "\n".join(t.sources) + ("" if t.title else f"\n→ {t.dest}")
+    names = t.sources[:TIP_NAMES]
+    if t.items > len(names):
+        names.append(f"… and {t.items - len(names):,} more")
+    return "\n".join(names if t.title else [*names, f"→ {t.dest}"])
 
 
 def result_of(t: tm.Transfer) -> tuple:
@@ -77,11 +85,19 @@ def result_of(t: tm.Transfer) -> tuple:
     return "✓", "Verified" if t.verify else "Done", "ok"
 
 
+def speed_text(t: tm.Transfer) -> str:
+    """How fast it goes just now."""
+    copied, checked = t.current_speed
+    return f"checking at {human_size(checked)}/s" if checked and copied < checked / 20 else f"{human_size(copied)}/s"
+
+
 class TransferPanel(HostedPanel):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(ctx, clear_tip="Forget finished transfers (running ones stay). Your files are not touched.",
                          parent=parent)
         self._items: Dict[str, QTreeWidgetItem] = {}
+        self._ended: Set[str] = set()                 # those whose row says how they ended, and nothing new any more
+        self._stamp: tuple = (0, None)
         self.selected: Optional[tm.Transfer] = None
 
         # -- the list of transfers ------------------------------------------------
@@ -90,13 +106,14 @@ class TransferPanel(HostedPanel):
         self.list.setUniformRowHeights(True)
         self.list.setAlternatingRowColors(True)
         self.list.setHeaderLabels(["", "Transfer", "Files", "Size", "Average speed", "Started", "Result"])
-        for col in (2, 3, 4):                         # numbers: right-aligned, titles too
-            self.list.headerItem().setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        right_columns(self.list.headerItem(), (2, 3, 4))
         # Columns: drag to move, right-click to choose, remembered (ui/columns.py); the mark and
         # the transfer stay first.
         manage_columns(self.list, ctx, "transfers", fixed=2, stretch=1,
                        widths={0: 28, 2: 70, 3: 80, 4: 110, 5: 120, 6: 110})
         self.list.currentItemChanged.connect(lambda cur, _: self._select_item(cur))
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._transfer_menu)
         self.split.addWidget(self.list)
 
         # -- details of the selected transfer -------------------------------------------
@@ -111,11 +128,10 @@ class TransferPanel(HostedPanel):
         self.title_label.setFont(font)
         d.addWidget(self.title_label)
         prow = QHBoxLayout()
-        self.progress = QProgressBar(self, minimum=0, maximum=1000, textVisible=False)
-        self.progress.setFixedHeight(10)
+        self.progress = WorkBar(ctx, self)
         self.progress_label = QLabel("", self)
         self.progress_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        reserve(self.progress_label, "88.8 GB of 88.8 GB · 100 %")
+        reserve(self.progress_label, "88.8 GB of 88.8 GB copied · 100 %")
         prow.addWidget(self.progress, 1)
         prow.addWidget(self.progress_label)
         d.addLayout(prow)
@@ -169,17 +185,16 @@ class TransferPanel(HostedPanel):
         d.addLayout(controls)
 
         self.files = TransferFilesModel(ctx, self)
-        self.table = QTableView(self)
+        self.table = RowTable(self)
         self.table.setModel(self.files)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height() + 6)
+        self.table.setItemDelegate(FilesDelegate(self.table, self.files))
         manage_columns(self.table, ctx, "transfer_files", fixed=2, widths={0: 30, 1: 420, 2: 90})
         path_columns(self.table, (1,))
         self.table.doubleClicked.connect(self._open_file_folder)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._files_menu)
+        self._fresh = FreshRows(self.table, self.files.look)
         self.table.setVisible(self.files_cb.isChecked())
         d.addWidget(self.table, 1)
         self.split.addWidget(details)
@@ -196,15 +211,21 @@ class TransferPanel(HostedPanel):
         for tid in [i for i in self._items if i not in alive]:
             item = self._items.pop(tid)
             self.list.takeTopLevelItem(self.list.indexOfTopLevelItem(item))
-        pal = self.ctx.theme.palette
+        pal, minute = self.ctx.theme.palette, time.time() // 60
+        if self._stamp[0] != minute or self._stamp[1] is not pal:
+            self._ended.clear()                       # ("Today" becomes "Yesterday", or there is another theme)
+            self._stamp = (minute, pal)
         for t in transfers:
             item = self._items.get(t.id)
+            if t.id in self._ended and item is not None:
+                continue
+            if not t.active:
+                self._ended.add(t.id)
             if item is None:
                 item = self._items[t.id] = QTreeWidgetItem()
                 item.setData(0, ID_ROLE, t.id)
                 item.setTextAlignment(0, Qt.AlignmentFlag.AlignCenter)
-                for col in (2, 3, 4):
-                    item.setTextAlignment(col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                right_columns(item, (2, 3, 4))
                 self.list.insertTopLevelItem(0, item)
             mark, result, colour = result_of(t)
             values = [mark, title_of(t), f"{t.file_count:,}", human_size(t.total_bytes),
@@ -238,7 +259,7 @@ class TransferPanel(HostedPanel):
             w.setEnabled(t is not None)
         if t is None:
             self.title_label.setText("No transfers yet - copy or move something")
-            self.progress.setValue(0)
+            self.progress.show_work(0)
             self.progress_label.setText("")
             for label in self.stats.values():
                 label.setText("")
@@ -253,8 +274,9 @@ class TransferPanel(HostedPanel):
                                  f"{t.verb} {what} ({human_size(t.total_bytes)}) from {src_folder} to {name_of(t.dest)}")
         self.title_label.setToolTip(paths_of(t))
         self.open_btn.setText("Open folder" if t.title else "Open destination")
-        self.progress.setValue(int(t.progress * 1000))
-        self.progress_label.setText(f"{human_size(t.done_bytes)} of {human_size(t.total_bytes)} · {t.progress * 100:.0f} %")
+        self.progress.show_work(*t.shares)
+        self.progress_label.setText(f"{human_size(t.done_bytes)} of {human_size(t.total_bytes)} copied · {t.progress * 100:.0f} %"
+                                    if t.total_bytes else f"{t.progress * 100:.0f} %")
         s = self.stats
         ended = not t.active
         self.now_caption.setText("Result" if ended else "Now")
@@ -263,7 +285,7 @@ class TransferPanel(HostedPanel):
         s["now"].setStyleSheet(f"color: {self.ctx.theme.palette.get('error', '#e06c75')};"
                                if t.state in (tm.NO_SPACE, tm.ERROR) else "")
         average = f"average {human_size(t.average_speed)}/s" if t.done_bytes or not ended else ""
-        s["speed"].setText(average if ended else f"{human_size(t.current_speed)}/s ({average})")
+        s["speed"].setText(average if ended else f"{speed_text(t)} ({average})")
         s["elapsed"].setText(time_taken(t.elapsed) + (f" (started {human_time(t.started)})" if ended else ""))
         s["remaining"].setText("–" if ended else "paused" if t.state == tm.PAUSED else time_left(t.eta) or "working it out…")
         c = t.counts()
@@ -285,6 +307,7 @@ class TransferPanel(HostedPanel):
         self.plot.set_samples(t.samples, t.average_speed if t.done_bytes else 0)
         if self.table.isVisible():
             self.files.refresh()
+            self._fresh.update()
             if t.active and self.follow_cb.isChecked():
                 row = self.files.row_of_current()
                 if row >= 0:
@@ -310,8 +333,14 @@ class TransferPanel(HostedPanel):
         t = self.ctx.transfer_log.get(item.data(0, ID_ROLE)) if item is not None else None
         if t is not self.selected:
             self.selected = t
-            self.files.set_transfer(t)
+            self.files.set_transfer(t if t is None or t.loaded else None)
+            if t is not None and not t.loaded:               # (of an earlier session: its files are on the disk still)
+                self.ctx.runner.submit(lambda: t.files, pool="misc", on_done=lambda _files: self._files_here(t))
         self._refresh_details()
+
+    def _files_here(self, t: tm.Transfer) -> None:
+        if t is self.selected:
+            self.files.set_transfer(t)
 
     def _pause(self) -> None:
         t = self.selected
@@ -332,6 +361,7 @@ class TransferPanel(HostedPanel):
         self.ctx.settings.set("transfers.show_files", bool(on))
         if on:
             self.files.refresh()
+            self._fresh.update()
 
     def _open_file_folder(self, index) -> None:
         f = self.files.file_at(index.row())
@@ -339,3 +369,33 @@ class TransferPanel(HostedPanel):
             return
         target = f.dst if f.dst and (f.state in tm.GOOD or f.action == "mkdir") else f.src
         self.ctx.commands.open_location(folder_of(target) or target, new_tab=True)
+
+    # ==================================================================
+    # The right-click menus
+    # ==================================================================
+    def _files_menu(self, pos) -> None:
+        self.show_menu(self.table.viewport().mapToGlobal(pos),
+                       _as_rows(self.files.file_at(row.row()) for row in chosen_rows(self.table, pos)))
+
+    def _transfer_menu(self, pos) -> None:
+        """What was copied or moved, where it is now. (Nothing in it takes that away: on the row of a transfer, "Delete"
+        could be taken to mean the row.)"""
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        self.list.setCurrentItem(item)
+        t = self.selected
+
+        def own(menu) -> None:
+            if t.active:
+                add(menu, self.pause_btn.text(), self._pause, enabled=self.pause_btn.isEnabled())
+                add(menu, "Cancel", lambda: self.ctx.transfers.cancel(t))
+            add(menu, self.open_btn.text(), self.open_btn.click, self.ctx.icons.folder())
+        arrived = () if t.title else [f for f in t.files if "/" not in f.rel and f.state in tm.GOOD]
+        self.show_menu(self.list.viewport().mapToGlobal(pos), _as_rows(arrived), own, keep=True)
+
+
+def _as_rows(files) -> list:
+    """The files of these rows where they are now, as far as the transfer knows (it deleted some, perhaps)."""
+    return [file_row(path, f.is_dir, f.size, f.mtime) for f in files if f is not None and f.state != tm.REMOVED
+            for path in [f.dst if f.state in tm.GOOD else f.src] if path]

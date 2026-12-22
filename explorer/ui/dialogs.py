@@ -8,10 +8,12 @@ widget. Modal ones return the answer (or None if cancelled).
 """
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+import os
+from typing import List, Optional, Sequence, Tuple
 
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from ..core.formatting import human_size, human_time
 from .elided_label import breakable
@@ -43,36 +45,59 @@ def ask_string(parent, title: str, prompt: str, initial: str = "", select_stem: 
     return dlg.textValue()
 
 
-def ask_login(parent, title: str, message: str, user: str = "", remember_where: str = "",
-              remember: bool = True) -> Optional[Tuple[str, str, bool]]:
-    """Username + password prompt. Returns (user, password, remember) or None."""
-    dlg = QDialog(_window(parent))
+def _fill_in(dlg: QDialog, title: str, message: str, width: int, rows: Sequence[Tuple[str, object]],
+             first: Optional[QWidget] = None) -> bool:
+    """A few things to fill in - (label, field) each - under a sentence. ``first``: where the cursor is."""
     dlg.setWindowTitle(title)
     form = QFormLayout()
-    user_edit = QLineEdit(user)
-    pass_edit = QLineEdit()
-    pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
-    form.addRow("User", user_edit)
-    form.addRow("Password", pass_edit)
-    remember_box = QCheckBox("Remember this login")
-    remember_box.setChecked(remember)
-    form.addRow("", remember_box)
-    if remember_where:
-        where = QLabel(f"Saved in {remember_where}.", objectName="Dim")
-        where.setWordWrap(True)
-        form.addRow("", where)
+    for label, field in rows:
+        form.addRow(label, field)
+    said = QLabel(breakable(message))
+    said.setTextFormat(Qt.TextFormat.PlainText)     # (it may hold a file name)
+    said.setWordWrap(True)
     buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
     buttons.accepted.connect(dlg.accept)
     buttons.rejected.connect(dlg.reject)
     layout = QVBoxLayout(dlg)
-    label = QLabel(breakable(message))
-    label.setWordWrap(True)
-    layout.addWidget(label)
+    layout.addWidget(said)
     layout.addLayout(form)
     layout.addWidget(buttons)
-    (pass_edit if user else user_edit).setFocus()
-    dlg.resize(420, dlg.sizeHint().height())
-    if dlg.exec() != QDialog.DialogCode.Accepted:
+    if first is not None:
+        first.setFocus()
+    dlg.resize(width, dlg.sizeHint().height())
+    return dlg.exec() == QDialog.DialogCode.Accepted
+
+
+def ask_name_and_folder(parent, title: str, message: str, name: str, folder: str) -> Optional[Tuple[str, str]]:
+    """For something new: what it is called and where it goes. Returns (name, folder) or None."""
+    dlg = QDialog(_window(parent))
+    name_edit, folder_edit, browse = QLineEdit(name), QLineEdit(folder), QPushButton("Browse…", autoDefault=False)
+    browse.clicked.connect(lambda: folder_edit.setText(
+        QFileDialog.getExistingDirectory(dlg, title, folder_edit.text()) or folder_edit.text()))
+    where = QHBoxLayout()
+    where.addWidget(folder_edit, 1)
+    where.addWidget(browse)
+    name_edit.selectAll()
+    if not _fill_in(dlg, title, message, 480, [("Name", name_edit), ("In", where)]):
+        return None
+    name, folder = name_edit.text().strip(), folder_edit.text().strip()
+    return (name, os.path.expanduser(folder)) if name and folder else None
+
+
+def ask_login(parent, title: str, message: str, user: str = "", remember_where: str = "",
+              remember: bool = True) -> Optional[Tuple[str, str, bool]]:
+    """Username + password prompt. Returns (user, password, remember) or None."""
+    user_edit = QLineEdit(user)
+    pass_edit = QLineEdit()
+    pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
+    remember_box = QCheckBox("Remember this login")
+    remember_box.setChecked(remember)
+    rows = [("User", user_edit), ("Password", pass_edit), ("", remember_box)]
+    if remember_where:
+        where = QLabel(f"Saved in {remember_where}.", objectName="Dim")
+        where.setWordWrap(True)
+        rows.append(("", where))
+    if not _fill_in(QDialog(_window(parent)), title, message, 420, rows, pass_edit if user else user_edit):
         return None
     return user_edit.text().strip(), pass_edit.text(), remember_box.isChecked()
 

@@ -112,7 +112,7 @@ for mode in ["icons", "list", "tree", "details"]:
         shot("02_icons")
 
 print("views draw their items as Qt would")
-# The views draw all their visible items in one go (views/base.py: paint_items, details.py:
+# The views draw all their visible items in one go (views/list_items.py: paint_items, details.py:
 # _paint_rows), each cell with FileDelegate.draw_cell, instead of Qt calling the delegate per
 # item and its style drawing each cell. Same picture either way.
 
@@ -132,7 +132,7 @@ def drawn(view, own: bool):
     return image
 
 
-for mode in ["details", "icons", "list", "columns"]:
+for mode in ["details", "tree", "icons", "list", "columns"]:
     ctx.commands.set_view_mode(mode)
     for zoom in (0, 1):
         ctx.commands.zoom(zoom)
@@ -140,6 +140,7 @@ for mode in ["details", "icons", "list", "columns"]:
         view = tab.view
         selection = view.selectionModel()
         view.clearSelection()
+        selection.clearCurrentIndex()                      # (in a tree, and only there, Qt's style tints that row)
         for row in (1, 6, 7, 30):
             selection.select(tab.qmodel.index(row, 0), selection.SelectionFlag.Select | selection.SelectionFlag.Rows)
         for fraction in (0.0, 0.4):
@@ -148,6 +149,12 @@ for mode in ["details", "icons", "list", "columns"]:
             spin(timeout=0.05)
             check(drawn(view, True) == drawn(view, False), f"{mode} view (zoom {zoom:+d}, scrolled {fraction:.0%}) "
                   "draws its items exactly as Qt would")
+        if mode == "columns":
+            view.select_paths([f1])                           # (what is inside: in the column on the right)
+            spin(lambda: view._preview.folder == f1 and view._preview.model_.rowCount() == 51, 3)
+            beside = [column for column in (*view._parents, view._preview) if column.isVisible()]
+            check(len(beside) > 1 and all(drawn(column, True) == drawn(column, False) for column in beside),
+                  f"...and so do the {len(beside)} columns beside it")
     ctx.commands.zoom(-1)
     view.clearSelection()
     view.verticalScrollBar().setValue(0)
@@ -160,6 +167,7 @@ for mode in ("tree", "details"):
     if mode == "tree":
         view.expand(tab.qmodel.index_for_path(f1))
         spin(lambda: tab.qmodel.rowCount(tab.qmodel.index_for_path(f1)) > 0, 3)
+    view.selectionModel().clearCurrentIndex()
     header = view.column_header()
     wide = header.sectionSize(0)
     for width in (24, 44, 70):
@@ -269,12 +277,12 @@ for mode in ("details", "icons", "tree"):
     tab.show_filter("folder1")
     check(spin(lambda: tab.qmodel.rowCount() == 1), f"({mode}: filtered to one folder)")
     lists = []
-    push = tab.qmodel.set_entries
-    tab.qmodel.set_entries = lambda entries, _p=push: (lists.append(len(entries)), _p(entries))[1]
+    push = tab.qmodel.set_rows
+    tab.qmodel.set_rows = lambda rows, _p=push: (lists.append(len(rows.entries)), _p(rows))[1]
     tab.navigate(os.path.join(data, "folder1"))
     at_once = tab.qmodel.rowCount()
     check(spin(loaded(tab, 51)) and tab.qmodel.rowCount() == 51, f"({mode}: into it)")
-    del tab.qmodel.set_entries
+    del tab.qmodel.set_rows
     check(at_once == 1 and 2005 not in lists and not tab.filter_bar.isVisible() and tab.filter_text == "",
           f"{mode}: into a folder from a filtered list: never the whole old folder on the way (rows shown: {lists})")
     tab.go_back()
@@ -379,10 +387,11 @@ ctx.commands.rename()                                    # F2 with several selec
 rt = ctx.commands.active_tab()
 check(getattr(rt, "KIND", "") == "rename" and len(rt.files) == 3, "F2 on several results opens the Rename tab for them")
 check(spin(lambda: len(rt.rows) == 3, 10), "...listing exactly those 3")
-check(rt.model.COLUMNS == ["", "Current name", "New name", "Folder"], "the list has no Status column")
+check([rt.preview.model.COLUMNS[c] for c in range(5) if not rt.table.isColumnHidden(c)] == ["Name", "New name", "What happens", "Folder"],
+      "...as every plan is shown, without a size (nothing is copied)")
 spin(timeout=0.3)
 need = rt.cards.needed_height()
-check(rt.rules_scroll.height() <= need and rt.split.sizes()[0] >= rt.table.verticalHeader().defaultSectionSize() * 6,
+check(rt.rules_scroll.height() <= need and rt.table.viewport().height() >= rt.table.fontMetrics().height() * 6,
       f"short window: the rules take what's left above ~6 list rows ({rt.rules_scroll.height()} of {need} px, scrolling)")
 size_before = main.size()
 main.resize(main.width(), main.height() + need)
@@ -490,7 +499,7 @@ def tree_of(folder):
 
 whole = ["album", "album/one.txt", "album/raw", "album/raw/three.txt", "album/two.txt", "beside.txt"]
 from explorer.ui import system_clipboard  # noqa: E402
-from explorer.ui.models.file_model import paths_from_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_from_mime  # noqa: E402
 ctx.commands.copy()
 check(sorted(system_clipboard.get_files()[0]) == sorted([album, os.path.join(nest_src, "beside.txt")]),
       "copy: the folder and the file beside it - the folder brings what is in it")
@@ -528,7 +537,7 @@ check(not os.path.exists(os.path.join(f1, "deeper", "renamed.txt")), "cut source
 
 print("drag & drop + inline rename")
 from PySide6.QtGui import QDropEvent  # noqa: E402
-from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_to_mime  # noqa: E402
 src_file = os.path.join(f1, "inner1.py")
 deeper_idx = tab.qmodel.index_for_path(os.path.join(f1, "deeper"))
 pos = tab.view.visualRect(deeper_idx).center()
@@ -584,14 +593,12 @@ check(main.terminal.cwd == data, "terminal follows navigation")
 term = main.terminal.term
 QTest.keyClicks(term, "echo hello-$((40+2))")
 QTest.keyClick(term, Qt.Key.Key_Return)
-check(spin(lambda: "hello-42" in "\n".join(term.screen.display) + "".join(
-    "".join(line[c].data for c in range(term.cols)) for line in term.screen.history.top), 3), "typed command runs")
+check(spin(lambda: "hello-42" in "\n".join(term.screen.display), 3), "typed command runs")
 QTest.keyClicks(term, "pwd")
 QTest.keyClick(term, Qt.Key.Key_Return)
 check(spin(lambda: any(data in line for line in term.screen.display), 3), "shell is in the current folder")
 from PySide6.QtGui import QFontMetricsF  # noqa: E402
-check(QFontMetricsF(term.font()).horizontalAdvance("x" * 80) == 80 * term.cell_w and
-      QFontMetricsF(term.bold_font).horizontalAdvance("x" * 80) == 80 * term.cell_w,
+check(all(QFontMetricsF(font).horizontalAdvance("x" * 80) == 80 * term.cell_w for font in [term.font(), *term._fonts]),
       "every character takes exactly one cell (the cursor stays at the end of the text)")
 asked = []
 real_input, term.on_input = term.on_input, asked.append
@@ -674,11 +681,11 @@ for mode in ("list", "icons"):
     ctx.commands.set_view_mode(mode)
     spin(timeout=0.3)
     view = tab.view
-    cell = view.gridSize()
+    wide, high = view.grid().cell
     rects = [view.visualRect(view.model().index(r, 0)) for r in range(view.model().rowCount())]
-    check(all(r.width() <= cell.width() and r.height() <= cell.height() for r in rects) and
+    check(all(r.width() < wide and r.height() < high for r in rects) and
           len({(r.width(), r.height()) for r in rects}) == 1,
-          f"{mode} view: every item fits its {cell.width()}x{cell.height()} cell "
+          f"{mode} view: every item fits its {wide}x{high} cell "
           f"(items {rects[0].width()}x{rects[0].height()})")
 
 print("big folder (100,000 files)")
@@ -792,8 +799,9 @@ check(tp.selected is tr and tp.files.rowCount() == 12 and tp.files.data(tp.files
 from explorer.ui.views.header import HeaderCap, column_header  # noqa: E402
 caps = [(v, v.findChild(HeaderCap)) for v in (tp.list, tp.table)]
 check(all(cap is not None and cap.height() == column_header(v).height() and column_header(v).font().bold() and
+          column_header(v).textElideMode() == Qt.TextElideMode.ElideRight and
           cap.isVisible() == v.verticalScrollBar().isVisible() for v, cap in caps) and caps[1][1].isVisible(),
-      "its lists have bold column titles, and their scroll bars start below them (like the file views)")
+      "its lists have bold column titles, shortened where they don't fit, and their scroll bars start below them (like the file views)")
 check(ctx.transfer_ui.window.isVisible(), "the window stays open when done (default)")
 ctx.commands.paste(tdst)                                  # again: "keep both" -> a second transfer, first one kept
 check(spin(lambda: not ctx.transfer_log.transfers[-1].active, 20) and len(ctx.transfer_log.transfers) == before + 2
@@ -805,7 +813,7 @@ check(tt is not None and getattr(tt, "KIND", "") == "transfers" and not ctx.tran
       and tp.isVisibleTo(tt), "'Open as tab' moves it into a Transfers tab")
 check(tt.progress is None and tt.title == "Transfers", "no shading when nothing runs")
 fake = tm.Transfer("copy", ["/x"], "/y")
-fake.state, fake.total_bytes, fake.done_bytes = tm.RUNNING, 100, 40
+fake.state, fake.total_bytes, fake.done_bytes, fake.checked_bytes = tm.RUNNING, 100, 50, 30   # (checking is half of the work)
 ctx.transfer_log.add(fake)
 check(abs(tt.progress - 0.4) < 1e-6 and tt.title == "Transfers \u200740 %", "running: the tab is shaded as a progress bar")
 check(ctx.transfer_ui.overall()[0] == 0.4, "...and the taskbar gets the same progress")

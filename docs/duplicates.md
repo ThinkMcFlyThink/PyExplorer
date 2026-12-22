@@ -9,7 +9,8 @@ the [search index](search.md) when there is one, so an indexed folder opens at o
 
 > **Test build.** Merging, moving to the trash, moving and hard links are worked out and shown,
 > but not carried out: those buttons say what they would do and change nothing (`CHANGES_ENABLED`
-> in `services/duplicates.py`). *Export list…* works.
+> in `services/duplicates.py`). *Export list…* and *Send ticked to* work, and so does the right-click menu
+> every file has, with *Move to trash* for a single copy.
 
 ## Folders: the largest matches
 
@@ -73,9 +74,11 @@ read-only place like an archive: `vfs/merged.py`).
 
 At the bottom, what merging does in words, then **Cancel**, **Merge into a new folder…** (instead of
 merging into C: the merged result goes to a new folder you choose, and all the copies go to the
-trash) and **Merge B and C into A**. Merging copies in what the copy merged into lacks, checks each
+trash) and **Merge B and C into A**. Both show the plan first, file by file, with the same words, colours and *Run* button
+as [Sync](sync.md), Extract and Rename. Merging copies in what the copy merged into lacks, checks each
 copy, and only then moves the other copies to the trash - one failure and nothing is trashed.
-Replaced versions go to the trash too.
+Replaced versions go to the trash too. It is done by the [copy engine](transfers.md) that does every copy, and can be undone
+from the [History](history-and-activity.md).
 
 **Comparing without reading everything.** Being sure two files are identical means reading every
 byte of both, so the Merge page does it in two steps:
@@ -114,7 +117,14 @@ folders are skipped (merging those deals with them, so nothing counts twice), cl
 never read (it would download them), and hard links aren't counted as duplicates (they are one file).
 **In each group, keep the** oldest copy, newest copy, copy with the shortest path or first copy
 found **and tick the rest** - always keeping a copy in the folders you list - and every group keeps
-at least one copy unticked whatever you tick.
+at least one copy unticked whatever you tick. *Send ticked to* hands the ticked files to
+[another utility](send-to.md).
+
+Beside the list is the selected file: its picture as the [thumbnails](views.md#thumbnails) show it (a photo, a frame of a video, the
+first page of a PDF, a cover), its size and date, and which copy is kept.
+
+The right-click menu is the one of every file, with *Keep this one, tick the others* at its top. For a whole group, or
+when every copy of a file is selected, it has nothing that takes files away.
 
 ---
 

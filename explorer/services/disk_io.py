@@ -3,6 +3,7 @@ What a careful copy needs from a disk that Python has no (quick) call for. Local
 
     Flusher().flush(paths)        what was written to these files is on the disk itself now
     open_from_disk(fs, path)      open for reading: what comes back is read from the disk, not from memory
+    KeepUp(fileno).wrote(size)    a big file that is flushed in the end is written to the disk while it is copied
     will_need(reader)             have the system read this open file in the background (Linux: CAN_TELL)
     read_whole(fs, path)          a small file, read into memory
     rename_new(old, new)          rename, but never over something that is there (FileExistsError)
@@ -250,6 +251,53 @@ def _flush_folders(paths: Sequence[str], disk: Disk) -> Dict[str, OSError]:
                 raise
     bad = _each(list(folders), at_once([disk]), flush)
     return {path: exc for folder, exc in bad.items() for path in folders[folder]}
+
+
+class KeepUp:
+    """A big file is copied to memory in no time, and then its flush takes as long as the disk needs for all of
+    it: half of the time nothing seems to happen. This has the disk begin with each piece as soon as it is there,
+    and has the copy wait when the disk is more than a piece behind. So "copied" is what the disk has, nearly;
+    and as it writes while the next piece is read, the whole takes less time than one after the other.
+    (Linux. Elsewhere it does nothing, and the flush at the end does it all.)"""
+    WAIT_BEFORE, WRITE, WAIT_AFTER = 1, 2, 4                 # sync_file_range's own
+    SMALLEST, LARGEST = 4 << 20, 64 << 20                    # bytes in a piece: about what the disk writes in...
+    QUICK, SLOW = 0.1, 0.4                                   # ...so many seconds
+
+    def __init__(self, fileno: int, one_head: bool = False) -> None:
+        """``one_head``: the file it is copied from is on the same spinning disk. Then the two take turns,
+        in large pieces, instead of pulling its head to and fro."""
+        self._fd, self._one_head = fileno, one_head
+        self._piece = self.LARGEST if one_head else 4 * self.SMALLEST
+        self._written = self._begun = 0                      # to memory; and the disk was told to write so much of it
+        self._before = (0, 0)                                # the piece it was told about last
+        self._works = IS_LINUX and hasattr(_libc(), "sync_file_range")
+
+    def wrote(self, size: int) -> None:
+        """``size`` more bytes were written. (The last few KB may still be in Python's buffer: they come with the
+        flush at the end.) OSError if the disk couldn't write an earlier piece."""
+        self._written += size
+        if not self._works or self._written - self._begun < self._piece:
+            return
+        piece = (self._begun, self._written - self._begun)
+        self._begun = self._written
+        self._ask(piece, self.WRITE)
+        behind, self._before = (piece if self._one_head else self._before), piece
+        if behind[1]:
+            began = time.monotonic()
+            self._ask(behind, self.WAIT_BEFORE | self.WRITE | self.WAIT_AFTER)
+            took = time.monotonic() - began
+            if took < self.QUICK:
+                self._piece = min(self._piece * 2, self.LARGEST)
+            elif took > self.SLOW and not self._one_head:
+                self._piece = max(self._piece // 2, self.SMALLEST)
+
+    def _ask(self, piece, flags: int) -> None:
+        import ctypes
+        if self._works and _libc().sync_file_range(self._fd, ctypes.c_int64(piece[0]), ctypes.c_int64(piece[1]), flags):
+            number = _errno()
+            if number in (errno.EIO, errno.ENOSPC, errno.EDQUOT):      # (said once, here: the flush wouldn't any more)
+                raise OSError(number, os.strerror(number))
+            self._works = False                              # (this file system can't)
 
 
 # ======================================================================

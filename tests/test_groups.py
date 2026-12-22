@@ -63,7 +63,7 @@ print("in the views")
 from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLineEdit, QListView  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
 app = QApplication([])
 from explorer.app import build_context  # noqa: E402
@@ -165,28 +165,27 @@ for mode, widths in (("icons", (1200, 900, 700)), ("list", (1200, 830))):
             whole = QRect(0, -view.verticalOffset(), view.viewport().width(), view.verticalOffset() + view.viewport().height() + 5000)
             ours = dict(view.visible_items(whole))
             for row in range(model.rowCount()):
-                qt = view.visualRect(model.index(row, 0))
-                if row not in ours or ours[row].topLeft() != qt.topLeft():
-                    check(False, f"{mode} {width}: row {row} is at {qt}, drawn at {ours.get(row)}")
+                place = view.visualRect(model.index(row, 0))
+                if ours.get(row) != place or view.indexAt(place.center()).row() != row:
+                    check(False, f"{mode} {width}: row {row} is at {place}, drawn at {ours.get(row)}")
             some = view.visible_items(view.viewport().rect())
             seen = {r for r in range(model.rowCount()) if view.visualRect(model.index(r, 0)).intersects(view.viewport().rect())}
             if not seen <= {r for r, _rect in some}:
                 check(False, f"{mode} {width}: not drawn: {seen - {r for r, _x in some}}")
-    check(view.horizontalScrollBar().maximum() == 0, f"{mode}: drawn exactly where Qt has them, at every width; a heading has its own line")
+    check(view.horizontalScrollBar().maximum() == 0, f"{mode}: drawn exactly where they are, at every width; a heading has its own line")
 main.resize(1200, 760)
 c.set_view_mode("icons")
 spin(timeout=0.15)
 view, model = tab.view, tab.qmodel
-per_line = view._blocks()[0]
+check([block.count for block in view.grid().blocks] == [5, 23, 9], "each group's lines begin anew")
 view.select_paths([os.path.join(ROOT, "photo 02.jpg")])
 QTest.keyClick(view, Qt.Key.Key_Up)
 check(SEL() == ["folder 2"], "Up from the first line of a group: the last of the group above, in the same column")
 QTest.keyClick(view, Qt.Key.Key_Down)
 check(SEL() == ["photo 02.jpg"], "...and Down again")
-check(isinstance(view, QListView) and not view.gridSize().isValid(), "(no grid while there are groups)")
 c.set_group("none")
 spin(timeout=0.1)
-check(view.gridSize().isValid() and [e.name for e in model.top_entries()] == plain and not model.headings, "No groups: the grid is back, and the folder as it was")
+check(len(view.grid().blocks) == 1 and [e.name for e in model.top_entries()] == plain and not model.headings, "No groups: the folder as it was")
 check(view.group_indent == 0, "...and the items at the left edge again")
 
 print("a heading at the left edge; under its title's first letter, what is in it")
@@ -354,7 +353,8 @@ big = [E(f"f{n}.txt", size=n) for n in range(60_000)]
 c.set_view_mode("details")
 spin(timeout=0.1)
 began = time.perf_counter()
-tab.show_entries(big)
+tab.listing.reset(big)
+tab.update_list()
 app.processEvents()
 took = time.perf_counter() - began
 check(took < 2.0 and is_heading(tab.qmodel.entry(tab.qmodel.index(0, 0))), f"60,000 files in groups: {took * 1000:.0f} ms")

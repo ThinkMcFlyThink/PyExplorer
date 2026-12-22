@@ -420,10 +420,10 @@ class ThemeManager:
         QFrame#NavBar, QFrame#FilterBar {{ background: {p['bg']}; }}
         /* Fast scrolling: a style-sheet background, border or margin on a view makes Qt repaint
            the WHOLE view on every scroll step, instead of moving what is drawn and painting only
-           the strip that comes into view. So the file views (Python subclasses, which the ".Q..."
-           exact-class selectors don't match) get none: their colours come from the palette's Base
-           and AlternateBase, and they drop their frame in code (views/base.py). */
-        .QTreeView, .QListView, .QTableView, QTreeWidget, QListWidget, QTableWidget {{ border: none; }}
+           the strip that comes into view. So the file views and the lists with columns get none:
+           their colours come from the palette's Base and AlternateBase, and they drop their frame
+           in code (views/base.py, manage_columns in columns.py). */
+        .QListView, QListWidget {{ border: none; }}
         QTreeView, QListView, QTableView {{ outline: 0; }}
         QTreeView::item, QListView::item {{ border-radius: 3px; }}
         QTreeView::item, QTableView::item {{ padding-left: {m['cell_pad']}px; padding-right: {m['cell_pad']}px; }}

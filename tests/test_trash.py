@@ -9,6 +9,7 @@ Nothing here comes near your own trash: everything is in temporary folders.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import struct
 import sys
@@ -172,6 +173,29 @@ write(os.path.join(DOCS, "another"))
 bin_.put(os.path.join(DOCS, "another"))
 check(bin_.changed() != before and bin_.changed() == bin_.changed(), "it can be told that something was added")
 
+print("Linux: many at once")
+looked = []
+
+
+class Stick(FreedesktopTrash):
+    """The home is on another device than the stick."""
+    _device_of = staticmethod(lambda path: -5)
+
+
+busy = Stick(mounts=lambda: (looked.append(1), [("/dev/b", STICK, "vfat")])[1])
+shutil.rmtree(os.path.join(STICK, ".Trash"))
+shutil.rmtree(top)
+several = [write(os.path.join(STICK, "many", f"{n}.txt")) for n in range(40)]
+for path in several:
+    busy.put(path)
+check(len(looked) <= 4 and len(os.listdir(os.path.join(top, "files"))) == 40, f"forty files into the trash: the drives are looked at {len(looked)} times, not forty")
+try:
+    busy.put(os.path.join(top, "files", "3.txt"))
+    refused = ""
+except OSError as exc:
+    refused = str(exc)
+check("in the trash already" in refused, "the trash folder that was made for them meanwhile is known: what is in it isn't put in again")
+
 print("which one is meant")
 old = [trash.TrashItem(f"/t/{n}", "a.txt", "/x/a.txt", 1000.0 * n) for n in (1, 2, 3)]
 check(trash.find("/x/a.txt", 0, old).id == "/t/3", "without a date: the last one to go by that path")
@@ -271,7 +295,7 @@ from explorer.core.events import Topics  # noqa: E402
 from explorer.ui import dialogs  # noqa: E402
 from explorer.ui.context_menu import build_background_menu, build_item_menu  # noqa: E402
 from explorer.ui.drag import DropSession  # noqa: E402
-from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_to_mime  # noqa: E402
 
 
 def spin(cond=lambda: False, timeout=6.0):

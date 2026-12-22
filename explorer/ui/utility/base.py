@@ -13,10 +13,15 @@ What a subclass provides
     KIND        "search", "rename" ...  (registered in ui/utility/__init__.py)
     TITLE       shown in the tab
     SHAPE       the line icon to use (see icons.SymbolIconEngine)
+    WINDOW_SIZE how large its window is the first time
+    WINDOW_KEYS the actions (actions.py) whose keys work in a window of its own as well
     build(body) put its widgets into ``body`` (a QVBoxLayout under the header)
     get_state() / restore(state)   for the session
 and may override ``path``, ``current_folder``, ``view``, ``selected_entries``,
 ``summary``, ``refresh``, ``on_folder_changed``, ``watched_folders``.
+
+If its rows are files: a right-click on them opens the menu of the whole app,
+with ``self.show_menu(pos, entries, own)`` (ui/file_rows.py).
 
 Everything else the app may ask a tab (go_back, focus_search...) has a safe
 "does nothing" default here, so commands written for folder tabs never break
@@ -30,9 +35,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from ...core import pace
 from ...core.events import Topics
 from ...core.fileinfo import FileEntry
 from ...core.platform_info import home
+from ...core.tasks import CancelToken
+from ..file_rows import FileRows
+from ..qt_bridge import qt_schedule
 
 
 class UtilityHeader(QFrame):
@@ -41,6 +50,7 @@ class UtilityHeader(QFrame):
 
     def __init__(self, icon: QIcon, title: str, parent=None) -> None:
         super().__init__(parent, objectName="UtilityHeader")
+        self._about = self.note = ""
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 8, 8, 8)
@@ -62,7 +72,13 @@ class UtilityHeader(QFrame):
         row.addLayout(self.buttons)
 
     def set_subtitle(self, text: str) -> None:
-        self.subtitle_label.setText(text)
+        self._about = text
+        self.subtitle_label.setText(" · ".join(filter(None, (text, self.note))))
+
+    def set_note(self, text: str) -> None:
+        """Added to the subtitle, whatever that says from now on ("": no more)."""
+        self.note = text
+        self.set_subtitle(self._about)
 
     def restyle(self, icon: Optional[QIcon] = None) -> None:
         """Follow theme / font changes: a bold title a bit larger than the interface font."""
@@ -74,18 +90,21 @@ class UtilityHeader(QFrame):
             self.icon_label.setPixmap(icon.pixmap(22, 22))
 
 
-class UtilityTab(QWidget):
-    is_utility = True
+class UtilityTab(FileRows, QWidget):
+    progress = None                          # 0.0 - 1.0 while something is going on: the tab itself shows how far it is
+    changes_only = False                     # (a folder tab can show only what Git says was changed)
     KIND = "utility"
     TITLE = "Utility"
     SHAPE = "search"
+    WINDOW_SIZE = (1000, 680)
+    WINDOW_KEYS = ("view.refresh",)
 
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
-        super().__init__()
+        super().__init__(panel.home)
         self.ctx = ctx
         self.panel = panel
-        self.view = None                        # a file view, if the utility shows files
         self.status_note = ""
+        self.while_open = CancelToken()         # for background work: runner.submit(..., token=self.while_open)
         self._unsubs = []
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -141,8 +160,6 @@ class UtilityTab(QWidget):
         """Where pasting / "new folder" would go: nowhere, by default."""
         return None
 
-    search_mode = False                         # (folder tabs show a Location column when True)
-
     def selected_entries(self) -> List[FileEntry]:
         return self.view.selected_entries() if self.view is not None else []
 
@@ -165,12 +182,6 @@ class UtilityTab(QWidget):
     def refresh(self, soft: bool = True) -> None:
         pass
 
-    def navigate(self, path: str, record: bool = True, select: Optional[List[str]] = None) -> None:
-        """"Open containing folder" etc.: a folder tab right next to this one."""
-        tab = self.panel.open_tab(path, activate=True, index=self.panel.tab_widget.indexOf(self) + 1)
-        if select:
-            tab._select_after_load = list(select)
-
     def updated(self) -> None:
         """Title / subtitle changed: tell the tab bar and the status bar."""
         self.panel.tab_updated(self)
@@ -184,11 +195,17 @@ class UtilityTab(QWidget):
     def hide_filter(self, focus: bool = True) -> None: pass  # noqa: E704
     def toggle_filter(self) -> None: pass       # noqa: E704
     def ensure_view(self) -> None: pass         # noqa: E704
+    def select_when_listed(self, paths) -> None: pass           # noqa: E704
+    def fold_groups(self, titles) -> None: pass                 # noqa: E704
+    def group_titles(self) -> List[str]: return []              # noqa: E704
 
     def _on_theme(self) -> None:
         self.header.restyle(self.icon)
 
     def shutdown(self) -> None:
+        """It is being closed: nothing calls it any more after this."""
+        self.while_open.cancel()
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []
+        pace.tidy(qt_schedule)

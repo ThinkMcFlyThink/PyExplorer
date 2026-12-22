@@ -4,7 +4,7 @@ Tagging - giving and taking tags, in PyExplorer's list (core/tags.py) and in the
     tagging.put(paths, "Work")  take(paths, "Work")     what you ask for
     tagging.rename("Work", "Job")  delete("Job")        every file that has it is told
     tagging.follow(kind, items)                         files were renamed, moved, copied or deleted: their tags too
-    tagging.look(folder, entries)                       a folder was listed: what do its files say?
+    tagging.look(folder, entries, token)                a folder was listed: what do its files say?
     tagging.find_in(folder)                             a whole tree is read for tags given by other programs
 
 The list changes at once; the files are written behind it, in a worker thread. Called from the UI thread.
@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from typing import Callable, Dict, Iterable, List, Optional
 
+from ..core import pace
+from ..core.changes import NEW, OVERWRITE, RENAME
+from ..core.file_history import PLANS
 from ..core.tags import Tags
 from ..core.tasks import Cancelled
 from . import file_tags
@@ -64,13 +67,20 @@ class Tagging:
             arrived = self.tags.moved_many(pairs, keep=kind == "copy")
             if kind != "rename":                               # (copied to another drive: the file is a new one)
                 self._write(arrived)
+        elif kind in PLANS:
+            for act, like in ((RENAME, "rename"), (NEW, "copy"), (OVERWRITE, "copy")):
+                self.follow(like, [it for it in items if it.get("act") == act])
 
-    def look(self, folder: str, entries) -> None:
+    def look(self, folder: str, entries, token=None) -> None:
         if not file_tags.possible() or not self._in_files() or not self._vfs.resolve(folder).is_local or self._is_far(folder):
             return
-        paths = [e.path for e in entries[:LOOK_AT_MOST] if not e.is_link]
-        if paths:
-            self._runner.submit(file_tags.read_many, paths, pool="misc", on_done=self.tags.notice, on_error=lambda exc: None)
+        self._runner.submit(lambda: self._asked(entries[:LOOK_AT_MOST], token, pace.breathe), pool="misc", token=token,
+                            on_done=self.tags.notice, on_error=lambda exc: None)
+
+    def _asked(self, entries, token=None, rest: Callable[[], None] = lambda: None) -> list:
+        """(Worker thread) What these files say about their tags: of those that have some, there or in the list."""
+        return [item for item in file_tags.read_many([e.path for e in entries if not e.is_link], token, rest)
+                if item[1] or self.tags.of(item[0])]
 
     def find_in(self, folder: str, on_done: Callable[[int], None] = lambda count: None) -> None:
         """Everything below ``folder`` is asked. ``on_done(how many have tags)``."""
@@ -86,8 +96,7 @@ class Tagging:
                     entries = [e for e in fs.list_dir(path) if not e.is_link]
                 except OSError:
                     return []
-                found.extend(item for item in file_tags.read_many([e.path for e in entries], job.token)
-                             if item[1] or self.tags.of(item[0]))
+                found.extend(self._asked(entries, job.token))
                 asked[0] += len(entries)
                 self._jobs.update(job, None, f"{path} · {asked[0]:,} items")
                 return [e.path for e in entries if e.is_dir]

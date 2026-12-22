@@ -70,7 +70,7 @@ def main():
     disp = UIDispatcher(lambda ms, fn: None)
     runner, options = TaskRunner(disp), {"verify": True, "algorithm": "blake2b", "verify_from_disk": True}
     engine = TransferEngine(Vfs(), runner, JobManager(disp, EventBus()), TransferLog(None), lambda: dict(options),
-                            lambda s, d: ("skip", True), lambda f: None, lambda k, i: None, lambda e, t: None)
+                            lambda s, d: ("skip", True), lambda f: None, lambda *what: None, lambda e, t: None)
     src, dst = tempfile.mkdtemp(prefix="pyexplorer-bench-", dir=a), tempfile.mkdtemp(prefix="pyexplorer-bench-", dir=b)
     try:
         size = make(src, count)

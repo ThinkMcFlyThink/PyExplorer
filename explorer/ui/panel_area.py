@@ -21,9 +21,6 @@ When panels are put together (closing one, fewer panels, back to one), their
 tabs move along - and a folder tab whose folder is already open there is not
 added twice.
 
-cover(widget) shows something in their place (Sync): they stay as they are
-underneath, and are back with uncover(), or as soon as one of them is used.
-
 Saved with the session as a tree: {"o": "h"|"v", "sizes": [...], "children": [... | {"panel": n}]}.
 """
 from __future__ import annotations
@@ -53,6 +50,19 @@ def _leaves(spec) -> int:
     return 1 if spec == "P" else sum(_leaves(c) for c in spec[1])
 
 
+def _shape(widget):
+    """The tree of panels below ``widget``, written as in LAYOUTS."""
+    if isinstance(widget, FilePanel):
+        return "P"
+    return "h" if widget.orientation() == H else "v", [_shape(widget.widget(i)) for i in range(widget.count())]
+
+
+def _panels_in(widget) -> List[FilePanel]:
+    if isinstance(widget, FilePanel):
+        return [widget]
+    return [p for i in range(widget.count()) for p in _panels_in(widget.widget(i))] if isinstance(widget, QSplitter) else []
+
+
 class PanelArea(QWidget):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
@@ -64,7 +74,6 @@ class PanelArea(QWidget):
         self.panels: List[FilePanel] = []            # in reading order: left to right, top to bottom
         self.active_panel: Optional[FilePanel] = None
         self._recent: List[FilePanel] = []           # most recently active first
-        self.covered_by: Optional[QWidget] = None    # what is shown in place of the panels
         first = self._make_panel()
         self.splitter.addWidget(first)
         self._reindex()
@@ -85,25 +94,16 @@ class PanelArea(QWidget):
 
     def _reindex(self) -> None:
         """self.panels = the panels in the tree, in reading order."""
-        found: List[FilePanel] = []
-
-        def walk(widget) -> None:
-            if isinstance(widget, FilePanel):
-                found.append(widget)
-            elif isinstance(widget, QSplitter):
-                for i in range(widget.count()):
-                    walk(widget.widget(i))
-        walk(self.splitter)
-        self.panels = found
+        self.panels = found = _panels_in(self.splitter)
         self._recent = [p for p in self._recent if p in found]
         for p in found:
             p.set_highlight(p is self.active_panel, self.is_split)
-        if getattr(self.ctx, "actions", None) is not None:
+        if self.ctx.actions is not None:
             self.ctx.actions.sync_checks()            # (Split view's tick follows the number of panels)
 
     @staticmethod
     def _folder_of(tab) -> str:
-        return "" if getattr(tab, "is_utility", False) else getattr(tab, "path", "")
+        return "" if tab.is_utility else tab.path
 
     def _merge_tabs(self, source: FilePanel, heir: FilePanel, current=None) -> None:
         """Move every tab of ``source`` to ``heir``. A folder tab whose folder ``heir`` already
@@ -169,7 +169,6 @@ class PanelArea(QWidget):
             widget = widget.parentWidget()
 
     def set_active(self, panel: FilePanel, force_event: bool = False) -> None:
-        self.uncover(focus=False)                    # (a folder opened from the sidebar, a new tab...)
         changed = panel is not self.active_panel
         self.active_panel = panel
         if panel in self._recent:
@@ -181,24 +180,6 @@ class PanelArea(QWidget):
             tab = panel.active_tab
             self.ctx.bus.publish(Topics.ACTIVE_LOCATION_CHANGED, path=tab.path, tab=tab)
             self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=tab)
-
-    def cover(self, widget: QWidget) -> None:
-        if self.covered_by is not None and self.covered_by is not widget:
-            self.covered_by.hide()
-        self.covered_by = widget
-        if widget.parentWidget() is not self:
-            self.layout().addWidget(widget)
-        self.splitter.hide()
-        widget.show()
-
-    def uncover(self, focus: bool = True) -> None:
-        cover, self.covered_by = self.covered_by, None
-        if cover is None:
-            return
-        cover.hide()
-        self.splitter.show()
-        if focus and self.active_panel is not None:
-            self._focus(self.active_panel)
 
     def _focus(self, panel: FilePanel) -> None:
         panel.set_active_panel(force_event=True)
@@ -236,7 +217,7 @@ class PanelArea(QWidget):
         self._reindex()
         tab = panel.active_tab
         if state is None:
-            state = {"path": tab.path} if tab is not None and not getattr(tab, "is_utility", False) else None
+            state = {"path": tab.path} if tab is not None and not tab.is_utility else None
         new.open_tab(state=state, activate=True)
         if focus:
             self._focus(new)
@@ -300,7 +281,7 @@ class PanelArea(QWidget):
         wanted = _leaves(spec)
         active = self.active_panel
         tab = active.active_tab if active is not None else None
-        folder = {"path": tab.path} if tab is not None and not getattr(tab, "is_utility", False) else None
+        folder = {"path": tab.path} if tab is not None and not tab.is_utility else None
         keep = list(self.panels[:wanted])
         heir = keep[-1]
         for extra in self.panels[wanted:]:
@@ -350,17 +331,10 @@ class PanelArea(QWidget):
 
     def layout_name(self) -> str:
         """Which of LAYOUTS the panels are in now ("" for a layout of your own)."""
-        mine = self._tree(self.splitter)
-
-        def shape(node):
-            return "P" if "panel" in node else (node["o"], [shape(c) for c in node["children"]])
-        current = shape(mine)
-        if isinstance(current, tuple) and len(current[1]) == 1:
+        current = _shape(self.splitter)
+        if len(current[1]) == 1:
             current = current[1][0]
-        for name, (_label, spec) in LAYOUTS.items():
-            if spec == current:
-                return name
-        return ""
+        return next((name for name, (_label, spec) in LAYOUTS.items() if spec == current), "")
 
     # -- F3 (and the old two-panel commands) -------------------------------------------------
     def toggle_split(self) -> None:

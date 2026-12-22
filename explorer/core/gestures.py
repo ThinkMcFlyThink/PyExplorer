@@ -102,13 +102,10 @@ def run(ctx, trigger: str, **info) -> bool:
          "Double-click empty space to go up a folder",
          "Double-click anywhere in a folder that isn't a file or folder: you go to the folder above, "
          "as in Directory Opus and XYplorer.", keywords="parent back blank background")
-def _up_on_double_click(ctx, host=None, **_) -> bool:
-    go_up = getattr(host, "go_up", None)         # folder tabs only (not the Search tab's results)
-    if go_up is None or not getattr(host, "path", ""):
-        return False
-    if not ctx.vfs.resolve(host.path).parent(host.path):
-        return False                             # already at the top: nothing to do
-    go_up()
+def _up_on_double_click(ctx, host, **_) -> bool:
+    if host.is_utility or not ctx.vfs.resolve(host.path).parent(host.path):
+        return False                             # (what Search found; or already at the top: nothing to do)
+    host.go_up()
     return True
 
 

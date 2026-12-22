@@ -20,10 +20,10 @@ import os
 import struct
 import tempfile
 import zlib
-from typing import Dict, Optional, Tuple
+from typing import BinaryIO, Dict, Optional, Tuple
 from urllib.parse import quote
 
-from PySide6.QtGui import QImage, QImageWriter
+from PySide6.QtGui import QImage, QImageReader, QImageWriter
 
 log = logging.getLogger(__name__)
 
@@ -41,16 +41,17 @@ def file_uri(path: str) -> str:
     return "file://" + quote(os.fsencode(path), safe=_GLIB_SAFE)
 
 
-def png_texts(data: bytes) -> Dict[str, str]:
+def png_texts(png: BinaryIO) -> Dict[str, str]:
     """The text chunks before a PNG's picture: {"Thumb::URI": ..., "Thumb::MTime": ...}. (Read here: Qt's
     QImageReader.text() cuts keys at their first colon, so "Thumb::URI" can't be asked for there.)"""
     texts: Dict[str, str] = {}
-    pos = 8
-    while pos + 8 <= len(data):
-        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
-        body = data[pos + 8:pos + 8 + length]
+    png.seek(8)
+    while len(head := png.read(8)) == 8:
+        length, kind = struct.unpack(">I4s", head)
         if kind == b"IDAT" or kind == b"IEND":
             break
+        body = png.read(length)
+        png.seek(4, os.SEEK_CUR)                         # (its checksum)
         key, _, rest = body.partition(b"\0")
         try:
             if kind == b"tEXt":
@@ -64,7 +65,6 @@ def png_texts(data: bytes) -> Dict[str, str]:
                 texts[key.decode("latin-1")] = (zlib.decompress(text) if compressed else text).decode("utf-8")
         except (UnicodeDecodeError, zlib.error):
             pass
-        pos += 12 + length
     return texts
 
 
@@ -120,15 +120,12 @@ class DiskCache:
     def _read(file: str, uri: str, mtime: float) -> Optional[QImage]:
         try:
             with open(file, "rb") as fh:
-                data = fh.read(MAX_THUMBNAIL_BYTES + 1)
+                texts = png_texts(fh) if os.fstat(fh.fileno()).st_size <= MAX_THUMBNAIL_BYTES else {}
         except OSError:
             return None
-        if len(data) > MAX_THUMBNAIL_BYTES:
-            return None
-        texts = png_texts(data)
         if texts.get("Thumb::URI") != uri or not same_mtime(texts.get("Thumb::MTime", ""), mtime):
             return None                                  # another file's (a different spelling), or old
-        image = QImage.fromData(data, "PNG")
+        image = QImageReader(file, b"png").read()        # (QImage.fromData would keep everything waiting meanwhile)
         return None if image.isNull() else image
 
     def save(self, path: str, mtime: float, file_size: int, image: QImage, pixels: int) -> None:

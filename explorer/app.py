@@ -18,7 +18,7 @@ from typing import List
 
 from . import APP_NAME, APP_VERSION
 from .context import AppContext
-from .core import formatting
+from .core import formatting, pace
 from .core.categories import Categories
 from .core.clipboard import FileClipboard
 from .core.connections import Connections
@@ -29,7 +29,7 @@ from .core.paths import cache_dir, config_dir, config_file
 from .core.platform_info import IS_LINUX, IS_WINDOWS, default_categories, home
 from .core.session import Session
 from .core.settings import Settings
-from .core.storage import JsonStore
+from .core.storage import JsonStore, Writer
 from .core.tasks import JobManager, TaskRunner
 from .core.transfer_model import TransferLog
 from .services.app_catalog import AppCatalog, backend_for_this_system
@@ -128,22 +128,26 @@ def build_context(app) -> AppContext:
     ctx.app = app
 
     # -- core ----------------------------------------------------------------
+    ctx.writer = Writer()
+
+    def stored(name: str) -> JsonStore:
+        return JsonStore(config_file(name), ctx.writer)
     ctx.bus = EventBus()
-    ctx.settings = Settings(JsonStore(config_file("settings.json")), ctx.bus)
+    ctx.settings = Settings(stored("settings.json"), ctx.bus)
     formatting.configure(ctx.settings.get("view.size_units", "binary"), ctx.settings.get("view.date_format", "relative"))
     ctx.dispatcher = QtDispatcher()
     ctx.runner = TaskRunner(ctx.dispatcher)
     ctx.jobs = JobManager(ctx.dispatcher, ctx.bus)
     ctx.clipboard = FileClipboard(ctx.bus)
-    ctx.folder_colors = FolderColors(JsonStore(config_file("folder_colors.json")), ctx.bus)
+    ctx.folder_colors = FolderColors(stored("folder_colors.json"), ctx.bus)
     from .core.pins import Pins
-    ctx.pins = Pins(JsonStore(config_file("pins.json")), ctx.bus)
+    ctx.pins = Pins(stored("pins.json"), ctx.bus)
     from .core import query
     from .core.tags import Tags
-    ctx.tags = Tags(JsonStore(config_file("tags.json")), ctx.bus)
+    ctx.tags = Tags(stored("tags.json"), ctx.bus)
     query.set_tag_source(ctx.tags.of)                             # tag:work, in the filter and in Search
     from .core.pods import Pods
-    ctx.pods = Pods(JsonStore(config_file("pods.json")), ctx.bus)
+    ctx.pods = Pods(stored("pods.json"), ctx.bus)
     # Drives, network mounts and cloud folders: one snapshot now, then kept
     # up to date in the background (started in run()).
     def on_devices_changed(old, new):           # runs on the UI thread
@@ -154,13 +158,13 @@ def build_context(app) -> AppContext:
             ctx.bus.publish(Topics.STATUS_MESSAGE, text=message, level="info")
     ctx.devices = DeviceMonitor(ctx.dispatcher, on_devices_changed)
     ctx.cloud = CloudProviders(cloud_roots(ctx.devices.devices))   # OneDrive / Dropbox / rclone... folders
-    ctx.categories = Categories(JsonStore(config_file("categories.json")), ctx.bus, default_categories)
-    ctx.connections = Connections(JsonStore(config_file("connections.json")), ctx.bus)
+    ctx.categories = Categories(stored("categories.json"), ctx.bus, default_categories)
+    ctx.connections = Connections(stored("connections.json"))
     ctx.credentials = CredentialStore(str(config_dir()))
     for conn, password in ctx.connections.take_plaintext_passwords():     # move old plain-text passwords
         ctx.credentials.set(login_key(conn), conn.get("user") or "", password)
-    ctx.session = Session(JsonStore(config_file("session.json")))
-    ctx.history = FileHistory(JsonStore(config_file("history.json")),
+    ctx.session = Session(stored("session.json"))
+    ctx.history = FileHistory(stored("history.json"),
                               keep=lambda: bool(ctx.settings.get("history.keep", True)),
                               on_change=lambda: ctx.bus.publish(Topics.HISTORY_CHANGED))
 
@@ -191,14 +195,14 @@ def build_context(app) -> AppContext:
     def publish_changed(folders):
         ctx.dispatcher.post(ctx.bus.publish, Topics.FS_CHANGED, paths=list(folders))
 
-    def record_history(kind, items):           # worker thread -> the History tab's list
-        ctx.dispatcher.post(note_down, kind, items)
+    def record_history(kind, items, source="", about=None):           # worker thread -> the History tab's list
+        ctx.dispatcher.post(note_down, kind, items, source, about)
 
-    def note_down(kind, items):
-        ctx.history.record(kind, items)
-        ctx.tagging.follow(kind, items)          # (tags go along)
+    def note_down(kind, items, source, about):
+        ctx.history.record(kind, items, source, about)
+        ctx.commands.follow(kind, items)
 
-    ctx.transfer_log = TransferLog(JsonStore(config_file("transfers.json")),
+    ctx.transfer_log = TransferLog(stored("transfers.json"),
                                    keep=lambda: bool(ctx.settings.get("transfers.keep_log", True)))
     ctx.transfers = TransferEngine(
         ctx.vfs, ctx.runner, ctx.jobs, ctx.transfer_log,
@@ -212,8 +216,9 @@ def build_context(app) -> AppContext:
         notes=unfinished_dir())
     ctx.fileops = FileOperations(ctx.vfs, ctx.runner, ctx.jobs, report_errors, publish_changed, record_history,
                                  ctx.transfers.copy_to)
-    ctx.syncs = SavedSyncs(JsonStore(config_file("syncs.json")))
+    ctx.syncs = SavedSyncs(stored("syncs.json"))
     ctx.sync_memories = Memories(str(config_file("sync")))
+    ctx.fileops.undoing["sync"] = ctx.sync_memories.undoing
     ctx.drive_usage = DriveUsage(ctx.runner, lambda: ctx.devices.devices if ctx.devices else [],
                                  lambda path: ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path=path))
     ctx.drive_usage.enabled = bool(ctx.settings.get("appearance.drive_usage", True))
@@ -221,7 +226,6 @@ def build_context(app) -> AppContext:
     ctx.remote_opener = RemoteOpener(ctx.vfs, ctx.stream_server, ctx.settings)
     if IS_LINUX:
         ctx.desktop_apps = DesktopApps()
-        ctx.runner.submit(ctx.desktop_apps.load, pool="misc", on_error=lambda exc: None)   # read app list early
     backend = backend_for_this_system(ctx.desktop_apps)
     if backend is not None:
         ctx.app_catalog = AppCatalog(backend, os.path.join(cache_dir(), "applications.json"))
@@ -231,7 +235,7 @@ def build_context(app) -> AppContext:
             return []
         paths = []
         for tab in ctx.commands.all_tabs():
-            if getattr(tab, "is_utility", False):
+            if tab.is_utility:
                 paths.extend(tab.watched_folders())              # e.g. the Rename tab's folder
             else:
                 paths.append(tab.path)
@@ -314,15 +318,11 @@ def _windows_taskbar_identity() -> None:
 
 def run(argv: List[str]) -> int:
     _setup_logging()
+    pace.begin()
     try:
         from PySide6.QtWidgets import QApplication
     except ImportError:
         print("PySide6 is missing. Install it with:  pip install -r requirements.txt")
-        return 1
-    try:
-        import pyte  # noqa: F401
-    except ImportError:
-        print("pyte is missing (needed for the terminal). Install it with:  pip install -r requirements.txt")
         return 1
     from .ui import qt_messages
     qt_messages.install()                       # Qt's warnings -> our log (and harmless ones hushed)
@@ -350,7 +350,7 @@ def run(argv: List[str]) -> int:
         if os.path.exists(arg) or "://" in arg:
             ctx.commands.new_tab(os.path.abspath(arg) if "://" not in arg else arg)
 
-    def save_all() -> None:
+    def save_all() -> None:                             # (what has not changed isn't written again)
         try:
             ctx.session.save(main.session_state())
             if ctx.settings.dirty:
@@ -366,20 +366,22 @@ def run(argv: List[str]) -> int:
 
     def on_exit() -> None:
         save_all()
+        ctx.writer.finish()                             # (first of all: what comes next may have to wait for a server)
         ctx.transfer_ui.shutdown()
         ctx.watcher.stop()
         ctx.git.stop()
         ctx.devices.stop()
         ctx.search.close()
-        main.terminal.shutdown()
-        main.info.shutdown()                            # stops any ffprobe / 7z it is waiting for
+        main.shutdown()
         ctx.thumbnails.close()                          # ...and so do thumbnails (video frames)
         ctx.dispatcher.stop()
+        pace.hurry()
         ctx.runner.shutdown()
         ctx.stream_server.stop()
         ctx.vfs.close_all()
 
     main.on_exit = on_exit
+    ctx.writer.start()                                  # from now on the window never waits for the disk to save
     ctx.dispatcher.start()
     ctx.watcher.start()
     ctx.devices.start()                                 # notices new drives / mounts / cloud folders
@@ -399,6 +401,12 @@ def run(argv: List[str]) -> int:
     ctx.runner.submit(tidy_up, unfinished_dir(), pool="misc", on_done=tidied)
 
     main.show()
+
+    def when_it_stands() -> None:
+        pace.settle()
+        if ctx.desktop_apps is not None:                # the list of programs, before "Open with" is asked for
+            ctx.runner.submit(ctx.desktop_apps.load, pool="misc", on_error=lambda exc: None)
+    QTimer.singleShot(1500, when_it_stands)
     tab = ctx.commands.active_tab()
     if tab:
         tab.focus_view()

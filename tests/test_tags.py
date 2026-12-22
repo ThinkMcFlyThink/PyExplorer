@@ -148,7 +148,7 @@ from explorer.app import build_context  # noqa: E402
 from explorer.ui import badges, dialogs  # noqa: E402
 from explorer.ui.context_menu import build_item_menu  # noqa: E402
 from explorer.ui.drag import DropSession  # noqa: E402
-from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_to_mime  # noqa: E402
 
 
 def spin(cond=lambda: False, timeout=6.0):

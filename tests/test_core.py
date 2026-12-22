@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 os.environ["PYEXPLORER_CONFIG_DIR"] = tempfile.mkdtemp()
 from explorer.core.query import compile_query
 from explorer.core.fileinfo import FileEntry
-from explorer.core.folder_model import FolderModel
+from explorer.core.folder_model import Arrivals, FolderModel, How
 from explorer.core.sorting import natural_key
 from explorer.core.tasks import UIDispatcher, TaskRunner, JobManager
 from explorer.core.events import EventBus
@@ -32,12 +32,12 @@ assert compile_query("regex:^IMG_\\d+").match(E("IMG_123.jpg"))
 assert compile_query("dm:7d").match(E("a", m=time.time()))
 assert sorted(["f10","f2","F1"], key=natural_key) == ["F1","f2","f10"]
 
-m = FolderModel()
-h=E(".h"); h.hidden=True; m.add([E("b"), E("A", True), h]); m.add([E("a10"), E("a2")])
+m = FolderModel()                              # (in depth: tests/test_listing.py)
+h=E(".h"); h.hidden=True; m.reset([E("b"), E("A", True), h, E("a10"), E("a2")])
 assert [e.name for e in m.visible] == ["A","a2","a10","b"], [e.name for e in m.visible]
-m.set_show_hidden(True); assert len(m.visible)==5
-m.set_sort("name", True, True); assert [e.name for e in m.visible][0]=="A"
-m.set_query(compile_query("a")); assert [e.name for e in m.visible] == ["A","a10","a2"]
+m.change(show_hidden=True); assert len(m.visible)==5
+m.change(reverse=True); assert [e.name for e in m.visible][0]=="A"
+m.change(query=compile_query("a")); assert [e.name for e in m.visible] == ["A","a10","a2"]
 
 # dispatcher pumped manually
 calls=[]
@@ -47,23 +47,23 @@ def pump_until(cond, t=10):
     while time.time()<end and not cond(): disp.pump_once(); time.sleep(0.005)
     assert cond()
 bus = EventBus(); settings = Settings(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"]+"/s.json"), bus)
-vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"]+"/c.json"), bus), CredentialsProvider())
+vfs = VfsRegistry(Connections(JsonStore(os.environ["PYEXPLORER_CONFIG_DIR"]+"/c.json")), CredentialsProvider())
 root = tempfile.mkdtemp()
 for i in range(30):
     d = os.path.join(root, f"d{i}"); os.mkdir(d)
     for j in range(100): open(os.path.join(d, f"file{j}.txt"), "w").write("x"*j)
 scanner = DirectoryScanner(vfs, runner)
-got=[]; done=[]
-scanner.scan(root, got.extend, done.append, lambda e: done.append(e))
-pump_until(lambda: done); assert len(got)==30, len(got)
+done=[]
+scanner.scan(root, Arrivals(How, disp.post), done.append, done.append)
+pump_until(lambda: done); assert [e.name for e in done[0].visible]==[f"d{i}" for i in range(30)], done
 # search (in depth: tests/test_search.py)
 from explorer.core.search_spec import SearchSpec
 search = SearchService(vfs, runner, settings, cache_dir=tempfile.mkdtemp())
 def run_search(spec):
-    res, st = [], []
-    search.search(spec, res.extend, lambda p: None, st.append, st.append)
+    st = []
+    search.search(spec, Arrivals(How, disp.post), lambda p: None, lambda *both: st.extend(both), st.append)
     pump_until(lambda: st)
-    return res, st[0]
+    return st[1].entries, st[0]
 t0=time.time(); res, st = run_search(SearchSpec(locations=[root], name="file5*"))
 print("search walk", st, len(res), time.time()-t0)
 assert len(res)==30*11 and st.built_now, (len(res), st)
@@ -76,7 +76,7 @@ jobs = JobManager(disp, bus); changed=[]
 from explorer.core.transfer_model import TransferLog
 from explorer.services.transfer_engine import TransferEngine
 engine = TransferEngine(vfs, runner, jobs, TransferLog(None), lambda: {"verify": True}, lambda s,d: ("rename", True),
-                        changed.append, lambda kind, items: None, lambda event, t: None)
+                        changed.append, lambda kind, items, *more: None, lambda event, t: None)
 ops = FileOperations(vfs, runner, jobs, lambda t, e: print("ERR", t, e), changed.append, copy_to=engine.copy_to)
 def transfer(sources, dest, move):
     t = engine.start(sources, dest, move); pump_until(lambda: not t.active); return t
@@ -137,6 +137,11 @@ assert outermost(["C:\\", "C:\\a", "D:\\a"]) == ["C:\\", "D:\\a"]
 assert outermost(["\\\\nas\\media", "\\\\nas\\media\\a", "\\\\nas\\media2"]) == ["\\\\nas\\media", "\\\\nas\\media2"]
 assert outermost(["smb://nas/m/a", "smb://nas/m/a/b", "smb://nas/m/ab"]) == ["smb://nas/m/a", "smb://nas/m/ab"]
 assert outermost(["/d/a", "/d/a\\b"]) == ["/d/a", "/d/a\\b"]          # (Linux: a "\\" in a file's name)
+import random
+rnd = random.Random(3)
+for top in ("", "smb://nas/m") * 300:                                    # (against the slow way: each with every other one)
+    some = [top + "/" + "/".join(rnd.choice("abc") for _ in range(rnd.randint(1, 4))) for _ in range(rnd.randint(1, 8))]
+    assert outermost(some) == [p for p in dict.fromkeys(some) if not any(p.startswith(other + "/") for other in some)], some
 many = [f"/home/me/photos/2024/{i // 100}/img{i}.jpg" for i in range(100_000)]
 t0 = time.time(); assert outermost(many) == many; dt = time.time() - t0
 assert dt < 2, dt

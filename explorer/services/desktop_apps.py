@@ -114,21 +114,26 @@ def application_dirs() -> List[str]:
     return out
 
 
+KEYS = frozenset(("Type", "Name", "GenericName", "Comment", "Keywords", "Icon", "Exec", "TryExec", "MimeType", "Terminal",
+                  "Hidden", "NoDisplay"))
+
+
 def parse_desktop_file(path: str, app_id: str) -> Optional[DesktopApp]:
     values: Dict[str, str] = {}
-    section = None
+    inside = False
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
                 if line.startswith("["):
-                    section = line
-                    continue
-                if section == "[Desktop Entry]" and "=" in line:
+                    if inside:
+                        break                              # (what it can do besides, in all languages: most of the file)
+                    inside = line == "[Desktop Entry]"
+                elif inside:
                     key, _, value = line.partition("=")
-                    values.setdefault(key.strip(), value.strip())
+                    key = key.rstrip()
+                    if key in KEYS:
+                        values.setdefault(key, value.strip())
     except OSError:
         return None
     if values.get("Type", "Application") != "Application" or "Exec" not in values:

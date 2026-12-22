@@ -1,6 +1,5 @@
 # Required
 PySide6>=6.5        # Qt 6 for Python: the user interface
-pyte>=0.8           # terminal emulator used by the F4 terminal pane
 
 # Optional - install the ones you want
 smbprotocol>=1.13   # SMB / Samba / Windows shares (TrueNAS, Synology, QNAP, Windows PCs)

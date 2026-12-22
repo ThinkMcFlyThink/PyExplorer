@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from ..core.fileinfo import ext_of
+from ..core.formatting import reason
 from ..core.tasks import Cancelled
 from . import archives
 from .safe_replace import beside, put_in_place
@@ -72,7 +73,6 @@ class Edit:
 @dataclass
 class Changed:
     added: int = 0
-    removed: int = 0
     errors: List[str] = field(default_factory=list)           # files that couldn't be read: the rest went in
     done: List[str] = field(default_factory=list)             # the files (on this computer) that are in it now, checked
 
@@ -327,9 +327,7 @@ class _Zip:
         replaced = {p.name for p in edit.adds if not p.is_dir}
         keep: List[Tuple[_Record, str]] = []
         for r in self.records:
-            if edit.goes(r.name) or (r.name in replaced and not r.is_dir):
-                result.removed += 1
-            else:
+            if not edit.goes(r.name) and (r.is_dir or r.name not in replaced):
                 keep.append((r, edit.new_name(r.name)))
         extra = [(r, _moved(r.name, edit.copies)) for r in self.records if _moved(r.name, edit.copies) != r.name]
         there = {name for r, name in keep if r.is_dir}
@@ -370,7 +368,7 @@ class _Zip:
                 except (OSError, ValueError) as exc:
                     dst.seek(start)                              # (this one couldn't be read: as if it had never been)
                     dst.truncate()
-                    result.errors.append(f"{p.path or p.name}: {getattr(exc, 'strerror', None) or exc}")
+                    result.errors.append(f"{p.path or p.name}: {reason(exc)}")
                     continue
                 entries.append(entry)
                 if not p.is_dir:
@@ -482,10 +480,7 @@ def _add_to_zip(dst: BinaryIO, p: Put, level: int, meter: _Meter) -> Tuple[bytes
     if src is not None:
         with src:
             pack = zlib.compressobj(max(1, min(9, level)), zlib.DEFLATED, -15) if method else None
-            while True:
-                block = src.read(CHUNK)
-                if not block:
-                    break
+            while block := src.read(CHUNK):
                 crc = zlib.crc32(block, crc)
                 plain += len(block)
                 out = pack.compress(block) if pack else block
@@ -623,7 +618,6 @@ def _tar(path: str, new: str, edit: Edit, level: int, token, progress, result: C
                 where = front
                 for m, name in zip(members, names):
                     if m.name in gone and (edit.goes(name) or name in replaced):
-                        result.removed += 1
                         continue
                     moved = edit.new_name(name)
                     link = m.linkname
@@ -649,7 +643,7 @@ def _tar(path: str, new: str, edit: Edit, level: int, token, progress, result: C
             except (OSError, ValueError) as exc:
                 if getattr(exc, "halfway", False):
                     raise
-                result.errors.append(f"{p.path or p.name}: {getattr(exc, 'strerror', None) or exc}")
+                result.errors.append(f"{p.path or p.name}: {reason(exc)}")
                 continue
             if not p.is_dir:
                 sums.append((p, crc))
@@ -726,7 +720,7 @@ def _add_to_tar(writer: tarfile.TarFile, p: Put, meter: _Meter) -> int:
         try:
             writer.addfile(info, Seen())
         except OSError as exc:                                 # (its size is written already: there is no way back)
-            error = OSError(f"“{p.path}” couldn't be read to its end: {exc.strerror or exc}. The old archive was left as it is")
+            error = OSError(f"“{p.path}” couldn't be read to its end: {reason(exc)}. The old archive was left as it is")
             error.halfway = True                               # type: ignore[attr-defined]
             raise error from exc
     return crc[0]
@@ -740,10 +734,7 @@ def _check_tar(new: str, packing: str, sums: List[Tuple[Put, int]], meter: _Mete
             if found is None:
                 continue
             data, crc = tf.extractfile(info), 0
-            while True:
-                block = data.read(CHUNK)
-                if not block:
-                    break
+            while block := data.read(CHUNK):
                 crc = zlib.crc32(block, crc)
                 meter.add(len(block), info.name)
             if crc != found[1]:
@@ -780,7 +771,6 @@ def _with_7z(path: str, new: str, edit: Edit, level: int, password: str, token, 
         replaced = sorted(p.name for p in edit.adds if not p.is_dir)
         if edit.removes:
             run("d", [], sorted(edit.removes))
-            result.removed = len(edit.removes)
         for old, name in edit.renames.items():
             run("rn", [], [old, name])
         if edit.copies:
@@ -827,7 +817,7 @@ def _stage(adds: List[Put], stage: str, result: Changed) -> List[str]:
             with open(p.path, "rb"):
                 pass                                            # (can it be read at all?)
         except OSError as exc:
-            result.errors.append(f"{p.path}: {exc.strerror or exc}")
+            result.errors.append(f"{p.path}: {reason(exc)}")
             continue
         try:
             os.link(os.path.realpath(p.path), at)
@@ -849,10 +839,10 @@ def _seven(verb: str, args: List[str], archive: str, names: List[str], cwd: str,
         tail = ["-scsUTF-8", f"-i@{many.name}", "--", archive]
     started = meter.done
     try:
-        proc = archives._start_7z([verb, "-y", "-spd", "-bsp1", "-bb0", "-sccUTF-8", "-ssw", *args, *tail], password, create=True, cwd=cwd)
-        err = archives._follow_7z(proc, token, lambda percent: meter.add(0))
+        proc = archives.start_7z([verb, "-y", "-spd", "-bsp1", "-bb0", "-sccUTF-8", "-ssw", *args, *tail], password, create=True, cwd=cwd)
+        err = archives.follow_7z(proc, token, lambda percent: meter.add(0))
         if proc.returncode not in (0, 1):
-            raise OSError(archives._seven_error(err.decode("utf-8", "replace").strip().splitlines()))
+            raise OSError(archives.seven_error(err.decode("utf-8", "replace").strip().splitlines()))
     finally:
         meter.done = started
         if many is not None:
@@ -862,7 +852,7 @@ def _seven(verb: str, args: List[str], archive: str, names: List[str], cwd: str,
 def _password_fits(archive: str, password: str, token) -> bool:
     """Can something in it be opened with this? (7-Zip would add files with any password.)"""
     try:
-        listed = archives._start_7z(["l", "-slt", "-sccUTF-8", "--", archive], password)
+        listed = archives.start_7z(["l", "-slt", "-sccUTF-8", "--", archive], password)
         out, _err = listed.communicate(timeout=120)
     except OSError:
         return False
@@ -873,7 +863,7 @@ def _password_fits(archive: str, password: str, token) -> bool:
     if not locked:
         return True
     small = min(locked, key=lambda b: archives.to_int(b.get("Size")))
-    test = archives._start_7z(["t", "-spd", "-sccUTF-8", "--", archive, small.get("Path", "")], password)
+    test = archives.start_7z(["t", "-spd", "-sccUTF-8", "--", archive, small.get("Path", "")], password)
     test.communicate(timeout=600)
     if token is not None:
         token.check()
@@ -882,15 +872,15 @@ def _password_fits(archive: str, password: str, token) -> bool:
 
 def _check_7z(archive: str, adds: List[Put], password: str, token, meter: _Meter, result: Changed) -> None:
     """Their checksums, as 7-Zip says they are in the archive now, against the files."""
-    proc = archives._start_7z(["l", "-slt", "-sccUTF-8", "--", archive], password)
+    proc = archives.start_7z(["l", "-slt", "-sccUTF-8", "--", archive], password)
     out, _err = proc.communicate(timeout=600)
     there = {}
     for block in out.decode("utf-8", "replace").partition("\n----------\n")[2].split("\n\n"):
         item = dict(archives.pairs(block))
         there[archives.clean_name(item.get("Path", "")) or ""] = item
     failed = {e.split(": ")[0] for e in result.errors}
-    test = archives._start_7z(["t", "-bsp1", "-bb0", "-sccUTF-8", "--", archive], password)      # (and can it all be unpacked?)
-    archives._follow_7z(test, token, lambda percent: meter.add(0))
+    test = archives.start_7z(["t", "-bsp1", "-bb0", "-sccUTF-8", "--", archive], password)      # (and can it all be unpacked?)
+    archives.follow_7z(test, token, lambda percent: meter.add(0))
     if test.returncode not in (0, 1):
         raise OSError("The new archive can't be unpacked. The old one was left as it is")
     for p in adds:
@@ -899,10 +889,7 @@ def _check_7z(archive: str, adds: List[Put], password: str, token, meter: _Meter
         item, crc = there.get(p.name), 0
         if p.path:
             with open(p.path, "rb") as fh:
-                while True:
-                    block = fh.read(CHUNK)
-                    if not block:
-                        break
+                while block := fh.read(CHUNK):
                     crc = zlib.crc32(block, crc)
                     meter.add(len(block), p.name)
         said = (item or {}).get("CRC", "")

@@ -18,10 +18,10 @@ from typing import List, Optional
 from PySide6.QtCore import QByteArray, QMetaType, QMimeData, QUrl
 
 from ..services import archives
+from ..services.extracting import RENAME, extract, plan_extract
 from ..services.platform_ops import temp_download_dir
 from ..vfs.archive import is_archive_path, split_uri
-
-GNOME = "x-special/gnome-copied-files"
+from .system_clipboard import GNOME, INTERNAL_MIME, own_format
 
 
 def export(paths: List[str]) -> List[str]:
@@ -35,23 +35,23 @@ def export(paths: List[str]) -> List[str]:
         archive, inner = split_uri(path)
         index = archives.read_index(archive)
         base = inner.rsplit("/", 1)[0] if "/" in inner else ""
-        plan = archives.plan_extract(index, folder, roots=[inner], base=base, policy=archives.RENAME)
-        archives.extract(plan)
-        top = next((i.rel for i in plan.items if "/" not in i.rel), inner.rsplit("/", 1)[-1])
+        what = plan_extract(index, folder, roots=[inner], base=base, policy=RENAME)
+        extract(what)
+        top = next((i.rel for i in what.items if "/" not in i.rel), inner.rsplit("/", 1)[-1])
         out.append(os.path.join(folder, top))
     return out
 
 
 class ArchiveMime(QMimeData):
-    """``paths`` (some inside archives) for drags and the clipboard. ``internal``: the
-    app's own format, read by PyExplorer itself. ``text``: also offer the paths as text
-    (the Linux clipboard convention); never for drags (mail apps would paste the text)."""
+    """``paths`` (some inside archives) for drags and the clipboard. PyExplorer itself reads its own format.
+    ``text``: also offer the paths as text (the Linux clipboard convention); never for drags (mail apps
+    would paste the text)."""
 
-    def __init__(self, paths: List[str], internal: str, text: bool = False, gnome: bool = False) -> None:
+    def __init__(self, paths: List[str], text: bool = False, gnome: bool = False) -> None:
         super().__init__()
         self._paths = list(paths)
         self._local: Optional[List[str]] = None
-        self.setData(internal, "\n".join(paths).encode("utf-8"))
+        self.setData(INTERNAL_MIME, own_format(paths))
         self._lazy = ["text/uri-list"] + ([GNOME] if gnome else []) + (["text/plain"] if text else [])
 
     def local_paths(self) -> List[str]:

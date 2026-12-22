@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import time
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Set
 
 from PySide6.QtCore import QDate, QDateTime, QEvent, QObject, QSize, Qt, QTime, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog, QFrame,
@@ -32,15 +32,15 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, 
                                QToolButton, QVBoxLayout, QWidget)
 
 from ...core.events import Topics
-from ...core.fileinfo import FileEntry
-from ...core.folder_model import FolderModel
+from ...core.folder_model import FolderModel, How, Listing, relisted
 from ...core.formatting import ago, plural
 from ...core.paths import is_inside, name_of
 from ...core.platform_info import home
 from ...core.query import QUERY_HELP, QueryError, wanted_tags
 from ...core.search_spec import DAY, SIZE_UNITS, SearchSpec, parse_extensions, parse_names
-from ..elided_label import ElidedLabel
-from ..flow_layout import FlowLayout
+from ..elided_label import ElidedLabel, reserve
+from ..file_rows import FILE_KEYS
+from ..flow import Flow
 from ..models.file_model import FileModel
 from ..views.host import ViewHost
 from .base import UtilityTab
@@ -96,27 +96,27 @@ class SearchTab(ViewHost, UtilityTab):
     KIND = "search"
     TITLE = "Search"
     SHAPE = "search"
-    search_mode = True                   # results come from many folders: show "Location"
+    WINDOW_KEYS = UtilityTab.WINDOW_KEYS + FILE_KEYS
 
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
-        s = ctx.settings
+        self.ctx, s = ctx, ctx.settings
         self.spec = SearchSpec()
-        self.listing = FolderModel(s.get("view.sort_key"), s.get("view.sort_reverse"),
-                                   s.get("view.folders_first"), True)
+        self.listing = FolderModel(show_hidden=True, sort_key=s.get("view.sort_key"), reverse=s.get("view.sort_reverse"),
+                                   folders_first=s.get("view.folders_first"), groups=self.groups())
         self.qmodel = FileModel(ctx)
         self.qmodel.loader = self.load_children
         self.qmodel.prepare = self.prepare_children
         self.qmodel.rename_handler = lambda entry, name: ctx.commands.rename_to(self, entry.path, name)
         self.view_mode: Optional[str] = None
-        self._token = None
         self._running = False
-        self._incoming: List[FileEntry] = []
-        self._flush_pending = False
+        self._arrived = True                    # some of what the search has found is on show
         self._stats = None
         self._progress = ""
         self._error = ""
         self._select_after_load: Optional[List[str]] = None
-        self._keep: Optional[dict] = None
+        self._keep: Optional[dict] = None       # run again quietly: what was selected, and at the top
+        self._changed: Set[str] = set()         # folders in which something may have gone
+        self._looking = False                   # ...a thread looks
         self._restoring = True
         super().__init__(panel, ctx, state)
         self._timer = QTimer(self, singleShot=True, interval=LIVE_DELAY_MS, timeout=self._live_search)
@@ -159,16 +159,15 @@ class SearchTab(ViewHost, UtilityTab):
         grid.addWidget(self._section("Look in"), 0, 0)
         look = QHBoxLayout()
         look.setSpacing(4)
-        places = QWidget(self)
-        self.chips = FlowLayout(places)                 # (many folders go on in a second line)
-        self.add_folder_btn = QToolButton(self, text="+ Folder…", autoRaise=True, toolTip="Add a folder to search in")
+        self.chips = Flow(panel)                        # (many folders go on in a second line)
+        self.add_folder_btn = QToolButton(self.chips, text="+ Folder…", autoRaise=True, toolTip="Add a folder to search in")
         self.add_folder_btn.clicked.connect(self._choose_folder)
-        self.add_drive_btn = QToolButton(self, text="+ Drive", autoRaise=True, toolTip="Add a drive, share or cloud folder",
+        self.add_drive_btn = QToolButton(self.chips, text="+ Drive", autoRaise=True, toolTip="Add a drive, share or cloud folder",
                                          popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
         self.drive_menu = QMenu(self)
         self.drive_menu.aboutToShow.connect(self._fill_drive_menu)
         self.add_drive_btn.setMenu(self.drive_menu)
-        look.addWidget(places, 1)
+        look.addWidget(self.chips, 1)
         self.whole_cb = QCheckBox("Whole computer", self, toolTip="Every local drive (network drives too if "
                                   "allowed in Settings → Search)")
         self.whole_cb.toggled.connect(self._on_whole_toggled)
@@ -212,6 +211,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.search_btn = QPushButton("Search", self)
         self.search_btn.setDefault(False)
         self.search_btn.clicked.connect(self._search_or_stop)
+        reserve(self.search_btn, "Search", "Stop")
         content_opts.addWidget(self.search_btn)
         grid.addLayout(content_opts, 2, 4)
 
@@ -460,17 +460,13 @@ class SearchTab(ViewHost, UtilityTab):
             self._schedule()
 
     def _rebuild_chips(self) -> None:
-        while self.chips.count():
-            w = self.chips.takeAt(0).widget()
-            if isinstance(w, LocationChip):
-                w.deleteLater()
-        whole = self.whole_cb.isChecked()
-        for path in self.spec.locations:
-            chip = LocationChip(self._place_name(path), path, self.remove_location, self)
-            chip.setEnabled(not whole)
-            self.chips.addWidget(chip)
-        self.chips.addWidget(self.add_folder_btn)
-        self.chips.addWidget(self.add_drive_btn)
+        for old in self.chips.widgets:
+            if isinstance(old, LocationChip):
+                old.deleteLater()
+        chips = [LocationChip(self._place_name(path), path, self.remove_location, self.chips) for path in self.spec.locations]
+        for chip in chips:
+            chip.setEnabled(not self.whole_cb.isChecked())
+        self.chips.fill([*chips, self.add_folder_btn, self.add_drive_btn])
         self._update_header()
 
     def _place_name(self, path: str) -> str:
@@ -621,13 +617,10 @@ class SearchTab(ViewHost, UtilityTab):
     def run(self, keep_selection: bool = False) -> None:
         """Start the search the widgets describe (cancelling one still running)."""
         self._timer.stop()
-        spec = self.read_spec()
-        self.spec.whole_computer = spec.whole_computer
+        spec = self.spec = self.read_spec()
         if spec.is_empty:
             self.stop()
-            self.listing.reset()
-            self._incoming = []
-            self.qmodel.set_entries([])
+            self._show_nothing()
             self._stats = None
             self._error = ""
             self._set_message("Type part of a name, or choose a filter")
@@ -638,56 +631,60 @@ class SearchTab(ViewHost, UtilityTab):
         if keep_selection and self.view is not None:
             self._keep = {"selection": [e.path for e in self.view.selected_entries()], "top": self.view.top_path()}
         self.stop()
-        self._running = True
+        self._running, self._arrived = True, False
         self._error = ""
         self._progress = "Searching…"
-        self._incoming = []
-        self._first = True
         self._stats = None
-        self._update_columns(spec)
+        self._update_columns()
         if not keep_selection:
             self._set_message("Searching…")
         self._update_search_button()
-        self._token = self.ctx.search.search(spec, self._on_batch, self._on_progress, self._on_done, self._on_error)
+        quiet = self._keep is not None           # (then the list changes once, at the end - if at all - and nothing jumps)
+        self.ctx.search.search(spec, self.arrivals(lambda: self.listing.how, None if quiet else self._on_part, 0.08,
+                                                   self.listing.all_entries if quiet else None),
+                               self._on_progress, self._on_done, self._on_error)
         self._update_footer()
         self.updated()
 
     def stop(self) -> None:
-        if self._token is not None:
-            self._token.cancel()
-            self._token = None
+        self.stop_reading()
         if self._running:
             self._running = False
             self._progress = ""
             self._update_search_button()
-            self._flush()
             self._update_footer()
 
-    def _on_batch(self, batch: List[FileEntry]) -> None:
-        if self._first:
-            self._first = False
-            self.listing.reset()
-            if self._keep is None:
-                self.qmodel.set_entries([])
+    def _show_nothing(self) -> None:
+        self.listing.reset()
+        self.qmodel.set_entries([])
+
+    def _on_part(self, listing: Listing) -> None:
+        """What has been found so far."""
+        first, self._arrived = not self._arrived, True
+        if first:
             self._set_message("")
-        self._incoming.extend(batch)
-        if not self._flush_pending:
-            self._flush_pending = True
-            QTimer.singleShot(80 if self.listing.total < 20_000 else 400, self._flush)
+        self.take_list(listing, others=first and self._keep is None)
 
-    def _flush(self) -> None:
-        self._flush_pending = False
-        if self._incoming:
-            batch, self._incoming = self._incoming, []
-            self.listing.add(batch)
-        if self._keep is not None and self._running:
-            return                               # quiet re-run: swap the list in at the end, no jumping
-        self._push()
+    def select_when_listed(self, paths: List[str]) -> None:
+        """(Something was renamed: the index is brought up to date, and then this searches again.)"""
+        self._select_after_load = list(paths)
 
-    def _push(self) -> None:
-        self.show_entries(self.listing.visible)
+    def _list_shown(self) -> None:
+        if not self._running:
+            self._settle()
         self._update_footer()
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
+
+    def _settle(self) -> None:
+        """All of it is there: now what waited for that can be selected."""
+        keep, self._keep = self._keep, None
+        wanted, self._select_after_load = self._select_after_load, None
+        if self.view is not None and keep is not None:
+            self.view.select_paths(keep["selection"], scroll=False)
+            if keep.get("top"):
+                self.view.scroll_to_path(keep["top"])
+        if self.view is not None and wanted:
+            self.view.select_paths(wanted)
 
     def _on_progress(self, text: str) -> None:
         self._progress = text
@@ -695,23 +692,16 @@ class SearchTab(ViewHost, UtilityTab):
         if self.listing.total == 0:
             self._set_message(text)
 
-    def _on_done(self, stats) -> None:
-        self._token = None
+    def _on_done(self, stats, listing: Optional[Listing]) -> None:
+        """All results. (None: searched again, and they are what they were.)"""
         self._running = False
         self._stats = stats
         self._progress = ""
-        if self._first:                          # no results at all
-            self.listing.reset()
-        self._flush()
-        self._push()
-        if self._keep is not None and self.view is not None:
-            self.view.select_paths(self._keep["selection"], scroll=False)
-            if self._keep.get("top"):
-                self.view.scroll_to_path(self._keep["top"])
-            self._keep = None
-        if self._select_after_load and self.view is not None:
-            self.view.select_paths(self._select_after_load)
-            self._select_after_load = None
+        if listing is not None:
+            self._on_part(listing)
+        else:
+            self._refresh_look()
+            self.update_list()
         self._set_message("No results" if self.listing.total == 0 else "")
         self._update_search_button()
         self._update_footer()
@@ -719,14 +709,12 @@ class SearchTab(ViewHost, UtilityTab):
         self.updated()
 
     def _on_error(self, exc: BaseException) -> None:
-        self._token = None
         self._running = False
         self._progress = ""
         self._error = str(exc) if isinstance(exc, QueryError) else f"Search failed: {exc}"
         if "regex" in self._error.lower() or exc.__class__.__name__ == "error":
             self._error = f"That is not a valid regular expression: {exc}"
-        self.listing.reset()
-        self.qmodel.set_entries([])
+        self._show_nothing()
         self._set_message(self._error)
         self._update_search_button()
         self._update_footer()
@@ -754,6 +742,8 @@ class SearchTab(ViewHost, UtilityTab):
             count = sum({id(i): i.count for i in indexes}.values())
             oldest = min(i.built_at for i in indexes)
             note = f"index: {count:,} items, updated {ago(oldest)}"
+        elif roots and not manager.loaded:
+            note = "the index is loaded when you search"
         elif roots:
             note = "not indexed yet - the first search reads the disk"
         else:
@@ -792,12 +782,11 @@ class SearchTab(ViewHost, UtilityTab):
     def summary(self) -> str:
         if self._error:
             return self._error
-        count = self.listing.total + len(self._incoming)
         parts = []
         if self._running:
             parts.append(self._progress or "Searching…")
-            if count:
-                parts.append(f"{count:,} found so far")
+            if self._arrivals.count:
+                parts.append(f"{self._arrivals.count:,} found so far")
         elif self._stats is not None:
             s = self._stats
             took = f"{max(1, round(s.seconds * 1000))} ms" if s.seconds < 1 else f"{s.seconds:.1f} s"
@@ -829,69 +818,39 @@ class SearchTab(ViewHost, UtilityTab):
     # ==================================================================
     # Results view (the same views and model as folder tabs)
     # ==================================================================
-    def _update_columns(self, spec: Optional[SearchSpec] = None) -> None:
+    def _update_columns(self) -> None:
         from ..views.details import OPTIONAL_COLUMNS
         visible = self.ctx.settings.get("view.visible_columns", ["name", "badges", "size", "type", "modified"])
         cols = ["name"] + [c for c in dict.fromkeys(visible) if c in OPTIONAL_COLUMNS]   # in the order chosen
         at = 2 if cols[1:2] == ["badges"] else 1                 # Location: right after the name (and its badges)
         cols.insert(at, "location")
-        if (spec or self.spec).content:
+        if self.spec.content:
             cols.insert(at + 1, "match")
-        if cols != getattr(self.qmodel, "columns", None):
-            self.qmodel.set_columns(cols)
-        self._match_delegate_for(cols)
-
-    def _match_delegate_for(self, cols: List[str]) -> None:
-        """Details / Tree view: the "Matching line" column gets its own delegate."""
-        view = self.view
-        if view is None or not hasattr(view, "setItemDelegateForColumn"):
-            return
-        for k in range(len(cols) + 2):
-            view.setItemDelegateForColumn(k, None)
-        if "match" in cols:
-            from ..views.base import MatchLineDelegate
-            self._match_delegate = MatchLineDelegate(view)
-            view.setItemDelegateForColumn(cols.index("match"), self._match_delegate)
+        self.qmodel.set_columns(cols)
+        self.view.set_match_column(at + 1 if self.spec.content else None)
 
     def _on_sort(self, key: str, reverse: bool, folders_first: bool) -> None:
-        self.listing.set_sort(key, reverse, folders_first)
-        self._push()
+        self.arrange_list(sort_key=key, reverse=reverse, folders_first=folders_first)
 
     def _on_tags(self, **_) -> None:
         if self.group_by() == "tags":
-            self.show_entries(self.listing.visible)
+            self.arrange_list(groups=self.groups())
         self._refresh_look()
         if self._stats is not None and not self._running and (self._tags or wanted_tags(self.name_edit.text())):
             self.run(keep_selection=True)
 
     def _on_setting(self, key: str, value=None) -> None:
-        if key == "view.visible_columns":
-            self._update_columns(self.read_spec())
-            if self.view is not None and hasattr(self.view, "place_name"):
-                self.view.place_name()
-        elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow") and self.view is not None:
-            self.view.apply_zoom()
-        elif key.startswith("thumbnails.") and self.view is not None:
-            self.view.viewport().update()             # (a kind of thumbnail switched on or off)
-        elif key == "appearance.show_statusbar":
+        if key == "appearance.show_statusbar":
             self.footer.setVisible(not value)
-        elif key == "view.alternate_rows" and self.view is not None and self.view_mode in ("details", "tree"):
-            self.view.setAlternatingRowColors(bool(value))
+        else:
+            self.show_setting(key, value)
 
     def _on_theme(self) -> None:
         super()._on_theme()
         self._refresh_look()
 
     # -- what the views ask their host (see ui/views/base.py) ----------------------------
-    def on_view_activate(self, entries: List[FileEntry], new_tab: bool) -> None:
-        dirs = [e for e in entries if e.is_dir]
-        files = [e for e in entries if not e.is_dir]
-        for k, d in enumerate(dirs[:10]):                # folders open in folder tabs next to this one
-            self.panel.open_tab(d.path, activate=(k == 0 and not new_tab and not files),
-                                index=self.panel.tab_widget.indexOf(self) + 1 + k)
-        for f in files[:20]:
-            self.ctx.commands.open_file(f.path)
-
+    # (on_view_activate: file_rows.py)
     def on_view_selection_changed(self) -> None:
         self._update_footer()
         self.ctx.bus.publish(Topics.SELECTION_CHANGED, tab=self)
@@ -905,18 +864,36 @@ class SearchTab(ViewHost, UtilityTab):
         if column in ("name", "size", "type", "modified"):
             self.ctx.commands.set_sort(column)
 
-    def _child_filter(self):
-        return None, self.spec.include_hidden
+    def how_inside(self, folder: str, filtered: bool = True) -> How:
+        return super().how_inside(folder)._replace(query=None, show_hidden=self.spec.include_hidden)
 
     # -- after file operations ------------------------------------------------------------------
     def on_folder_changed(self, folder: str) -> None:
         """Files were renamed/deleted: the index is patched in a moment and we
         re-run then (INDEX_UPDATED). Deleted items vanish from the list now."""
-        gone = [e.path for e in self.listing.all_entries if e.parent == folder and not os.path.lexists(e.path)
-                and "://" not in e.path]
-        if gone:
-            self.listing.remove_paths(gone)
-            self._push()
+        self._changed.add(folder)
+        if not self._looking:
+            self._look_for_gone()
+
+    def _look_for_gone(self) -> None:
+        now = self.listing.now
+        folders, self._changed = self._changed, set()
+
+        def without_them() -> Optional[Listing]:
+            there = [e for e in now.entries if e.parent not in folders or "://" in e.path or os.path.lexists(e.path)]
+            return relisted(now._replace(entries=there, by_name=None), now.how) if len(there) < len(now.entries) else None
+
+        def found(listing: Optional[Listing]) -> None:
+            self._looking = False
+            if self.listing.now is not now:                  # (other results are on show by now)
+                self._changed |= folders
+            elif listing is not None:
+                self.take_list(listing)
+            if self._changed:
+                self._look_for_gone()
+
+        self._looking = True
+        self.ctx.runner.submit(without_them, token=self.while_open, on_done=found)
 
     def refresh(self, soft: bool = True) -> None:
         self.run(keep_selection=True)

@@ -22,6 +22,7 @@ class AppContext:
         self.settings: Any = None        # core.settings.Settings
         self.dispatcher: Any = None      # ui.qt_bridge.QtDispatcher (a core.tasks.UIDispatcher)
         self.runner: Any = None          # core.tasks.TaskRunner
+        self.writer: Any = None          # core.storage.Writer (all that is kept between sessions goes through it)
         self.jobs: Any = None            # core.tasks.JobManager
         self.clipboard: Any = None       # core.clipboard.FileClipboard (which items are "cut")
         self.folder_colors: Any = None   # core.folder_colors.FolderColors
@@ -50,6 +51,7 @@ class AppContext:
         self.utilities: Any = None       # ui.utility.window.UtilityWindows (utilities in windows of their own)
         self.syncs: Any = None           # services.sync.model.SavedSyncs (the saved ones)
         self.sync_memories: Any = None   # services.sync.memory.Memories (what folders held after their last sync)
+        self.sync_runs: List[Any] = []   # ui.sync.live.Run: those that run (a Sync tab opened again finds its own there)
         self.drive_usage: Any = None     # services.drive_usage.DriveUsage (how full each drive is)
         self.watcher: Any = None         # services.watcher.FolderWatcher
         self.desktop_apps: Any = None    # services.desktop_apps.DesktopApps (Linux only, else None)

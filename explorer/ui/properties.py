@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..core import cloud
 from ..core.events import Topics
-from ..core.formatting import human_size, human_time, plural
+from ..core.formatting import human_size, human_time, plural, reason
 from ..core.paths import outermost
 from ..core.platform_info import IS_WINDOWS
 from ..core.tasks import CancelToken
@@ -187,8 +187,7 @@ class GeneralPage(QWidget):
                 "download it to this device first.", "Download && calculate"):
             return
         self.hash_label.setText("calculating…")
-        # Hashing is CPU work: run it in a separate PROCESS so the UI never stutters.
-        self.ctx.runner.submit(sha256_file, path, pool="process", token=self.token,
+        self.ctx.runner.submit(sha256_file, path, self.token, token=self.token,
                                on_done=self.hash_label.setText, on_error=lambda e: self.hash_label.setText(str(e)))
 
 
@@ -221,6 +220,8 @@ class _AccessPage(QWidget):
         self.layout_ = QVBoxLayout(self)
         self.layout_.setSpacing(8)
         self._filling = False
+        self.boxes: Dict[int, QCheckBox] = {}                 # bit -> its box
+        self.was: Dict[int, Qt.CheckState] = {}               # ...and how that was
         self.build()
         self.inside = QCheckBox("Also for everything in the folder" if len(self.folders) == 1 else
                                 "Also for everything in the folders", self)
@@ -248,6 +249,30 @@ class _AccessPage(QWidget):
     def apply(self) -> None:
         raise NotImplementedError
 
+    def fill_boxes(self, having: List[int]) -> None:
+        """``having``: the bits each of the items has. What only some of them have is ticked by half."""
+        for bit, box in self.boxes.items():
+            count = sum(1 for bits in having if bits & bit)
+            state = Qt.CheckState.Checked if count == len(having) else Qt.CheckState.PartiallyChecked if count else \
+                Qt.CheckState.Unchecked
+            box.setTristate(state == Qt.CheckState.PartiallyChecked)
+            box.setCheckState(state)
+            self.was[bit] = state
+
+    def changed_boxes(self, also: int = 0) -> Tuple[int, int]:
+        """(bits to give, bits to take). With everything in the folder: also what is as it was here, but may be different
+        there - of the bits that are to be taken, only those in ``also``."""
+        on = off = 0
+        for bit, box in self.boxes.items():
+            state = box.checkState()
+            if state == Qt.CheckState.PartiallyChecked or (state == self.was.get(bit) and not self.inside.isChecked()):
+                continue
+            if state == Qt.CheckState.Checked:
+                on |= bit
+            elif state != self.was.get(bit) or bit & also:
+                off |= bit
+        return on, off
+
     def touched(self) -> None:
         if not self._filling:
             self.changed.emit(self.isEnabled() and self.has_changes())
@@ -255,7 +280,7 @@ class _AccessPage(QWidget):
     def failed(self, exc: BaseException) -> None:
         self.setEnabled(False)
         self.note.setEnabled(True)
-        self.note.setText(f"The permissions can't be read: {getattr(exc, 'strerror', None) or exc}")
+        self.note.setText(f"The permissions can't be read: {reason(exc)}")
 
     def busy(self, on: bool) -> None:
         self.setEnabled(not on)
@@ -297,7 +322,6 @@ class PosixPage(_AccessPage):
             head = QLabel(title, self, objectName="UtilitySection")
             head.setToolTip(tip)
             grid.addWidget(head, 0, column, Qt.AlignmentFlag.AlignHCenter)
-        self.boxes: Dict[int, QCheckBox] = {}
         for row, (who, shift) in enumerate(self.ROWS, start=1):
             grid.addWidget(QLabel(who, self), row, 0)
             for column, bit in enumerate((4, 2, 1), start=1):
@@ -330,7 +354,6 @@ class PosixPage(_AccessPage):
         self.rules = WrapLabel("", self)
         self.rules.hide()
         self.layout_.addWidget(self.rules)
-        self.was: Dict[int, Qt.CheckState] = {}
         self.was_names: Tuple[str, str] = ("", "")
 
     def _box(self, label: str) -> QCheckBox:
@@ -358,13 +381,7 @@ class PosixPage(_AccessPage):
             return
         self._filling = True
         self.found = found
-        for bit, box in self.boxes.items():
-            having = sum(1 for a in found if a.mode & bit)
-            state = Qt.CheckState.Checked if having == len(found) else Qt.CheckState.PartiallyChecked if having else \
-                Qt.CheckState.Unchecked
-            box.setTristate(state == Qt.CheckState.PartiallyChecked)
-            box.setCheckState(state)
-            self.was[bit] = state
+        self.fill_boxes([a.mode for a in found])
         owners, group_names = {a.owner for a in found}, {a.group for a in found}
         self.was_names = (owners.pop() if len(owners) == 1 else "", group_names.pop() if len(group_names) == 1 else "")
         for box, name in zip((self.owner, self.group), self.was_names):
@@ -415,15 +432,7 @@ class PosixPage(_AccessPage):
     # -- changing --------------------------------------------------------------------------
     def change(self) -> perm.Change:
         """What differs from what was there. ValueError: nobody is called that."""
-        on = off = 0
-        for bit, box in self.boxes.items():
-            state = box.checkState()
-            if state == Qt.CheckState.PartiallyChecked or (state == self.was.get(bit) and not self.inside.isChecked()):
-                continue
-            if state == Qt.CheckState.Checked:
-                on |= bit
-            elif state != self.was.get(bit) or not bit & perm.SPECIAL:
-                off |= bit
+        on, off = self.changed_boxes(also=~perm.SPECIAL)
         uid = gid = -1
         owner, group = self.owner.currentText().strip(), self.group.currentText().strip()
         if owner and (owner != self.was_names[0]):
@@ -482,7 +491,6 @@ class WindowsPage(_AccessPage):
 
     def build(self) -> None:
         row = QGridLayout()
-        self.boxes: Dict[int, QCheckBox] = {}
         for n, (bit, label) in enumerate(self.ATTRIBUTES):
             box = self.boxes[bit] = QCheckBox(label, self)
             box.stateChanged.connect(lambda *_: self.touched())
@@ -526,7 +534,6 @@ class WindowsPage(_AccessPage):
         self.inherit.stateChanged.connect(lambda *_: self.touched())
         self.layout_.addWidget(self.inherit)
         self.pending: List[Tuple[str, str, str]] = []
-        self.was: Dict[int, Qt.CheckState] = {}
         self.found: List[perm.WindowsAccess] = []
 
     def read(self) -> None:
@@ -539,13 +546,7 @@ class WindowsPage(_AccessPage):
             return
         self._filling = True
         self.found, self.pending = found, []
-        for bit, box in self.boxes.items():
-            having = sum(1 for a in found if a.attributes & bit)
-            state = Qt.CheckState.Checked if having == len(found) else Qt.CheckState.PartiallyChecked if having else \
-                Qt.CheckState.Unchecked
-            box.setTristate(state == Qt.CheckState.PartiallyChecked)
-            box.setCheckState(state)
-            self.was[bit] = state
+        self.fill_boxes([a.attributes for a in found])
         owners = {a.owner_name for a in found}
         self.owner.setText(owners.pop() if len(owners) == 1 else "")
         self.owner.setPlaceholderText("different ones")
@@ -618,15 +619,7 @@ class WindowsPage(_AccessPage):
             self.touched()
 
     def change(self) -> perm.WindowsChange:
-        on = off = 0
-        for bit, box in self.boxes.items():
-            state = box.checkState()
-            if state == Qt.CheckState.PartiallyChecked or (state == self.was.get(bit) and not self.inside.isChecked()):
-                continue
-            if state == Qt.CheckState.Checked:
-                on |= bit
-            elif state != self.was.get(bit):
-                off |= bit
+        on, off = self.changed_boxes()
         owner = self.owner.text().strip()
         one = len(self.found) == 1
         inherit = self.inherit.isChecked() if one and self.inherit.isChecked() != self.found[0].inherits else None

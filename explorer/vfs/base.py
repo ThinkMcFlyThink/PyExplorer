@@ -32,6 +32,9 @@ class FileSystem:
     can_watch = False      # cheap to poll for changes?
     can_trash = False      # supports "move to recycle bin"?
     read_only = False      # True: nothing can be created, renamed or deleted here (inside an archive)
+    can_seek = True        # what open_read gives can jump around in the file (FTP's can't)
+    open_via_temp = False  # True: programs get a temporary copy of a file here (services/remote_open.py)
+    conn: dict = {}        # a server: how it is reached ("host", "user"...)
 
     # -- listing -----------------------------------------------------------
     def list_dir(self, path: str) -> Iterator[FileEntry]:

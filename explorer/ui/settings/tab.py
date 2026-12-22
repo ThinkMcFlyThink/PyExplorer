@@ -51,8 +51,8 @@ class SettingRow(QFrame):
     """One setting: its name and explanation on the left, its editor and ↺ on the right."""
 
     def __init__(self, tab: "SettingsTab", page: schema.Page, group: schema.Group, setting: schema.Setting,
-                 first: bool) -> None:
-        super().__init__(objectName="SettingRow")
+                 first: bool, parent: QWidget) -> None:
+        super().__init__(parent, objectName="SettingRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setProperty("first", first)
         self.tab, self.page, self.group, self.setting = tab, page, group, setting
@@ -133,7 +133,7 @@ class SettingsPage(QWidget):
     """A page: its title, its groups (each a card of rows), and maybe a custom editor."""
 
     def __init__(self, tab: "SettingsTab", page: schema.Page) -> None:
-        super().__init__(objectName="SettingsPage")
+        super().__init__(tab.column.parentWidget(), objectName="SettingsPage")
         self.tab, self.page = tab, page
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -157,7 +157,7 @@ class SettingsPage(QWidget):
             rows_box.setSpacing(0)
             rows = []
             for n, setting in enumerate(group.settings):
-                row = SettingRow(tab, page, group, setting, first=(n == 0))
+                row = SettingRow(tab, page, group, setting, first=(n == 0), parent=card)
                 rows_box.addWidget(row)
                 rows.append(row)
                 if setting.key:
@@ -218,6 +218,7 @@ class SettingsTab(UtilityTab):
     KIND = "settings"
     TITLE = "Settings"
     SHAPE = "settings"
+    _measured = False                  # the list of pages: once the theme has reached it
 
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
         self.rows: Dict[str, SettingRow] = {}
@@ -376,7 +377,7 @@ class SettingsTab(UtilityTab):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not getattr(self, "_measured", False):
+        if not self._measured:
             # Qt measured the page list's rows before the theme's padding reached it.
             self._measured = True
             self.nav.doItemsLayout()

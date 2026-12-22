@@ -64,7 +64,7 @@ def folders_on_show(ctx) -> List[str]:
     out = []
     for panel in ctx.main.panel_area.panels:
         tab = panel.active_tab
-        if tab is not None and hasattr(tab, "set_changes_only") and tab.isVisible():
+        if tab is not None and not tab.is_utility and tab.isVisible():
             out.append(tab.path)
             out += tab.qmodel.loaded_folders()                 # (opened in the tree)
     return out

@@ -6,8 +6,8 @@ ONE model serves all four views:
   * Tree view turns on ``tree_enabled``: folders then report children, which
     are loaded in the background the first time a folder is expanded.
 
-The model never reads the disk and never sorts. The tab gives it a finished,
-sorted, filtered list (``set_entries``) and a ``loader`` for sub-folders. It
+The model never reads the disk and never sorts. The tab gives it the finished
+rows (``set_rows``: core/folder_model.py) and a ``loader`` for sub-folders. It
 also never renames or moves files itself: it calls handlers the tab provides.
 
 How rows are addressed (the technical bit)
@@ -29,20 +29,22 @@ from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, Qt
 from PySide6.QtGui import QColor
 
 from ...core import cloud
-from ...core.fileinfo import FileEntry
+from ...core.fileinfo import FileEntry, same_files
+from ...core.folder_model import Listing, Rows
 from ...core.formatting import human_size, human_time
 from ...core.grouping import is_heading
 from ...core.paths import outermost
+from ..system_clipboard import INTERNAL_MIME, paths_to_mime
 
 ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1          # data(index, ENTRY_ROLE) -> FileEntry
 PATH_ROLE = Qt.ItemDataRole.UserRole + 2
-INTERNAL_MIME = "application/x-pyexplorer-paths"
 
 COLUMN_TITLES = {"name": "Name", "badges": "Badges", "size": "Size", "type": "Type", "modified": "Modified",
                  "status": "Status", "location": "Location", "match": "Matching line",
                  "origin": "Original folder", "deleted": "Deleted", "tags": "Tags"}
 
 R = Qt.ItemDataRole
+_NOWHERE = QModelIndex()
 
 
 class _Group:
@@ -55,34 +57,6 @@ class _Group:
         self.parent_row = parent_row
 
 
-def paths_to_mime(paths: List[str]) -> QMimeData:
-    """Drag data: our own list of paths + standard file URLs other apps understand.
-
-    No plain text, as with Explorer, Finder and Dolphin: an app that is offered text
-    takes it, so an email client pasted the file's PATH into the message instead of
-    attaching the file. (Windows: the URLs become CF_HDROP, the format mail apps attach.)"""
-    from ..system_clipboard import url_of
-    if any(p.startswith("archive://") for p in paths):
-        from ..archive_mime import ArchiveMime          # inside a zip: real files, made when an app asks
-        return ArchiveMime(paths, INTERNAL_MIME)
-    mime = QMimeData()
-    mime.setData(INTERNAL_MIME, "\n".join(paths).encode("utf-8"))
-    mime.setUrls([url_of(p) for p in paths])
-    return mime
-
-
-def paths_from_mime(mime: QMimeData) -> List[str]:
-    if mime.hasFormat(INTERNAL_MIME):
-        return [p for p in bytes(mime.data(INTERNAL_MIME)).decode("utf-8").split("\n") if p]
-    out = []
-    for url in mime.urls():
-        if url.isLocalFile():
-            out.append(url.toLocalFile())
-        elif url.scheme() in ("sftp", "ftp", "ftps"):
-            out.append(url.toString())
-    return out
-
-
 class FileModel(QAbstractItemModel):
     def __init__(self, ctx, parent=None) -> None:
         super().__init__(parent)
@@ -92,14 +66,15 @@ class FileModel(QAbstractItemModel):
         self.shows_columns = False        # set by the view: Details / Tree show columns (see badge_overlays)
         self.shows_git = False            # set by a folder tab: marks on what Git says has changed
         self.thumbnail_size = 0           # >0: thumbnails at this size, for files that have one (ui/thumbnails/)
-        self.loader: Optional[Callable[[str, Callable[[List[FileEntry]], None]], None]] = None
-        self.prepare: Callable[[List[FileEntry]], List[FileEntry]] = lambda entries: entries
+        self.loader: Optional[Callable[[str, Callable[[Listing], None]], None]] = None      # reads a sub-folder
+        self.prepare: Callable[[str, Listing], Listing] = lambda folder, listing: listing      # ...as it is wanted now
         self.rename_handler: Optional[Callable[[FileEntry, str], None]] = None
-        self._top: List[FileEntry] = []
+        self.rows = Rows([])                         # the top level
+        self._top: List[FileEntry] = self.rows.entries
         self.headings: Sequence[int] = ()            # the rows of the top level that are headings
         self.heading_rows: frozenset = frozenset()
         self._cloud_roots: Dict[str, object] = {}    # folder -> CloudRoot (or None), cached lookups
-        self._children: Dict[str, List[FileEntry]] = {}   # raw loaded children, by folder path
+        self._children: Dict[str, Listing] = {}      # the sub-folders that have been read, by path
         self._loading: set = set()
         self._reset_lookups()
 
@@ -109,17 +84,20 @@ class FileModel(QAbstractItemModel):
     def _reset_lookups(self) -> None:
         self._groups: Dict[int, _Group] = {}
         self._group_of_path: Dict[str, int] = {}
-        self._rows: Optional[Dict[str, Tuple[int, int]]] = None   # path -> (gid, row), built on demand
+        self._places: Dict[str, Tuple[int, int]] = {}             # path -> (gid, row) in the groups
         self._flag_cache: List[Optional[list]] = [None, None]    # [other columns, Name column]
         self._next_gid = 1
 
-    def set_entries(self, entries: List[FileEntry], headings: Sequence[int] = ()) -> None:
+    def set_rows(self, rows: Rows) -> None:
         self.beginResetModel()
-        self._top = entries
-        self.headings, self.heading_rows = headings, frozenset(headings)
+        self.rows, self._top = rows, rows.entries
+        self.headings, self.heading_rows = rows.headings, frozenset(rows.headings)
         self._cloud_roots.clear()
         self._reset_lookups()
         self.endResetModel()
+
+    def set_entries(self, entries: List[FileEntry]) -> None:
+        self.set_rows(Rows(entries))
 
     def _top_flags(self, column0: bool):
         """The top-level rows' flags, each worked out when Qt first asks for it and kept until
@@ -181,29 +159,39 @@ class FileModel(QAbstractItemModel):
         group = self._groups.get(gid)
         return group.entries if group is not None else None
 
-    def _build_rows(self) -> Dict[str, Tuple[int, int]]:
-        if self._rows is None:
-            rows = {e.path: (0, i) for i, e in enumerate(self._top)}
-            for gid, g in self._groups.items():
-                for i, e in enumerate(g.entries):
-                    rows[e.path] = (gid, i)
-            self._rows = rows
-        return self._rows
-
-    def index_for_path(self, path: str, column: int = 0) -> QModelIndex:
-        found = self._build_rows().get(path)
-        if found is None and self.tree_enabled:
+    def _place_of(self, path: str) -> Optional[Tuple[int, int]]:
+        """(group, row) of ``path``, None if it isn't here."""
+        row = self.rows.find(path)
+        if row is not None:
+            return 0, row
+        if self.tree_enabled and path not in self._places:
             # Maybe it is inside a loaded sub-folder whose group isn't built yet.
             parent_path = self._parent_path(path)
             if parent_path and parent_path != path and parent_path in self._children:
                 parent = self.index_for_path(parent_path)
                 if parent.isValid():
-                    self.rowCount(parent)            # builds the group
-                    found = self._build_rows().get(path)
-        if found is None:
-            return QModelIndex()
-        gid, row = found
+                    self._group_for(parent)
+        return self._places.get(path)
+
+    def index_for_path(self, path: str, column: int = 0) -> QModelIndex:
+        found = self._place_of(path)
+        return QModelIndex() if found is None else self.createIndex(found[1], column, found[0])
+
+    def places_of(self, paths) -> List[Tuple[int, int]]:
+        """(group, row) of each of these that is here, in order: thousands of them at once, without an index for each."""
+        if self.tree_enabled and self._children or len(paths) < 20:
+            return sorted(place for place in map(self._place_of, paths) if place is not None)
+        return [(0, row) for row in self.rows.find_all(paths)]
+
+    def index_at(self, gid: int, row: int, column: int = 0) -> QModelIndex:
         return self.createIndex(row, column, gid)
+
+    def depth(self, gid: int) -> int:
+        """How many folders deep a group is: 0 for the top level."""
+        deep = 0
+        while gid:
+            gid, deep = self._groups[gid].parent_gid, deep + 1
+        return deep
 
     def _parent_path(self, path: str) -> Optional[str]:
         try:
@@ -233,13 +221,9 @@ class FileModel(QAbstractItemModel):
         return self.createIndex(row, column, gid)
 
     def parent(self, index: QModelIndex = QModelIndex()) -> QModelIndex:  # noqa: A003
-        if not index.isValid():
-            return QModelIndex()
-        gid = index.internalId()
-        group = self._groups.get(gid)
-        if gid == 0 or group is None:
-            return QModelIndex()
-        return self.createIndex(group.parent_row, 0, group.parent_gid)
+        # (Qt asks this for each block of a selection, several times: the top level's answer comes at once.)
+        group = self._groups.get(index.internalId()) if self._groups else None
+        return self.createIndex(group.parent_row, 0, group.parent_gid) if group is not None else _NOWHERE
 
     def _group_for(self, parent: QModelIndex) -> Optional[int]:
         """Group id holding the children of ``parent`` (created on first use)."""
@@ -250,10 +234,12 @@ class FileModel(QAbstractItemModel):
         if gid is None:
             gid = self._next_gid
             self._next_gid += 1
-            parent_gid = parent.internalId()
-            self._groups[gid] = _Group(entry.path, self.prepare(self._children[entry.path]), parent_gid, parent.row())
+            listing = self._children[entry.path] = self.prepare(entry.path, self._children[entry.path])
+            entries = listing.visible
+            self._groups[gid] = _Group(entry.path, entries, parent.internalId(), parent.row())
             self._group_of_path[entry.path] = gid
-            self._rows = None
+            for row, e in enumerate(entries):
+                self._places[e.path] = gid, row
         return gid
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -291,27 +277,28 @@ class FileModel(QAbstractItemModel):
             return
         path = entry.path
         self._loading.add(path)
-        self.loader(path, lambda entries, p=path: self.set_children(p, entries))
+        self.loader(path, lambda listing, p=path: self.set_children(p, listing))
 
-    def set_children(self, path: str, entries: Optional[List[FileEntry]]) -> None:
+    def set_children(self, path: str, listing: Listing) -> None:
         """A sub-folder's contents arrived (or changed)."""
         self._loading.discard(path)
-        entries = list(entries or [])
         if path in self._children:
+            if same_files(self._children[path].entries, listing.entries):
+                return
             # Already shown: simplest correct update is a reset (views keep their state, see views/base.py).
-            self._children[path] = entries
-            self.set_entries(self._top, self.headings)
+            self._children[path] = listing
+            self.set_rows(self.rows)
             return
         parent = self.index_for_path(path)
         if not parent.isValid():
-            self._children[path] = entries
+            self._children[path] = listing
             return
-        prepared = self.prepare(entries)
-        if prepared:
-            self.beginInsertRows(parent, 0, len(prepared) - 1)
-        self._children[path] = entries
+        listing = self.prepare(path, listing)
+        if listing.visible:
+            self.beginInsertRows(parent, 0, len(listing.visible) - 1)
+        self._children[path] = listing
         self._group_for(parent)
-        if prepared:
+        if listing.visible:
             self.endInsertRows()
         else:
             self.dataChanged.emit(parent, parent)     # arrow disappears for an empty folder
@@ -322,7 +309,7 @@ class FileModel(QAbstractItemModel):
             return
         for p in ([path] if path else list(self._children)):
             if p in self._children:
-                self.loader(p, lambda entries, p=p: self.set_children(p, entries))
+                self.loader(p, lambda listing, p=p: self.set_children(p, listing))
 
     # ==================================================================
     # Cloud state (OneDrive etc.) - see core/cloud.py
@@ -361,15 +348,9 @@ class FileModel(QAbstractItemModel):
     def cell(self, index: QModelIndex):
         """(entry, text, icon or None, dimmed) for a cell, in one call - what the views draw.
         (data() is asked ~7 times per cell per repaint; FileDelegate asks this once.)"""
-        if index.internalId() == 0:
-            row, top = index.row(), self._top
-            if row >= len(top):
-                return None
-            entry = top[row]
-        else:
-            entry = self.entry(index)
-            if entry is None:
-                return None
+        entry = self.entry(index)
+        if entry is None:
+            return None
         col = self.columns[index.column()]
         return (entry, self._display(entry, col) or "", self._decoration(entry) if col == "name" else None,
                 self._ink(entry, col))
@@ -475,15 +456,9 @@ class FileModel(QAbstractItemModel):
         # we never answer (font, background, check state...): leave those at once.
         if role not in _ANSWERED_ROLES:
             return None
-        if index.internalId() == 0:                     # top-level row: the common case, no lookups
-            row, top = index.row(), self._top
-            if row >= len(top):
-                return None
-            entry = top[row]
-        else:
-            entry = self.entry(index)
-            if entry is None:
-                return None
+        entry = self.entry(index)
+        if entry is None:
+            return None
         col = self.columns[index.column()]
         if role == _DISPLAY:
             return self._display(entry, col)

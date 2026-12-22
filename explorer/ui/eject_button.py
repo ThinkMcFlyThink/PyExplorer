@@ -9,11 +9,13 @@ mounted have no button and a dimmed name.
     rect = corner_rect(item_rect, side)                       # Icons view: top-right corner
     paint(painter, rect, palette, hovered, selected)
     text = elide_before(text, text_rect, rect, font_metrics)   # the name stops before the button
+    class List(EjectButtons, QListView)                       # the mouse on them
 
-Only geometry and drawing live here; the views decide which rows get a button
-(the drive's Device.can_unmount) and what a click does (commands.press_eject_button).
+Which rows get a button (the drive's Device.can_unmount) is for the views to say.
 """
 from __future__ import annotations
+
+from typing import Optional
 
 from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
@@ -22,6 +24,32 @@ from . import symbols
 
 MARGIN = 6          # from the row's right edge
 GAP = 4             # between the name and the button
+
+
+class EjectButtons:
+    """For a list with such buttons: which one is under the mouse, and a click on one. Its mouse handlers call this."""
+    _eject_hover: Optional[str] = None           # the drive whose button is under the mouse
+    _eject_pressed = False                       # a click on one: its release is ours too
+
+    def _eject_at(self, pos) -> Optional[str]:
+        """Path of the drive whose button is at ``pos`` (viewport coordinates)."""
+        raise NotImplementedError
+
+    def _eject_over(self, path: Optional[str]) -> None:
+        """The mouse is over the button of ``path`` now (None: over no button)."""
+        if path != self._eject_hover:
+            self._eject_hover = path
+            self.viewport().update()
+
+    def _eject_press(self, event) -> bool:
+        """Was that press on a button? Then it isn't passed to Qt: no selection, no "open" on release."""
+        path = self._eject_at(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
+        if not path:
+            return False
+        self._eject_pressed = True
+        self.ctx.commands.press_eject_button(path)
+        event.accept()
+        return True
 
 
 def side_for(fm: QFontMetrics) -> int:

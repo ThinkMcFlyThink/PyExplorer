@@ -6,7 +6,8 @@ they are all still there and still the same. No Qt.
     work_out(fs, rows, algorithm, ...)     each Row gets its digest (several at a time, as the disk likes it)
     write_list(path, rows, algorithm)      "photos.sha256": the format of sha256sum and md5sum, which can check it too
     read_list(path) -> Listed              that format, BSD's ("SHA256 (a.txt) = ...") and .sfv
-    verify(fs, path, ...) -> Check         each file in the list: same, changed, missing - and what isn't in the list
+    verify(fs, files, ...)                 each file in the list: is it still the same?
+    not_listed(fs, path, files, ...)       what is there and isn't in the list
     is_list(name)                          "x.sha256", "SHA256SUMS", "md5sums.txt"...
 
 A list may come from anywhere. The names in it are only looked up below the folder the list is in, and only ordinary
@@ -24,9 +25,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
+from ..core.formatting import reason
 from ..core.paths import is_inside
 from ..core.tasks import Cancelled
 from .disk_kind import AT_ONCE, SERVER, disk_of
+from .hashing import read_into
 from .walker import parallel_walk
 
 
@@ -48,7 +51,6 @@ _LIST_NAME = re.compile(r"^(?:.*[-_.])?(md5|sha1|sha224|sha256|sha384|sha512|b2|
 _HASH = re.compile(r"^[0-9a-fA-F]{8,128}$")
 _LINE = re.compile(r"^(\\?)([0-9a-fA-F]{32,128}) [ *](.+)$")
 _BSD = re.compile(r"^(\\?)([A-Za-z0-9-]+) ?\((.+)\) ?= ?([0-9a-fA-F]{8,128})$")
-CHUNK = 1024 * 1024
 MAX_LIST = 200 * 1024 * 1024                                              # bytes: nobody's list is longer
 
 WAITING, READING, DONE, SAME, CHANGED, MISSING, UNREAD, EXTRA, OUTSIDE = \
@@ -116,7 +118,7 @@ def algorithm_for(digits: int) -> str:
 # ======================================================================
 def gather(fs, paths: Sequence[str], token, hidden: bool = True, progress: Callable[[int], None] = lambda n: None) -> Files:
     """All files in ``paths`` (folders with everything in them), in the order people would list them."""
-    from ..core.sorting import natural_key
+    from ..core.sorting import in_steps, natural_key
     single = len(paths) == 1 and fs.is_dir(paths[0])
     base = paths[0] if single else fs.parent(paths[0]) or paths[0]
     out, seen = Files(base), [0]
@@ -141,7 +143,7 @@ def gather(fs, paths: Sequence[str], token, hidden: bool = True, progress: Calla
             token.check()
         else:
             add(fs.stat(path))
-    out.rows.sort(key=lambda r: [natural_key(part) for part in r.name.split("/")])
+    out.rows = in_steps(out.rows, lambda r: [natural_key(part) for part in r.name.split("/")], token.check)[1]
     return out
 
 
@@ -162,30 +164,29 @@ def work_out(fs, rows: Iterable[Row], algorithm: str, token, pause=None, read: C
             if fs.is_local and not stat_mod.S_ISREG(os.stat(row.path).st_mode):
                 raise OSError("It isn't an ordinary file")
             h = hasher(algorithm)
-            with fs.open_read(row.path) as fh:
-                while True:
-                    token.check()
-                    if pause is not None:
-                        pause.wait()
-                    block = fh.read(CHUNK)
-                    if not block:
-                        break
-                    h.update(block)
-                    read(len(block))
+            read_into(h, row.path, token, read, pause, fs.open_read)
             row.digest, row.state = h.hexdigest(), DONE
         except Cancelled:
             row.state = WAITING
             raise
         except OSError as exc:
-            row.state, row.error = UNREAD, exc.strerror or str(exc)
+            row.state, row.error = UNREAD, reason(exc)
         settle(row)
 
-    pool = ThreadPoolExecutor(at_once, thread_name_prefix="px-checksum")
-    try:
-        for future in [pool.submit(one, row) for row in rows]:
+    left = iter(rows)                            # (each thread takes the next one from it)
+
+    def some() -> None:
+        try:
+            for row in left:
+                one(row)
+        except BaseException:
+            for row in left:                     # (nobody goes on)
+                pass
+            raise
+
+    with ThreadPoolExecutor(at_once, thread_name_prefix="px-checksum") as pool:
+        for future in [pool.submit(some) for _ in range(min(at_once, len(rows)))]:
             future.result()
-    finally:
-        pool.shutdown(cancel_futures=True)
 
 
 # ======================================================================
@@ -324,7 +325,7 @@ def rows_of(fs, path: str, listed: Listed, outside: bool = False) -> Files:
     return out
 
 
-def verify(fs, path: str, files: Files, algorithm: str, token, pause=None, read: Callable[[int], None] = lambda n: None) -> None:
+def verify(fs, files: Files, algorithm: str, token, pause=None, read: Callable[[int], None] = lambda n: None) -> None:
     """Every row that is there is read and compared."""
     def settle(row: Row) -> None:
         if row.state == DONE:

@@ -32,8 +32,7 @@ from ..core import gestures
 from ..core.events import Topics
 from ..core.platform_info import home
 from . import symbols, utility
-from .utility.window import IN_PLACE
-from .models.file_model import INTERNAL_MIME
+from .system_clipboard import INTERNAL_MIME
 from .tab import BrowserTab
 from .tab_container import TabContainer
 
@@ -158,15 +157,7 @@ class TabBar(QTabBar):
         elif hovered:
             painter.fillRect(rect, QColor(pal.get("chrome_hover", "#303030")))
         accent = QColor(pal.get("accent", "#3d8ee8"))
-        if getattr(page, "is_utility", False):
-            tint = QColor(accent)
-            tint.setAlphaF(0.22 if current else 0.13)
-            painter.fillRect(rect, tint)
-            progress = getattr(page, "progress", None)
-            if progress is not None:
-                done = QColor(accent)
-                done.setAlphaF(0.38)
-                painter.fillRect(QRect(rect.left(), rect.top(), int(rect.width() * progress), rect.height()), done)
+        self._tint_tool(painter, page, rect, current, accent)
         if current and panel.property("active"):    # the marker on the side facing the page
             bar = 3
             x = rect.right() - bar + 1 if self.vertical != "right" else rect.left()
@@ -248,6 +239,27 @@ class TabBar(QTabBar):
             painter.fillRect(QRect(max(0, edge - 2), 0, 4, self.height()), accent)
         painter.end()
 
+    @staticmethod
+    def _tint_tool(painter: QPainter, page, rect: QRect, current: bool, accent: QColor, side: str = "") -> None:
+        """A utility's tab stands out, and fills up while the tool is at work (Transfers, while copying). ``side``: the
+        tab is turned on its side."""
+        if page is None or not page.is_utility:
+            return
+        colour = QColor(accent)
+        colour.setAlphaF(0.22 if current else 0.13)
+        painter.fillRect(rect, colour)
+        if page.progress is None:
+            return
+        colour.setAlphaF(0.38)
+        done = QRect(rect)
+        if side:
+            done.setHeight(int(rect.height() * page.progress))
+            if side == "left":                               # (the text reads upwards: it fills upwards)
+                done.moveBottom(rect.bottom())
+        else:
+            done.setWidth(int(rect.width() * page.progress))
+        painter.fillRect(done, colour)
+
     def paint_extras(self, painter: QPainter, index: int, rect: QRect) -> None:
         """Our additions to tab ``index``, drawn in ``rect``: utility tint (and progress
         shading), and the accent line if it is the current tab of the active panel."""
@@ -257,23 +269,7 @@ class TabBar(QTabBar):
         accent = QColor(theme.palette.get("accent", "#3d8ee8"))
         current = index == self.currentIndex()
         side = self.vertical                                 # tabs turned on their side: so is all of this
-        if getattr(page, "is_utility", False):
-            tint = QColor(accent)
-            tint.setAlphaF(0.22 if current else 0.13)
-            painter.fillRect(rect.adjusted(0, 0, 0, -1) if side else rect.adjusted(0, 0, -1, 0), tint)
-            progress = getattr(page, "progress", None)       # e.g. the Transfers tab while copying
-            if progress is not None:
-                done = QColor(accent)
-                done.setAlphaF(0.38)
-                if side == "left":                           # (the text reads upwards: it fills upwards)
-                    h = int((rect.height() - 1) * progress)
-                    painter.fillRect(QRect(rect.left(), rect.bottom() - h, rect.width(), h), done)
-                elif side == "right":
-                    painter.fillRect(QRect(rect.left(), rect.top(), rect.width(),
-                                           int((rect.height() - 1) * progress)), done)
-                else:
-                    painter.fillRect(QRect(rect.left(), rect.top(), int((rect.width() - 1) * progress),
-                                           rect.height()), done)
+        self._tint_tool(painter, page, rect.adjusted(0, 0, 0, -1) if side else rect.adjusted(0, 0, -1, 0), current, accent, side)
         # The "system" theme marks the active side of a split differently (a line along the panel's top).
         if current and theme.name != "system" and panel.property("active"):     # see set_highlight
             line = self.ACTIVE_LINE                          # along the tab's outer edge
@@ -654,6 +650,10 @@ class FilePanel(QFrame):
         event.acceptProposedAction()
 
     # -- tab management --------------------------------------------------------
+    @property
+    def home(self) -> QWidget:
+        return self.tab_widget.home
+
     def open_tab(self, path: Optional[str] = None, state: Optional[dict] = None,
                  activate: bool = True, index: Optional[int] = None) -> BrowserTab:
         if state is None:
@@ -663,8 +663,6 @@ class FilePanel(QFrame):
                 path = current.current_folder if same and current and current.current_folder else home()
             state = {"path": path}
         if utility.is_utility_state(state):
-            if state["utility"] in IN_PLACE and self.ctx.utilities is not None:      # (never a tab)
-                return self.ctx.utilities.open_window(state["utility"], state, activate)
             tab = utility.create(state["utility"], self, self.ctx, state)
         else:
             tab = BrowserTab(self, self.ctx, state)
@@ -716,9 +714,13 @@ class FilePanel(QFrame):
         self.tab_widget.removeTab(index)
         tab.shutdown()
         tab.deleteLater()
+        self._never_empty()
+
+    def _never_empty(self) -> None:
+        """The last tab went: a split side closes, the only one gets a new tab."""
         if self.tab_widget.count() == 0:
             if self.area.is_split:
-                self.area.remove_panel(self)      # last tab of a split side closes that side
+                self.area.remove_panel(self)
             else:
                 self.open_tab(home())
 
@@ -751,11 +753,7 @@ class FilePanel(QFrame):
         other.add_existing(tab, activate=True, index=at)
         other.set_active_panel(force_event=True)
         tab.focus_view()
-        if self.tab_widget.count() == 0:
-            if self.area.is_split:
-                self.area.remove_panel(self)
-            else:
-                self.open_tab(home())
+        self._never_empty()
 
     # -- notifications from tabs ---------------------------------------------
     def tab_updated(self, tab: BrowserTab) -> None:

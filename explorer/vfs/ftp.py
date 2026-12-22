@@ -79,6 +79,8 @@ class _TransferStream:
 
 
 class FTPFileSystem(RemoteFileSystem):
+    can_seek = False
+
     def __init__(self, prefix: str, conn: dict, credentials: CredentialsProvider) -> None:
         super().__init__(prefix, conn)
         self.scheme = conn.get("protocol", "ftp")

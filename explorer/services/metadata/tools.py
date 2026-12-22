@@ -35,10 +35,7 @@ def _drain(stream, keep: int, into: List[bytes]) -> None:
     """Read ``stream`` to its end, keeping its first ``keep`` bytes (a thread: a pipe that
     nobody empties would stop the program when it fills)."""
     kept = 0
-    while True:
-        chunk = stream.read(65536)
-        if not chunk:
-            break
+    while chunk := stream.read(65536):
         if kept < keep:
             into.append(chunk[:keep - kept])
             kept += len(into[-1])

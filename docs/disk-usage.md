@@ -17,9 +17,9 @@ counts twice), staying on that drive - and shows:
   files, coloured by kind of file. It shows the folder selected in the tree; click a block to select
   it, double-click a folder to go into it, ▲ to go back up.
 
-Right-click anything to open it, show it in its folder, rescan a folder or delete it: the totals
-follow straight away. *Change folder…* and *Rescan* are at the top. It opens in a window of its own
-(or as a tab: its button).
+Right-click anything for the menu every file has, to open it, delete it or [send it](send-to.md) to another utility, and
+to rescan a folder. The totals follow straight away, and what you had opened in the tree stays open.
+*Change folder…* and *Rescan* are at the top. It opens in a window of its own (or as a tab: its button).
 
 **Shared with Search.** Disk usage reads through the [search index](search.md), so
 nothing is read twice:

@@ -179,7 +179,7 @@ class DropRules:
             if op != "copy" and self.all_in(dest):
                 return Plan(None)
             return Plan(op if op != "auto" else "move" if same else "copy")       # (moved inside it; else copied into it)
-        if any(getattr(self._vfs.resolve(f), "read_only", False) for f in self._folders.values()):
+        if any(self._vfs.resolve(f).read_only for f in self._folders.values()):
             if op != "move" or any(self._closed(f) for f in self._folders.values()):
                 op = "copy"                                     # out of an archive: copied, unless you ask to move
         if op == "copy":
@@ -193,10 +193,7 @@ class DropRules:
         return Plan("move" if self._one_volume(dest) else "copy")
 
     def _closed(self, folder: str) -> str:
-        fs = self._vfs.resolve(folder)
-        if not getattr(fs, "read_only", False):
-            return ""
-        return fs.why_closed(folder) if hasattr(fs, "why_closed") else "Nothing in here can be changed"
+        return self._vfs.resolve(folder).why_closed(folder)
 
     def to_transfer(self, dest: str, op: str) -> List[str]:
         """The items to hand on: without those already in ``dest``, unless a copy of them was asked for."""

@@ -393,7 +393,7 @@ from explorer.services import trash  # noqa: E402
 from explorer.ui import dialogs  # noqa: E402
 from explorer.ui.context_menu import build_background_menu, build_item_menu  # noqa: E402
 from explorer.ui.drag import DropSession  # noqa: E402
-from explorer.ui.models.file_model import paths_to_mime  # noqa: E402
+from explorer.ui.system_clipboard import paths_to_mime  # noqa: E402
 from explorer.vfs.archive import archive_uri  # noqa: E402
 
 

@@ -7,7 +7,8 @@ shows progress up to date.
   panel's button moves it between the two at any time.
 * Shows itself when a transfer takes longer than a moment, or fails (Settings -> Transfers ->
   "Opens by itself"): a file moved to the next folder is done before a window could be read. It
-  never takes the keyboard from what you are doing.
+  never takes the keyboard from what you are doing. A transfer that is shown where it was started
+  (a sync, in the Sync view) only opens it if a file fails and that view isn't open any more.
 * While anything runs, a timer refreshes the panel, the tab's progress
   shading, the window title, and the taskbar/dock progress (ui/taskbar.py) -
   in both window and tab mode.
@@ -19,7 +20,7 @@ shows progress up to date.
 from __future__ import annotations
 
 import time
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from PySide6.QtWidgets import QApplication
 
@@ -39,11 +40,16 @@ class TransferUI(PanelHost):
     def __init__(self, ctx) -> None:
         super().__init__(ctx)
         self._waiting: Dict[str, list] = {}      # id -> [transfer, since when]: running, not shown yet
+        self._elsewhere: Dict[str, Callable[[], bool]] = {}      # id -> is it still being shown where it was started?
         self.taskbar = create_taskbar_progress(ctx.main, windows=lambda: [ctx.main, self.window])
         self._unsub = ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._on_event)
 
     def make_panel(self) -> TransferPanel:
         return TransferPanel(self.ctx)
+
+    def shown_elsewhere(self, transfer: tm.Transfer, there: Callable[[], bool]) -> None:
+        """``transfer``, just started, is shown by whoever started it - as long as ``there()``."""
+        self._elsewhere[transfer.id] = there
 
     def show(self, transfer: Optional[tm.Transfer] = None, activate: bool = True) -> None:
         if transfer is not None:
@@ -56,9 +62,10 @@ class TransferUI(PanelHost):
     def _on_event(self, event: str, transfer: tm.Transfer) -> None:
         if event == "started":
             # Appear, but don't take the keyboard away from what the user is doing (Ctrl+J focuses it).
-            if self.ctx.settings.get("transfers.popup", "long") == "always" or self._on_show():
+            elsewhere = transfer.id in self._elsewhere
+            if self._on_show() or self.ctx.settings.get("transfers.popup", "long") == "always" and not elsewhere:
                 self.show(transfer, activate=False)
-            else:
+            elif not elsewhere:
                 self._waiting[transfer.id] = [transfer, time.monotonic()]
             if not self.timer.isActive():
                 self.timer.start()
@@ -69,8 +76,10 @@ class TransferUI(PanelHost):
                                 not transfer.done_bytes else "The drive is full", [transfer.message])
         elif event == "finished":
             self.ctx.transfer_log.dirty = True
-            if self._waiting.pop(transfer.id, None) is not None and transfer.failed:
+            there = self._elsewhere.pop(transfer.id, None)
+            if transfer.failed and (self._waiting.pop(transfer.id, None) is not None or there is not None and not there()):
                 self.show(transfer, activate=False)          # (what failed, and why)
+            self._waiting.pop(transfer.id, None)
             self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=transfer.outcome() + (" (see Transfers)" if transfer.failed else ""),
                                  level="info" if transfer.ok else "error")
             self._tick()
@@ -102,9 +111,9 @@ class TransferUI(PanelHost):
         active = self.ctx.transfer_log.active() if self.ctx.transfer_log else []
         if not active:
             return None, False, False
-        total = sum(t.total_bytes for t in active)
-        progress = (sum(t.done_bytes for t in active) / total) if total else \
-            sum(t.progress for t in active) / len(active)
+        work = [t.work for t in active]
+        total = sum(all_of_it for _done, all_of_it in work)
+        progress = (sum(done for done, _all in work) / total) if total else sum(t.progress for t in active) / len(active)
         return (max(0.0, min(1.0, progress)), all(t.state == tm.PAUSED for t in active),
                 any(t.failed for t in active))
 

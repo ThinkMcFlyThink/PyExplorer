@@ -26,61 +26,67 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import List, Optional
 
-from PySide6.QtCore import QItemSelectionModel, QModelIndex, QRect, QSize, Qt, QTimer
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QItemSelectionModel, QModelIndex, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QAbstractItemView, QListView, QStyledItemDelegate
+from PySide6.QtWidgets import QAbstractItemView, QListView
 
 from ...core.fileinfo import FileEntry
+from ...core.grid import Grid
 from .. import symbols
 from ..drag import DropSession, has_files
 from ..models.file_model import FileModel
-from .base import FileDelegate, ViewBehaviour
+from .base import ViewBehaviour
+from .delegate import FileDelegate
+from .list_items import ListItems
 
 
-def _chevron(view, painter, option, index) -> None:
+def _chevron(view, painter, r: QRect, index) -> None:
     """A "›" at the end of every folder's row: it opens into the next column."""
-    entry = index.model().entry(index) if hasattr(index.model(), "entry") else None
+    entry = index.model().entry(index)
     if entry is None or not entry.is_dir:
         return
-    side = max(8, min(12, option.rect.height() - 8))
-    r = option.rect
+    side = max(8, min(12, r.height() - 8))
     box = QRectF(r.right() - side - 6, r.top() + (r.height() - side) / 2, side, side)
     colour = QColor(view.ctx.theme.palette.get("fg_dim", "#888888"))
     symbols.draw(painter, box, "chevron-right", colour)
 
 
+class _OneColumn(ListItems):
+    """An item in each line, as wide as the view."""
+
+    def make_grid(self) -> Grid:
+        width = self.viewport().width()
+        row = max(16, width), self.row_height()
+        return Grid(self.model().rowCount(), width, row, row)
+
+    def grid(self) -> Grid:
+        """(While a view is shown for the first time, Qt doesn't tell it that its scroll bar, or the columns beside it, take
+        up room.)"""
+        if self._grid is not None and self._grid.room != self.viewport().width():
+            self._grid = None
+        return super().grid()
+
+
 class _ColumnDelegate(FileDelegate):
-    """The current folder's rows: as everywhere, plus the "›" on folders (the theme leaves room
-    for it: QListView#ColumnsMain::item has padding on the right)."""
+    """Every column's rows: as everywhere, plus the "›" on folders (the theme leaves room for it: QListView#ColumnsMain
+    and #MillerColumn have padding on the right of their items)."""
 
-    def paint_extras(self, view, painter, option, index) -> None:
-        super().paint_extras(view, painter, option, index)
-        _chevron(view, painter, option, index)
-
-
-class _RowDelegate(QStyledItemDelegate):
-    """The other columns' rows: as tall as the current folder's, with the "›" on folders."""
-
-    def __init__(self, column: "_SideColumn") -> None:
-        super().__init__(column)
-        self._column = column
-
-    def sizeHint(self, option, index):
-        size = super().sizeHint(option, index)
-        return QSize(size.width(), self._column.owner.row_height())
-
-    def paint(self, painter, option, index) -> None:
-        super().paint(painter, option, index)
-        _chevron(self._column.owner, painter, option, index)
+    def paint_extras(self, view, painter, rect: QRect, index) -> None:
+        super().paint_extras(view, painter, rect, index)
+        _chevron(view, painter, rect, index)
 
 
-class _SideColumn(QListView):
+class _SideColumn(_OneColumn, QListView):
     """One folder beside the current one: read-only, a click navigates (see the module docstring)."""
+    mode = "beside"
+    full_row_hover = indents_whole_item = False              # (what the drawing asks of every view)
+    group_indent = 0
+    _hover_item = -1
+    cell_option = ViewBehaviour.cell_option
 
     def __init__(self, owner: "ColumnsView", role: str) -> None:
         super().__init__(owner)
-        self.owner = owner
+        self.owner, self.ctx, self.host = owner, owner.ctx, owner.host
         self.role = role                      # "parent" (left of the current folder) | "preview" (right)
         self.folder: Optional[str] = None
         self.highlight: Optional[str] = None  # the item on the way to the current folder
@@ -89,7 +95,7 @@ class _SideColumn(QListView):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.setUniformItemSizes(True)
+        self.setMouseTracking(True)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -97,7 +103,7 @@ class _SideColumn(QListView):
         self.setDropIndicatorShown(False)           # (the folder aimed at is outlined: paintEvent)
         self._drop: Optional[DropSession] = None
         self._drop_on: Optional[str] = None
-        self.setItemDelegate(_RowDelegate(self))
+        self.setItemDelegate(_ColumnDelegate(self))
         self.model_ = FileModel(owner.ctx, self)
         self.model_.set_columns(["name"])
         self.model_.shows_git = True
@@ -105,14 +111,28 @@ class _SideColumn(QListView):
 
     def show_folder(self, folder: Optional[str], entries: List[FileEntry], highlight: Optional[str]) -> None:
         self.folder, self.highlight = folder, highlight
+        self._hover_item = -1                       # (another row is there now: until the mouse moves, none is lit up)
         self.model_.set_entries(entries)
         self.setIconSize(QSize(self.owner.icon_px, self.owner.icon_px))
+        self.doItemsLayout()                        # (how far it scrolls)
         index = self.model_.index_for_path(highlight) if highlight else QModelIndex()
         if index.isValid():
             self.selectionModel().setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             self.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
         else:
             self.clearSelection()
+
+    def row_height(self) -> int:
+        return self.owner.row_height()
+
+    def row_selected(self, row: int) -> bool:
+        return row == self.currentIndex().row()
+
+    def looks_active(self) -> bool:
+        return False                                # (the way here is marked in grey: what is selected is in the middle)
+
+    def _eject_at(self, _pos) -> Optional[str]:
+        return None                                 # (no drives here)
 
     # -- a click goes there ------------------------------------------------------------------
     def mousePressEvent(self, event) -> None:
@@ -133,7 +153,17 @@ class _SideColumn(QListView):
             self.owner.host.on_view_activate([entry], False)
 
     def mouseMoveEvent(self, event) -> None:          # (no rubber band, no drag from here)
-        pass
+        self._light_up(self.indexAt(event.position().toPoint()).row())
+
+    def leaveEvent(self, event) -> None:
+        self._light_up(-1)
+
+    def _light_up(self, row: int) -> None:
+        """The row under the mouse."""
+        if row != self._hover_item:
+            for changed in (self._hover_item, row):
+                self.viewport().update(self.visualRect(self.model_.index(changed, 0)))
+            self._hover_item = row
 
     def contextMenuEvent(self, event) -> None:
         pass
@@ -172,8 +202,7 @@ class _SideColumn(QListView):
         self._mark_drop(None)
         session.drop(event, self._drop_folder(event))
 
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
+    def paint_overlays(self) -> None:
         if self._drop_on is None:
             return
         index = self.model_.index_for_path(self._drop_on)
@@ -184,7 +213,7 @@ class _SideColumn(QListView):
         p.end()
 
 
-class ColumnsView(ViewBehaviour, QListView):
+class ColumnsView(_OneColumn, ViewBehaviour, QListView):
     ZOOM_SIZES = [16, 20, 24, 32, 40]
     mode = "columns"
     MIN_MAIN = 260            # the current folder's column is never narrower than this (px)
@@ -196,9 +225,7 @@ class ColumnsView(ViewBehaviour, QListView):
         self.setViewMode(QListView.ViewMode.ListMode)
         self.setFlow(QListView.Flow.TopToBottom)
         self.setWrapping(False)
-        self.setUniformItemSizes(True)
         self.setMovement(QListView.Movement.Static)
-        self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -221,15 +248,6 @@ class ColumnsView(ViewBehaviour, QListView):
     def column_width(self) -> int:
         return max(200, QFontMetrics(self.font()).averageCharWidth() * 28 + self.icon_px)
 
-    def paintEvent(self, event) -> None:
-        if self.draws_items():
-            self.paint_items(event)               # every visible row in one go (views/base.py)
-        else:
-            super().paintEvent(event)
-
-    def fixed_item_size(self, _index=None) -> QSize:           # (FileDelegate: every row the same)
-        return QSize(max(16, self.viewport().width()), self.row_height())
-
     def apply_zoom(self) -> None:
         super().apply_zoom()
         for column in self._parents + [self._preview]:
@@ -239,16 +257,13 @@ class ColumnsView(ViewBehaviour, QListView):
         self._layout_columns()
 
     def configure_model(self, model) -> None:
-        model.set_tree_enabled(False)
-        model.shows_columns = False             # badges go on the icons
         self.connect_model(model.modelReset, self._on_model_reset)
 
     # ==================================================================
     # The columns around the current folder
     # ==================================================================
     def _side_columns_wanted(self) -> bool:
-        host = self.host
-        return not getattr(host, "search_mode", False) and bool(getattr(host, "path", ""))
+        return not self.host.is_utility                      # (what a search found is in many folders)
 
     def _layout_columns(self) -> None:
         """How many parent columns fit, and where every column goes."""
@@ -306,19 +321,15 @@ class ColumnsView(ViewBehaviour, QListView):
             return
         column.show_folder(folder, [], highlight)
 
-        def arrived(entries, folder=folder) -> None:
-            prepared = self._prepare(entries)
-            self._listings[folder] = prepared
+        def arrived(listing, folder=folder) -> None:
+            # In the order of the current folder, hidden files as set. Not filtered: that is for here.
+            entries = self._listings[folder] = self.host.prepare_children(folder, listing, filtered=False).visible
             while len(self._listings) > self.CACHE:
                 self._listings.popitem(last=False)
             if column.folder == folder:               # (still showing it)
-                column.show_folder(folder, prepared, column.highlight)
+                column.show_folder(folder, entries, column.highlight)
 
         self.host.load_children(folder, arrived)
-
-    def _prepare(self, entries: List[FileEntry]) -> List[FileEntry]:
-        """Sorted like the current folder, hidden files as set; no instant filter (that is for here)."""
-        return self.host.arranged(entries, None, self.host.listing.show_hidden)
 
     # -- the column on the right: inside the selected folder ----------------------------------------
     def _previewable(self) -> Optional[str]:
@@ -357,8 +368,7 @@ class ColumnsView(ViewBehaviour, QListView):
         self.host.navigate(folder, select=[select])
         self.setFocus()
 
-    def reset_tree(self) -> None:
-        """The tab is going somewhere else (BrowserTab.navigate): the columns follow."""
+    def on_navigate(self) -> None:
         self._previewing = None
         QTimer.singleShot(0, self._layout_columns)
 
@@ -371,6 +381,11 @@ class ColumnsView(ViewBehaviour, QListView):
         self._previewing = None
         self._preview_timer.start()
 
+    def moveCursor(self, action, modifiers) -> QModelIndex:    # noqa: N802
+        """(Left and right are for the folder above and the one selected: keyPressEvent.)"""
+        beside = action in (QAbstractItemView.CursorAction.MoveLeft, QAbstractItemView.CursorAction.MoveRight)
+        return self.currentIndex() if beside else super().moveCursor(action, modifiers)
+
     def keyPressEvent(self, event) -> None:
         key = event.key()
         if key == Qt.Key.Key_Left and not event.modifiers():
@@ -379,8 +394,7 @@ class ColumnsView(ViewBehaviour, QListView):
             return
         if key == Qt.Key.Key_Right and not event.modifiers():
             selected = self.selected_entries()
-            if len(selected) == 1 and (selected[0].is_dir or getattr(self.ctx, "archive_ops", None)
-                                       and self.ctx.archive_ops.opens_as_folder(selected[0])):
+            if len(selected) == 1 and (selected[0].is_dir or self.ctx.archive_ops.opens_as_folder(selected[0])):
                 self._select_first = True
                 self.host.on_view_activate(selected, False)
             event.accept()
@@ -394,6 +408,7 @@ class ColumnsView(ViewBehaviour, QListView):
     def refresh_look(self) -> None:
         super().refresh_look()
         for column in self._parents + [self._preview]:
+            column.itemDelegate().reset_caches()
             column.viewport().update()
 
     def on_folder_changed(self, folder: str) -> None:

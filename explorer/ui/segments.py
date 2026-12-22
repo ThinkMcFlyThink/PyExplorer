@@ -5,29 +5,34 @@ from __future__ import annotations
 from typing import Dict, List
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QButtonGroup, QPushButton, QWidget
+from PySide6.QtWidgets import QButtonGroup, QPushButton
 
-from .flow_layout import FlowLayout
+from .flow import Flow
 
 
-class Segments(QWidget):
+class Segments(Flow):
     """A row of buttons, one of them on (the Show filter)."""
     chosen = Signal(str)
 
     def __init__(self, items: List[tuple], parent=None) -> None:
         super().__init__(parent)
-        row = FlowLayout(self)
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.buttons: Dict[str, QPushButton] = {}
         for key, label in items:
             b = QPushButton(label, self)
+            b.setAutoDefault(False)                          # (in a dialog, Return stays with the button that does the work)
             b.setCheckable(True)
             b.setProperty("key", key)
             b.clicked.connect(lambda _c=False, k=key: self.chosen.emit(k))
             self.group.addButton(b)
-            row.addWidget(b)
             self.buttons[key] = b
+        self.fill(list(self.buttons.values()))
+
+    @property
+    def current(self) -> str:
+        """The key of the one that is on ("": none)."""
+        return next((key for key, b in self.buttons.items() if b.isChecked()), "")
 
     def clear(self) -> None:
         """None of them on (a filter shown some other way)."""

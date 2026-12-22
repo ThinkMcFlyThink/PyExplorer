@@ -100,6 +100,14 @@ class _CachedEngine(QIconEngine):
         return size
 
 
+def _middle(r: QRectF):
+    """(its side, ``at``) of the largest square in the middle of ``r``. ``at(0.5, 1)`` is a point of it: half way
+    across, at the bottom."""
+    side = min(r.width(), r.height())
+    x0, y0 = r.x() + (r.width() - side) / 2, r.y() + (r.height() - side) / 2
+    return side, lambda fx, fy: QPointF(x0 + side * fx, y0 + side * fy)
+
+
 class _PaintedEngine(_CachedEngine):
     """An icon that is a drawing of ours."""
 
@@ -136,13 +144,8 @@ class FolderIconEngine(_PaintedEngine):
         self.color = color
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
-        s = min(r.width(), r.height())
-        x0 = r.x() + (r.width() - s) / 2
-        y0 = r.y() + (r.height() - s) / 2
+        s, pt = _middle(r)
         base = QColor(shade(self.color, 0.6) if dim else self.color)
-
-        def pt(fx, fy):
-            return QPointF(x0 + s * fx, y0 + s * fy)
         radius = max(1.0, s * 0.05)
         # back plate with the tab
         back = QPainterPath()
@@ -176,12 +179,7 @@ class FileIconEngine(_PaintedEngine):
         self.band, self.label, self.page = band, label, page
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
-        s = min(r.width(), r.height())
-        x0 = r.x() + (r.width() - s) / 2
-        y0 = r.y() + (r.height() - s) / 2
-
-        def pt(fx, fy):
-            return QPointF(x0 + s * fx, y0 + s * fy)
+        s, pt = _middle(r)
         page = QColor(self.page)
         edge = page.darker(150)
         body = QPainterPath()
@@ -408,14 +406,12 @@ class CloudBadgeEngine(_PaintedEngine):
     """A plain cloud shape: the badge used when the sync app's own icon is not available."""
 
     def paint_icon(self, p: QPainter, r: QRectF, dim: bool) -> None:
-        s = min(r.width(), r.height())
-        x0, y0 = r.x() + (r.width() - s) / 2, r.y() + (r.height() - s) / 2
+        s, pt = _middle(r)
         path = QPainterPath()
         path.setFillRule(Qt.FillRule.WindingFill)        # overlapping shapes merge (no holes)
-        path.addEllipse(QRectF(x0 + s * 0.06, y0 + s * 0.42, s * 0.36, s * 0.36))
-        path.addEllipse(QRectF(x0 + s * 0.26, y0 + s * 0.20, s * 0.46, s * 0.46))
-        path.addEllipse(QRectF(x0 + s * 0.56, y0 + s * 0.38, s * 0.38, s * 0.38))
-        path.addRoundedRect(QRectF(x0 + s * 0.22, y0 + s * 0.52, s * 0.56, s * 0.26), s * 0.05, s * 0.05)
+        for x, y, size in ((0.06, 0.42, 0.36), (0.26, 0.20, 0.46), (0.56, 0.38, 0.38)):
+            path.addEllipse(QRectF(pt(x, y), pt(x + size, y + size)))
+        path.addRoundedRect(QRectF(pt(0.22, 0.52), pt(0.78, 0.78)), s * 0.05, s * 0.05)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#8c95a6") if dim else QColor("#3d8fe0"))
         p.drawPath(path.simplified())
@@ -499,14 +495,18 @@ PIN_HEAD = [(5.5, 1.75), (10.5, 1.75), (9.6, 3.2), (9.6, 6.6), (12, 9.3), (4, 9.
 PIN_POINT = ((8, 9.3), (8, 14.5))
 
 
-class PinBadgeEngine(_BadgeEngine):
-    """An icon with a pin in its top-right corner: "pinned to the top of its folder" (core/pins.py).
-    The pin is filled in the accent colour, with a thin ring of the background around it so it
-    stands out on any icon."""
+class _FilledBadge(_BadgeEngine):
+    """Something small in ``fill``, with a thin line in ``ring`` (the background's colour) around it: it stands out
+    on any icon."""
 
     def __init__(self, base: QIcon, fill: str, ring: str) -> None:
         super().__init__(base, fill, ring)
         self.fill, self.ring = fill, ring
+
+
+class PinBadgeEngine(_FilledBadge):
+    """An icon with a pin in its top-right corner: "pinned to the top of its folder" (core/pins.py).
+    The pin is filled in the accent colour."""
 
     def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
         b = max(10.0, min(28.0, side * 0.45))            # readable at 16 px, modest on big icons
@@ -535,13 +535,9 @@ class PinBadgeEngine(_BadgeEngine):
         p.drawPath(head)
 
 
-class PodBadgeEngine(_BadgeEngine):
+class PodBadgeEngine(_FilledBadge):
     """A folder with a pod in its corner - a capsule in the accent colour with three peas:
     a Pod, a folder of links (core/pods.py)."""
-
-    def __init__(self, base: QIcon, fill: str, ring: str) -> None:
-        super().__init__(base, fill, ring)
-        self.fill, self.ring = fill, ring
 
     def badge(self, p: QPainter, rect: QRect, side: int, mode) -> None:
         w = max(10.0, min(34.0, side * 0.62))
@@ -773,8 +769,7 @@ class IconProvider:
         return icon
 
     def folder_for(self, path: str) -> QIcon:
-        pods = getattr(self.ctx, "pods", None)
-        if pods is not None and pods.is_pod(path):
+        if self.ctx.pods is not None and self.ctx.pods.is_pod(path):
             return self.pod_folder(self.folder_color(path))
         return self.folder(self.folder_color(path))
 
@@ -818,7 +813,7 @@ class IconProvider:
         """The sync app's own icon, or a plain cloud.
         Windows/macOS: read from the installed program (root.app_path).
         Linux: from the icon theme, by the names in root.icon_names."""
-        names = tuple(getattr(root, "icon_names", ()) or ()) if root is not None else ()
+        names = root.icon_names if root is not None else ()
         key = root.app_path if (root is not None and root.app_path) else (names or "")
         icon = self._apps.get(key)
         if icon is None:

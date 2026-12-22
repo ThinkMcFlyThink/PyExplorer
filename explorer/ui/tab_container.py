@@ -124,8 +124,7 @@ class TabContainer(QWidget):
         side = side_of(self._position)
         as_list = self._position.startswith("list_")
         vertical = side is not None
-        if hasattr(self._bar, "set_vertical"):
-            self._bar.set_vertical(side, as_list)
+        self._bar.set_vertical(side, as_list)
         self.strip.setProperty("side", side or "top")
         self.strip.setProperty("list", as_list)
         self.strip.style().unpolish(self.strip)
@@ -239,6 +238,11 @@ class TabContainer(QWidget):
     def setCurrentIndex(self, index: int) -> None:
         self._bar.setCurrentIndex(index)
 
+    @property
+    def home(self) -> QWidget:
+        """What a page is best made in (as its parent): one that is moved here later is styled all over again."""
+        return self._stack
+
     def insertTab(self, index: int, page: QWidget, icon: QIcon, text: str) -> int:
         index = max(0, min(index, len(self._pages)))
         self._pages.insert(index, page)          # before the bar: it may emit currentChanged
@@ -304,7 +308,7 @@ class TabContainer(QWidget):
         elif self._position in ("left", "right"):
             height = self._bar.sizeHint().width()
         else:
-            height = self._bar.row_height() if hasattr(self._bar, "row_height") else 30
+            height = self._bar.row_height()
         if height <= 0:
             return
         for button in self._buttons:

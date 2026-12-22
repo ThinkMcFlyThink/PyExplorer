@@ -10,7 +10,10 @@ category (image, video...) and a human "Type" label ("PNG image").
 """
 from __future__ import annotations
 
-from typing import Optional
+from operator import attrgetter, eq
+from typing import Optional, Sequence
+
+from .pace import give_way
 
 # extension -> category. Categories decide the icon colour.
 _CATEGORIES = {
@@ -56,8 +59,7 @@ def _shared_ext(ext: str) -> str:
 
 
 class FileEntry:
-    __slots__ = ("name", "path", "parent", "is_dir", "size", "mtime",
-                 "is_link", "hidden", "ext", "sk", "nk", "extra", "cloud")
+    __slots__ = ("name", "path", "parent", "is_dir", "size", "mtime", "is_link", "hidden", "ext", "extra", "cloud")
 
     def __init__(self, name: str, path: str, parent: str, is_dir: bool,
                  size: int = 0, mtime: float = 0.0, is_link: bool = False,
@@ -71,8 +73,6 @@ class FileEntry:
         self.is_link = is_link
         self.hidden = hidden
         self.ext = "" if is_dir else _shared_ext(ext_of(name))
-        self.sk = None              # cached sort key (filled by FolderModel)
-        self.nk = None              # cached "natural" name key (see core/sorting.py)
         self.extra = extra          # free-form dict for special entries (drives, placeholders...)
         self.cloud = 0              # cloud state reported by the OS (see core/cloud.py), 0 = none
 
@@ -94,3 +94,18 @@ class FileEntry:
 
     def __repr__(self) -> str:
         return f"FileEntry({self.path!r}, dir={self.is_dir})"
+
+
+_FACTS = attrgetter("path", "is_dir", "size", "mtime", "is_link", "hidden", "cloud", "extra")
+
+
+def same_files(a: Sequence[FileEntry], b: Sequence[FileEntry]) -> bool:
+    """Do two readings of a folder, in the same order, say the same? (It runs in C, a few thousand at a time: other
+    threads get their turn between them.)"""
+    if len(a) != len(b):
+        return False
+    for k in range(0, len(a), 4000):
+        if not all(map(eq, map(_FACTS, a[k:k + 4000]), map(_FACTS, b[k:k + 4000]))):
+            return False
+        give_way()
+    return True
