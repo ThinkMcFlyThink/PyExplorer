@@ -34,7 +34,8 @@ from .pictures import fit, read
 
 log = logging.getLogger(__name__)
 
-CACHE_BYTES = 96 * 1024 * 1024           # thumbnails kept in memory: ~2,600 at 96 px, ~370 at 256 px
+MB = 1024 * 1024
+CACHE_BYTES = 96 * MB                    # thumbnails kept in memory (as Settings says): ~2,600 at 96 px, ~370 at 256 px
 MAX_FAILED = 20000                       # files that gave no picture, remembered (not asked again)
 QUEUE_MAX = 2000                         # waiting to be made, per lane (beyond that the oldest are dropped)
 LANES = {False: ("thumb", 3), True: ("thumb_slow", 2)}      # maker.slow -> (runner pool, how many at once)
@@ -116,11 +117,16 @@ class ThumbnailProvider:
             self.refresh_settings()
 
     def refresh_settings(self) -> None:
-        """Which kinds are switched on, and whether they are kept on disk (Settings → Views)."""
+        """Which kinds are switched on, and whether they are kept on disk (Settings → Views → Thumbnails)."""
         get = self._settings.get if self._settings is not None else (lambda _key, default=None: default)
         self._by_ext = makers_module.by_extension(lambda kind: bool(get(f"thumbnails.{kind}", True)))
         self._disk = DiskCache(thumbnails_dir(), makers_module.abilities()) \
             if get("thumbnails.keep_on_disk", True) else None
+        self._cache.budget = int(get("thumbnails.memory_mb", CACHE_BYTES // MB)) * MB
+        biggest = int(get("thumbnails.max_mb", 80)) * MB
+        if biggest != makers_module.MAX_PICTURE_BYTES:
+            makers_module.MAX_PICTURE_BYTES = biggest
+            self._failed.clear()                             # (those that were too big may be made now)
 
     def handles(self, ext: str) -> bool:
         return ext in self._by_ext

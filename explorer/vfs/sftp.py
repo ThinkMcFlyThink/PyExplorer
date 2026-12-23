@@ -15,6 +15,7 @@ from typing import BinaryIO, Iterator, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
 from ..core.paths import config_file
+from . import patience
 from .base import RemoteFileSystem, plain_name
 
 
@@ -96,7 +97,7 @@ class SFTPFileSystem(RemoteFileSystem):
             user, password = self.conn.get("user") or None, self.conn.get("password") or None
             try:
                 client.connect(host, port, username=user, password=password,
-                               allow_agent=True, look_for_keys=True, timeout=15)
+                               allow_agent=True, look_for_keys=True, timeout=patience.seconds(15))
             except paramiko.AuthenticationException:
                 for _attempt in range(3):          # keys/saved password didn't work: ask
                     answer = self._credentials.ask_login(self.conn, "Please enter your password.")
@@ -105,7 +106,7 @@ class SFTPFileSystem(RemoteFileSystem):
                     user, password, remember = answer[0] or user, answer[1], (answer[2] if len(answer) > 2 else False)
                     try:
                         client.connect(host, port, username=user, password=password,
-                                       allow_agent=False, look_for_keys=False, timeout=15)
+                                       allow_agent=False, look_for_keys=False, timeout=patience.seconds(15))
                     except paramiko.AuthenticationException:
                         continue
                     self.conn["user"], self.conn["password"] = user or "", password

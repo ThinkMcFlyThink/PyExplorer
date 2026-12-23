@@ -619,6 +619,22 @@ def _appearance(c: Canvas) -> None:
     c.fill_path(path)
 
 
+@shape("themes")
+def _themes(c: Canvas) -> None:
+    """A painter's palette: a round board with a bite out of it, and three colours on it."""
+    path = QPainterPath(c.pt(8, 2))
+    path.cubicTo(c.pt(4.5, 2), c.pt(1.75, 4.6), c.pt(1.75, 8))
+    path.cubicTo(c.pt(1.75, 11.4), c.pt(4.5, 14), c.pt(8, 14))
+    path.cubicTo(c.pt(9.6, 14), c.pt(9.8, 12.8), c.pt(9.2, 11.8))
+    path.cubicTo(c.pt(8.5, 10.6), c.pt(9.2, 9.6), c.pt(10.5, 9.6))
+    path.lineTo(c.pt(12, 9.6))
+    path.cubicTo(c.pt(13.5, 9.6), c.pt(14.25, 8.7), c.pt(14.25, 7.4))
+    path.cubicTo(c.pt(14.25, 4.4), c.pt(11.5, 2), c.pt(8, 2))
+    c.p.drawPath(path)
+    for x, y in ((5, 8), (7, 5), (10.6, 5.6)):
+        c.dot(x, y, 1)
+
+
 @shape("pointer", "behaviour")
 def _pointer(c: Canvas) -> None:
     c.poly((4, 2), (4, 13), (6.75, 10.4), (8.75, 14.1), (10.6, 13.2), (8.6, 9.5), (12.5, 9.5))
@@ -686,6 +702,83 @@ def _checksum(c: Canvas) -> None:
     c.line((5.6, 2), (4.2, 12))
     c.line((9.6, 2), (9, 6.6))
     c.line((8.2, 11.4), (10.4, 13.8), (14.4, 8.8))
+
+
+@shape("picture")
+def _picture(c: Canvas) -> None:
+    c.rect(1.75, 2.75, 12.5, 10.5, 1.5)
+    c.dot(5.25, 6, 1.1)
+    c.line((2.25, 11.75), (6, 8.75), (8, 10.25), (10.75, 7), (13.75, 10))
+
+
+@shape("calendar")
+def _calendar(c: Canvas) -> None:
+    c.rect(2, 3, 12, 11, 1.5)
+    c.line((2, 6.75), (14, 6.75))
+    c.line((5.25, 1.75), (5.25, 4.25))
+    c.line((10.75, 1.75), (10.75, 4.25))
+    for x in (5.25, 8, 10.75):
+        c.dot(x, 10.25, 0.8)
+
+
+@shape("fonts")
+def _fonts(c: Canvas) -> None:
+    c.line((2.5, 13.25), (8, 2.5), (13.5, 13.25))
+    c.line((4.6, 9.25), (11.4, 9.25))
+
+
+@shape("mouse")
+def _mouse(c: Canvas) -> None:
+    c.rect(4, 1.75, 8, 12.5, 4)
+    c.line((8, 4.5), (8, 6.75))
+
+
+@shape("utilities")
+def _utilities(c: Canvas) -> None:
+    """A toolbox: its handle, its lid, and the lock on it."""
+    c.rect(1.75, 5, 12.5, 8.5, 1.5)
+    c.line((5.5, 5), (5.5, 2.75), (10.5, 2.75), (10.5, 5))
+    c.line((1.75, 9), (6.5, 9))
+    c.line((9.5, 9), (14.25, 9))
+    c.line((8, 8), (8, 10.25))
+
+
+@shape("window")
+def _window(c: Canvas) -> None:
+    c.rect(1.75, 2.75, 12.5, 10.5, 1.5)
+    c.line((1.75, 6), (14.25, 6))
+    c.line((6, 6), (6, 13.25))
+
+
+@shape("menu")
+def _menu(c: Canvas) -> None:
+    """A menu, with the entry pointed at."""
+    c.rect(2.75, 1.75, 10.5, 12.5, 1.5)
+    c.line((5.25, 5), (10.75, 5))
+    c.line((5.25, 11), (10.75, 11))
+    c.p.fillRect(c.box(2.75, 6.5, 10.5, 3), c.color)
+
+
+@shape("views")
+def _views(c: Canvas) -> None:
+    """Icons, and a list beside them."""
+    for y in (2.25, 9.25):
+        c.rect(2.25, y, 4.5, 4.5, 1)
+    for y in (3, 6.35, 9.65, 13):
+        c.line((9.5, y), (13.75, y))
+
+
+@shape("moon")
+def _moon(c: Canvas) -> None:
+    c.curve((13.5, 9.6), ((12.6, 12.4), (10.2, 14), (7.7, 14)), ((4.3, 14), (1.9, 11.4), (1.9, 8.2)),
+            ((1.9, 5.2), (4, 2.6), (6.7, 2.1)), ((5.2, 6.8), (8.4, 11), (13.5, 9.6)))
+
+
+@shape("scroll-bar")
+def _scroll_bar(c: Canvas) -> None:
+    c.rect(1.75, 2.25, 12.5, 11.5, 1.5)
+    c.line((10.25, 2.25), (10.25, 13.75))
+    c.line((12.25, 5), (12.25, 8.5))
 
 
 @shape("tag")

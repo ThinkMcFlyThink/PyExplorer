@@ -3,9 +3,9 @@ TransferUI - where the transfer panel lives, and keeping everything that
 shows progress up to date.
 
 * ONE TransferPanel for the whole app, shown in a pop-up window (default) or
-  in a Transfers tab (Settings -> Transfers -> "Show transfers in"); the
+  in a Transfers tab (Settings -> Utilities -> Transfers -> "Show transfers in"); the
   panel's button moves it between the two at any time.
-* Shows itself when a transfer takes longer than a moment, or fails (Settings -> Transfers ->
+* Shows itself when a transfer takes longer than a moment, or fails (Settings -> Utilities -> Transfers ->
   "Opens by itself"): a file moved to the next folder is done before a window could be read. It
   never takes the keyboard from what you are doing. A transfer that is shown where it was started
   (a sync, in the Sync view) only opens it if a file fails and that view isn't open any more.
@@ -29,8 +29,6 @@ from ...core.events import Topics
 from ..taskbar import create_taskbar_progress
 from ..utility.hosted import PanelHost, PanelTab
 from .panel import TransferPanel
-
-POPUP_AFTER = 1.0                  # seconds a transfer runs before the window opens by itself
 
 
 class TransferUI(PanelHost):
@@ -83,6 +81,9 @@ class TransferUI(PanelHost):
             self.ctx.bus.publish(Topics.STATUS_MESSAGE, text=transfer.outcome() + (" (see Transfers)" if transfer.failed else ""),
                                  level="info" if transfer.ok else "error")
             self._tick()
+            if not self.ctx.transfer_log.active() and self.ctx.settings.get("transfers.flash", False) and \
+                    QApplication.activeWindow() is None:
+                QApplication.alert(self.ctx.main)            # (another program is in front)
             if not self.ctx.transfer_log.active() and transfer.ok and \
                     self.ctx.settings.get("transfers.close_when_done", False) and \
                     self.window is not None and not self.in_tab:
@@ -99,7 +100,7 @@ class TransferUI(PanelHost):
         for transfer_id, waiting in list(self._waiting.items()):
             if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
                 waiting[1] = now                             # (you are being asked something: that takes the time)
-            elif now - waiting[1] >= POPUP_AFTER:
+            elif now - waiting[1] >= int(self.ctx.settings.get("transfers.popup_seconds", 1)):
                 del self._waiting[transfer_id]
                 self.show(waiting[0], activate=False)
 

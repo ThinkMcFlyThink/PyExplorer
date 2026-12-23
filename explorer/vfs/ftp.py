@@ -25,6 +25,7 @@ from typing import BinaryIO, Iterator, Optional
 from ..core.fileinfo import FileEntry
 from ..core.paths import config_file
 from ..core.storage import JsonStore
+from . import patience
 from .base import RemoteFileSystem, plain_name
 from .sftp import CredentialsProvider
 
@@ -91,14 +92,14 @@ class FTPFileSystem(RemoteFileSystem):
 
     def _tls_connection(self, host: str, port: int) -> ftplib.FTP_TLS:
         """Connected and encrypted (before any password is sent), with the certificate checked."""
-        ftp = ftplib.FTP_TLS(timeout=20, context=ssl.create_default_context())
+        ftp = ftplib.FTP_TLS(timeout=patience.seconds(20), context=ssl.create_default_context())
         try:
             ftp.connect(host, port)
             ftp.auth()
             return ftp                              # a certificate an authority vouches for
         except ssl.SSLCertVerificationError:
             ftp.close()
-        ftp = ftplib.FTP_TLS(timeout=20, context=_unverified_context())
+        ftp = ftplib.FTP_TLS(timeout=patience.seconds(20), context=_unverified_context())
         ftp.connect(host, port)
         ftp.auth()
         fingerprint = certificate_fingerprint(ftp.sock.getpeercert(binary_form=True) or b"")
@@ -129,7 +130,7 @@ class FTPFileSystem(RemoteFileSystem):
         if tls:
             ftp = self._tls_connection(host, port)
         else:
-            ftp = ftplib.FTP(timeout=20)
+            ftp = ftplib.FTP(timeout=patience.seconds(20))
             ftp.connect(host, port)
         if not self.conn.get("password"):
             saved = self._credentials.saved_login(self.conn)          # remembered in the keyring?

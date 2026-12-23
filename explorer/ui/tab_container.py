@@ -9,7 +9,7 @@ each visual style position its "corner" buttons differently - on some (like
 Linux Mint's) the "+" ended up smaller than the tabs and a few pixels low.
 Here every button is a square exactly as tall as the tabs.
 
-Along the top (Settings -> Behaviour -> Tabs):
+Along the top (Settings -> Window -> Tabs):
 
     ┌ tab ┬ tab ┬ tab ┐┌─┐┌─┐
     │                  ││+││◫│   <- "TabStrip": the tab bar (stretches) + square buttons
@@ -95,7 +95,7 @@ class TabContainer(QWidget):
 
     def set_position(self, position: str, width: Optional[int] = None) -> None:
         """'top', 'left', 'right' (tabs turned on their side), 'list_left' or 'list_right'
-        (Settings -> Behaviour -> Tabs). ``width``: a list's width."""
+        (Settings -> Window -> Tabs). ``width``: a list's width."""
         position = position if position in POSITIONS else "top"
         if width:
             self._vertical_width = max(120, int(width))

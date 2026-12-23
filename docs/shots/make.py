@@ -835,8 +835,16 @@ def themes(ctx, spin):
 
 @shot
 def settings(ctx, spin):
-    ctx.commands.open_settings("appearance")
-    w, _tab = window(ctx, spin, (1060, 720))
+    ctx.commands.open_settings("thumbnails")
+    w, _tab = window(ctx, spin, (1060, 760))
+    spin(timeout=0.8)
+    return w
+
+
+@shot
+def theme_gallery(ctx, spin):
+    ctx.commands.open_settings("themes")
+    w, _tab = window(ctx, spin, (1060, 800))
     spin(timeout=0.8)
     return w
 

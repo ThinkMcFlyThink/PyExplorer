@@ -365,6 +365,6 @@ class BreadcrumbBar(QStackedWidget):
         text = self.edit.text().strip()
         self.stop_edit()
         if text and gestures.run(self.ctx, gestures.ADDRESS_ENTER, text=text, folder=self.path):
-            return                               # e.g. "cmd" opened a terminal here (Settings -> Gestures)
+            return                               # e.g. "cmd" opened a terminal here (Settings -> Keyboard and mouse -> Gestures)
         if text:
             self.on_navigate(text, False)

@@ -1,7 +1,7 @@
 """
 Tests for rows in the file views: how tall they are at any font and size (the icon never touches a row's edge, and
 Tree's rows are Details' rows), the line under pinned items reaching under Tree's arrows, and List view filling
-across or down (Settings → Views).
+across or down (Settings → Views → List view).
 
     python tests/test_rows.py
 """

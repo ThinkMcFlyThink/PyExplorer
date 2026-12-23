@@ -1,5 +1,5 @@
 """
-ToolbarPage - choose the toolbar's buttons and their order (Settings -> Toolbar).
+ToolbarPage - choose the toolbar's buttons and their order (Settings -> Window -> Toolbar).
 
     Available                       On the toolbar
     ┌───────────────────┐  [Add ›]  ┌───────────────────┐  [Up]

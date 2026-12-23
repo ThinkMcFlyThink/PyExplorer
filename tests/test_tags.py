@@ -303,7 +303,7 @@ c.new_tag([P("photo.jpg")])
 check("New one" in tags.of(P("photo.jpg")), "a new one, given at once")
 c.open_settings("tags")
 page = next(w.tab for w in ctx.utilities.windows if w.tab.KIND == "settings").pages["tags"].custom
-check(any("Job" in page.list.item(i).text() for i in range(page.list.count())), "Settings → Tags lists them")
+check(any("Job" in page.list.item(i).text() for i in range(page.list.count())), "Settings → Files → Tags lists them")
 ctx.utilities.close_all()
 c.delete_tag("Job")
 check(not tags.paths("Job") and spin(lambda: tab.path != "tag:///Job") and os.path.exists(other), "deleted: off everything; the files stay")

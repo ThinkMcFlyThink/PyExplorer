@@ -44,8 +44,18 @@ def natural_key(name: str) -> str:
     return "".join(parts)
 
 
+_key_of_name: Callable[[str], str] = natural_key         # how the names in a list of files are compared
+
+
+def configure(natural: bool = True) -> None:
+    """Lists of files: numbers in names by their value, or digit by digit (Settings -> Views -> Sorting and groups).
+    What goes through names to pair them up, or to put pages in order, always takes them by their value."""
+    global _key_of_name
+    _key_of_name = natural_key if natural else str.casefold
+
+
 def _name(e: FileEntry) -> str:
-    return natural_key(e.name)
+    return _key_of_name(e.name)
 
 
 def _by_folder(folder_of: Callable[[FileEntry], str]) -> Key:
@@ -56,7 +66,7 @@ def _by_folder(folder_of: Callable[[FileEntry], str]) -> Key:
         folder = folder_of(e)
         found = known.get(folder)
         if found is None:
-            found = known[folder] = natural_key(folder)
+            found = known[folder] = _key_of_name(folder)
         return found
     return key
 
@@ -79,7 +89,7 @@ def key_func(sort_key: str, named: bool = False) -> Key:
     if sort_key not in _KEYS:
         return _name
     key = _KEYS[sort_key]()
-    return key if named else lambda e: (key(e), natural_key(e.name))
+    return key if named else lambda e: (key(e), _key_of_name(e.name))
 
 
 # -- many of them -------------------------------------------------------------------------------

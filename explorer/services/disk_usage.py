@@ -386,7 +386,7 @@ def from_index(idx, root: str, token=None, same_drive: bool = True, fs=None,
     """The tree a scan of ``root`` makes, built from a search index that holds it
     (services/file_index.py) instead of reading the disk again. The same rules as a
     scan: links, other drives and /proc-like folders left out, files only. Folders the
-    index left out (Settings -> Search -> Never index; /var/lib/docker...) are read now,
+    index left out (Settings -> Utilities -> Search -> Never index; /var/lib/docker...) are read now,
     so the totals are complete. None if the index doesn't hold ``root``. Raises Cancelled."""
     d0 = idx.folder_id(root)
     if d0 is None:

@@ -44,7 +44,7 @@ class ArchiveOps:
         return not entry.is_dir and bool(archives.kind_of(entry.name)) and self.ctx.vfs.resolve(entry.path).is_local
 
     def opens_as_folder(self, entry: FileEntry) -> bool:
-        """Should a double-click browse it? (Settings -> Archives -> Double-click.)"""
+        """Should a double-click browse it? (Settings -> Utilities -> Archives -> Double-click.)"""
         return (self.ctx.settings.get("archives.double_click", "browse") == "browse"
                 and self.is_archive(entry) and archives.opens_as_folder(entry.name))
 
@@ -54,7 +54,7 @@ class ArchiveOps:
         uri = archive_uri(path)
         if tab is None or new_tab or tab.is_utility:
             panel = tab.panel if tab is not None else self.ctx.main.panel_area.active_panel
-            panel.open_tab(uri, activate=not new_tab)
+            panel.open_beside(uri) if new_tab else panel.open_tab(uri)
         else:
             tab.navigate(uri)
 
@@ -70,13 +70,14 @@ class ArchiveOps:
 
     def _extract_each(self, paths: List[str], smart: bool) -> None:
         """Read each archive's list in the background, choose where it goes, then extract."""
+        own = self.ctx.settings.get("archives.new_folder", "auto")
         for path in paths:
             def work(path=path):
                 index = archives.read_index(path)
                 folder = os.path.dirname(path)
                 tops = index.list("")
-                if smart and len(tops) == 1:
-                    dest = folder                                     # it has its own folder already
+                if smart and own != "always" and (len(tops) == 1 or own == "never"):
+                    dest = folder                                     # (one item: it has its own folder already)
                 else:
                     name = archives.stem(os.path.basename(path))
                     dest = os.path.join(folder, unique_name(self.ctx.vfs.local, folder, name, True))

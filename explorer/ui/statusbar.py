@@ -92,6 +92,12 @@ class StatusBar(QStatusBar):
         self.job_label.setFixedWidth(self.job_label.fontMetrics().averageCharWidth() * 46)
         self.space.setMinimumWidth(self.space.fontMetrics().horizontalAdvance("88.8 GB free of 88.8 GB") + 4)
 
+    def show_parts(self) -> None:
+        """What is at its right end (Settings -> Window -> Layout)."""
+        get = self.ctx.settings.get
+        self.space.setVisible(bool(get("appearance.status_space", True)))
+        self.zoom.setVisible(bool(get("appearance.status_zoom", True)))
+
     # -- selection / location ------------------------------------------------
     def _on_selection(self, tab=None) -> None:
         if tab is not None and tab is self.ctx.commands.active_tab():

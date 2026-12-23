@@ -2,7 +2,7 @@
 The window's menu bar, described as data. Items are action ids (see
 actions.py), "-" for a separator, (label, [items]) for a sub-menu, or a
 "prefix.*" pattern meaning "every action whose id starts with prefix.", or
-"@themes": System, then the themes grouped into Dark / Light sub-menus, or
+"@themes": System, the themes grouped into Dark / Light sub-menus, and Browse, or
 "@send_to": the tools that can do something with what is selected (send_to.py).
 
 Check marks are refreshed every time a menu opens.
@@ -27,7 +27,7 @@ MENUS = [
                ("Theme", "@themes"),
                "-", "window.sidebar", "view.drive_usage", "window.terminal", "window.info", "window.split",
                ("Panels", ["window.split_right", "window.split_down", "window.close_panel", "-", "layout.*"]),
-               "window.toolbar",
+               "window.menubar", "window.toolbar",
                "toolbar.customize", "window.statusbar",
                "window.fullscreen", "-", "view.refresh"]),
     ("&Go", ["go.back", "go.forward", "go.up", "go.home", "go.computer", "go.trash", "go.location", "-",
@@ -45,7 +45,7 @@ def _theme_items():
     items = ["theme.system", "-"]
     for group, keys in grouped():
         items.append((f"{group} themes", [f"theme.{k}" for k in keys]))
-    return items
+    return items + ["-", "view.themes"]
 
 
 def _fill(menu: QMenu, items, ctx) -> None:

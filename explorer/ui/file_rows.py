@@ -16,7 +16,7 @@ from ..core.fileinfo import FileEntry
 from ..core.paths import folder_of, name_of
 from ..vfs.archive import archive_uri
 
-TABS_AT_ONCE, FILES_AT_ONCE = 10, 20             # (5,000 selected files aren't opened by accident)
+TABS_AT_ONCE = 10             # (so many folders aren't opened by accident; files: commands.open_files)
 
 # What works on the selected files of a tab with a file view, by its keys as well (actions.py).
 FILE_KEYS = ("edit.cut", "edit.copy", "edit.duplicate", "edit.copy_path", "edit.rename", "edit.trash", "edit.delete", "edit.pin",
@@ -51,9 +51,9 @@ class FileRows:
             else:
                 files.append(e.path)
         for n, place in enumerate(places[:TABS_AT_ONCE]):
-            self._open_tab(place, n, activate=n == 0 and not new_tab and not files)
-        for path in files[:FILES_AT_ONCE]:
-            self.ctx.commands.open_file(path)
+            behind = new_tab and not self.ctx.settings.get("tabs.to_front", False)
+            self._open_tab(place, n, activate=n == 0 and not behind and not files)
+        self.ctx.commands.open_files(files)
 
     def navigate(self, path: str, record: bool = True, select: Optional[List[str]] = None) -> None:
         """"Open containing folder" etc.: a folder tab right next to this one."""

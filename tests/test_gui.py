@@ -566,7 +566,7 @@ from explorer.ui.settings.keyboard import KeyboardPage  # noqa: E402
 kp = KeyboardPage(ctx)
 kp.assign("tab.new", "Ctrl+N")
 check(ctx.actions.qaction("tab.new").shortcut().toString() == "Ctrl+N" and ctx.settings.get("shortcuts") == {"tab.new": "Ctrl+N"},
-      "Settings -> Keyboard changes and saves a shortcut")
+      "Settings -> Keyboard and mouse -> Keyboard changes and saves a shortcut")
 check("Ctrl+N" in ctx.actions.qaction("tab.new").toolTip(), "...and the tooltip shows the new keys")
 kp.assign("tab.duplicate", "Ctrl+N")
 check(ctx.actions.qaction("tab.duplicate").shortcut().toString() == "Ctrl+N" and

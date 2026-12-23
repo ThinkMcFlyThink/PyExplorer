@@ -1,5 +1,5 @@
 """
-Tests for the optional gestures (core/gestures.py, Settings -> Gestures).
+Tests for the optional gestures (core/gestures.py, Settings -> Keyboard and mouse -> Gestures).
 
     python tests/test_gestures.py
 

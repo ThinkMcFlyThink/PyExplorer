@@ -1,5 +1,5 @@
 """
-TerminalColoursPage - the terminal's colours (Settings -> Terminal -> Colours).
+TerminalColoursPage - the terminal's colours (Settings -> Window -> Terminal -> Colours).
 
     COLOURS
     ┌──────────────────────────────────────────────────────────┐

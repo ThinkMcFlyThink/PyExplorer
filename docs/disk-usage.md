@@ -27,12 +27,12 @@ nothing is read twice:
 - a folder that Search has indexed opens at once, with "read 12 min ago, shared with Search"
   shown at the top, and so does a folder inside it;
 - a folder Disk usage has read can then be searched without reading it again;
-- an index older than *Settings → Search → Re-read the disk after* is shown at once and read
+- an index older than *Settings → Utilities → Search → Re-read the disk after* is shown at once and read
   again behind it, and the figures update when that is done;
 - *Rescan* always reads the disk.
 
 Folders the index leaves out (*Never index*) are still read, so the totals are always complete.
-*Settings → Search → Share what is read with Disk usage* turns sharing off; Disk usage then
+*Settings → Utilities → Disk usage → Share what is read with Search* turns sharing off; Disk usage then
 reads on its own every time.
 
 ---

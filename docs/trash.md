@@ -24,7 +24,8 @@ It is **your system's own trash**, not a second one: what you delete in Nemo, Do
 and they show what PyExplorer deleted. On Linux, the trash of every drive is shown together.
 
 Network drives and servers usually have no trash. Deleting there asks first, and is for good.
-*Settings → Behaviour → Deleting* can switch the trash off, and the question before it.
+*Settings → Files → Deleting* can switch the trash off, and the questions: the one before the trash, and the one before
+deleting for good. Where there is no trash you are always asked, unless you chose to delete for good yourself.
 
 On macOS the system doesn't say where a thing was. Only what PyExplorer itself put there can go back by itself;
 for anything else, use *Restore to…*.

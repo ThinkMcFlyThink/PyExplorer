@@ -439,7 +439,7 @@ seen = []
 editor = make_editor(setting, ctx, seen.append)
 editor.set(["name", "type", "size"])
 check(isinstance(editor.widget, ColumnChecklist) and editor.get() == ["name", "type", "size"],
-      "Settings -> Views -> Columns: the same list, ticks and order")
+      "Settings -> Views -> Details and Tree -> Columns: the same list, ticks and order")
 ctx.settings.set("view.visible_columns", ["name", "badges", "size", "type", "modified"])
 ctx.settings.set("utilities.search", "tab")
 ctx.settings.set("view.visible_columns", ["name", "modified", "size"])
@@ -511,7 +511,7 @@ spin(timeout=0.2)
 check(term.bg.name() == "#102030" and term.fg.name() == tc.theme_colours(ctx.theme.palette)["text"],
       "...the others keep following the theme when it changes")
 page = TerminalColoursPage(ctx)
-check(len(page.swatches) == 20 and page.reset_btn.isEnabled(), "Settings -> Terminal: a swatch for each of the 20")
+check(len(page.swatches) == 20 and page.reset_btn.isEnabled(), "Settings -> Window -> Terminal: a swatch for each of the 20")
 page.set_colour("red", None)
 check(ctx.settings.get("terminal.colors") == {"background": "#102030"}, "...right-click one: back to the theme's")
 page.reset_btn.click()

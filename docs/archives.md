@@ -9,7 +9,7 @@ it: the address bar shows it as a step (`Downloads › photos.zip › 2024`), an
 out. Typing `/home/me/photos.zip/2024` in the address bar works too. Inside you can open
 files (an app gets a temporary copy), copy or drag things out (to another folder, the
 desktop, an email…) and search. Other formats 7-Zip reads (ISO, CAB, DMG, WIM, DEB…) and zip-based files (APK, EPUB, DOCX…)
-open with *Open as folder* in the right-click menu. *Settings → Archives* can make a
+open with *Open as folder* in the right-click menu. *Settings → Utilities → Archives* can make a
 double-click open archives in their app instead.
 
 **Change them like folders.** Drop files into an open zip, tar or 7z, or paste them, and they
@@ -41,6 +41,9 @@ any folder, and so does moving files in or out with cut and paste. The bar above
   asked) and *Skip*. The buttons above the list show only one kind. It also says how much space is
   needed and how much is free. What it shows is exactly what *Run* does.
 
+*Extract here* makes a folder for the files if the archive holds several items, so they don't end up all over the place;
+*Settings → Utilities → Archives* can make it always or never do so.
+
 Inside an archive, right-click selected items for *Extract…*. Extracting is a
 [transfer](transfers.md) like a copy: it is listed there, can be paused and cancelled, and one damaged
 file doesn't stop the others. It never writes outside the
@@ -48,7 +51,7 @@ destination (names like `../x` are refused), and goes into the History tab: Undo
 what was new, never anything that was already there. The old version of a file it overwrites isn't kept.
 
 **Compress.** Right-click files or folders:
-- *Compress to “name.zip”*: in one go, next to them, in the format from *Settings → Archives*.
+- *Compress to “name.zip”*: in one go, next to them, in the format from *Settings → Utilities → Archives*.
 - *Compress…* (also *File → Compress…*): the **Compress** panel, in its own window or, with its
   *Open as tab* button, as a tab (like Transfers). Choose the items (drop more on it), where
   and under which name, the **format** (ZIP, 7z, TAR + gzip / XZ / bzip2, plain TAR), the

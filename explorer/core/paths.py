@@ -224,10 +224,21 @@ def folder_key(path: str) -> str:
 
 
 def numbered(name: str, is_dir: bool = False, first: int = 2) -> Iterator[str]:
-    """'report.pdf' -> 'report (2).pdf', 'report (3).pdf'... for when a name is taken."""
+    """'report.pdf' -> 'report (2).pdf', 'report (3).pdf'... for when a name is taken. (Or as ``configure_copies`` said.)"""
     stem, ext = (name, "") if is_dir else os.path.splitext(name)           # (".bashrc" has no extension)
     for n in itertools.count(first):
-        yield f"{stem} ({n}){ext}"
+        yield stem + _COPIES[_copies](n) + ext
+
+
+# Settings -> Files -> New names: what the second, the third... of a name has after it.
+_COPIES = {"brackets": lambda n: f" ({n})", "underscore": lambda n: f"_{n}",
+           "word": lambda n: " - Copy" if n <= 2 else f" - Copy ({n - 1})"}           # (as Windows has it)
+_copies = "brackets"
+
+
+def configure_copies(style: str) -> None:
+    global _copies
+    _copies = style if style in _COPIES else "brackets"
 
 
 def outermost(paths: Iterable[str]) -> List[str]:

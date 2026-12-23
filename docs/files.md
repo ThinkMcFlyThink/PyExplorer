@@ -31,6 +31,8 @@ letting go will do: *Move 3 items to “Photos” · Ctrl: copy*. The drop does 
 | A whole drive | never moved, only copied |
 | A Pod | links |
 
+- *Settings → Files → Opening and dragging* can make the first two the same: always moved, or always copied. The line
+  at the bottom goes by it, and Ctrl and Shift still do what they do.
 - In Details and Tree, a folder is aimed at by its **Name** column. Its other columns, files and empty space
   mean the folder on show, so a full list still has room for a drop. (If the files are in that folder
   already, the whole row is the folder.)

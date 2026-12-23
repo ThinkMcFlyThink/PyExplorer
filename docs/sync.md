@@ -11,7 +11,7 @@ SFTP, FTP).
 <p align="center"><img src="images/sync.png" alt="Two folders side by side: new, changed, renamed and deleted files in colours, with arrows between them"></p>
 
 It opens in a window of its own, like the other [utilities](panels-and-tabs.md#utilities-in-a-window-or-a-tab). *Open as
-tab* moves it into the main window, and *Settings → Behaviour → Utilities open in* chooses which it is from the start.
+tab* moves it into the main window, and *Settings → Utilities → Sync* chooses which it is from the start.
 
 ## Three ways to do it
 
@@ -97,7 +97,7 @@ reads the folders again.
 
 It runs through the same copy engine as every paste, so the same things hold as for any other copy made in PyExplorer:
 
-- Every copy is checked against the original (unless that is switched off in *Settings → Transfers*), and only then takes
+- Every copy is checked against the original (unless that is switched off in *Settings → Utilities → Transfers*), and only then takes
   the place of the old version.
 - Deleting comes last, and only if everything else went well.
 - Only what you saw is replaced, renamed or deleted. If a file changed after it was compared, it is left as it is.

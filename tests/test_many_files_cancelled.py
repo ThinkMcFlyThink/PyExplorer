@@ -121,6 +121,7 @@ os._exit(0)
             time.sleep(0.05 + rnd.random() * 0.35)
             if proc.poll() is None and os.listdir(NOTES):
                 os.kill(proc.pid, signal.SIGSTOP)
+                os.waitpid(proc.pid, os.WUNTRACED)          # (until every thread of it has stopped)
                 parts = left_behind(P("dst"))
                 assert unfinished.tidy_up(NOTES) == 0 and left_behind(P("dst")) == parts
                 untouched += bool(parts)

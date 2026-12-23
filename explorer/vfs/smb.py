@@ -19,6 +19,7 @@ import threading
 from typing import BinaryIO, Iterator, List, Optional, Tuple
 
 from ..core.fileinfo import FileEntry
+from . import patience
 from .base import RemoteFileSystem, plain_name
 from .sftp import CredentialsProvider
 
@@ -86,7 +87,7 @@ class SMBFileSystem(RemoteFileSystem):
                 try:
                     self._session = smbclient.register_session(
                         self.host, self.conn.get("user"), self.conn.get("password") or None, port=self.port,
-                        connection_cache=self._cache, connection_timeout=15)
+                        connection_cache=self._cache, connection_timeout=patience.seconds(15))
                 except (errors.LogonFailure, errors.SMBAuthenticationError):
                     self._reset()
                     reason = ("The saved login was rejected - has the password changed?" if from_saved

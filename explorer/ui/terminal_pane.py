@@ -64,7 +64,7 @@ class TerminalPane(QWidget):
         layout.addWidget(self.term, 1)
         self._unsubs = [ctx.bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.term.update_style()),
                         ctx.bus.subscribe(Topics.SETTINGS_CHANGED, lambda key="", **_: self.term.update_style()
-                                          if key == "terminal.colors" else None),
+                                          if key in ("terminal.colors", "terminal.cursor") else None),
                         ctx.bus.subscribe(Topics.ACTIVE_LOCATION_CHANGED, self._on_location)]
         self.destroyed.connect(lambda *_: [u() for u in self._unsubs])
 

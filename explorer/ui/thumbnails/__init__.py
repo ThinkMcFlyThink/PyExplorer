@@ -1,6 +1,6 @@
 """
 Thumbnails - a picture of what is in a file, shown instead of its type's icon: in the Icons view, and in
-the other views when their icons are 32 px or bigger (ui/views/base.py: THUMBNAILS_FROM).
+the other views, when the icons are big enough (Settings -> Views -> Thumbnails; ui/views/base.py: THUMBNAILS_FROM).
 
     provider.py     ThumbnailProvider: made once per file and size, remembered, never in the UI thread
     makers.py       what makes each kind's picture - one entry per kind (photos, RAW, videos, music,

@@ -10,13 +10,14 @@ Tests for the Settings tab, the toolbar, the line icons and the formats.
    and changes made elsewhere (menus) show in the tab.
 3. The toolbar is built from data, can be customized, and never leaks widgets.
 4. Every line icon draws; every action has one.
-5. Dates and sizes follow Settings -> Views -> Formats.
+5. Dates and sizes follow Settings -> Views -> Dates and sizes.
 6. Export / import / reset of the whole settings file.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -60,7 +61,7 @@ from explorer.core.settings import DEFAULTS  # noqa: E402
 
 def leaves(d, prefix=""):
     for k, v in d.items():
-        if isinstance(v, dict) and k not in ("zoom", "columns"):
+        if isinstance(v, dict) and k != "columns":
             yield from leaves(v, prefix + k + ".")
         else:
             yield prefix + k
@@ -74,6 +75,37 @@ unknown = sorted(k for k in listed if k not in all_keys)
 check(not unknown, "every key on a page is a real setting" + (f": unknown {unknown}" if unknown else ""))
 keys = [s.key for _p, _g, s in schema.all_settings() if s.key]
 check(len(keys) == len(set(keys)), "no setting is listed twice")
+from explorer.ui.utility.window import WINDOWABLE  # noqa: E402
+
+opens_in = {s.key: p for p, _g, s in schema.all_settings() if s.options == schema.utilities.WINDOW_OR_TAB}
+wanted = {f"utilities.{kind}" for kind in WINDOWABLE} | {"transfers.show_in", "archives.compress_in"}
+check(set(opens_in) == wanted, "every utility has an “Opens in”")
+own = [p.id for p in schema.PAGES if p.section == "Utilities"]
+check(sorted(opens_in[k].id for k in wanted) == sorted(own),
+      f"...on a page of its own, under Utilities ({', '.join(own)})")
+check([p.section for p in schema.pages("windows")] == [p.section for p in schema.PAGES], "...on every system")
+sections = [p.section for p in schema.PAGES]
+check(set(schema.SECTIONS) == set(sections) - {""} and
+      all(sections[sections.index(s):][:sections.count(s)] == [s] * sections.count(s) for s in schema.SECTIONS),
+      f"every heading has its pages together ({', '.join(schema.SECTIONS)})")
+top = list(dict.fromkeys(p.section or p.title for p in schema.PAGES if not p.last))
+check(top == sorted(top, key=str.casefold) and
+      all(titles == sorted(titles, key=str.casefold) for titles in ([p.title for p in schema.PAGES if p.section == s] for s in schema.SECTIONS)),
+      "the list is alphabetical, headings and the pages under them alike")
+check([p.id for p in schema.PAGES if p.last] == ["advanced"] == [schema.PAGES[-1].id], "...but for Advanced, at the end")
+check(len({p.id for p in schema.PAGES}) == len(schema.PAGES) and schema.page(schema.START) is not None, "no two pages have the same id")
+check(all(p.summary and (p.custom or p.groups) for p in schema.PAGES), "every page says what it is about, and has something on it")
+about_views = {s.key for p, _g, s in schema.all_settings() if p.section == "Views"}
+check(about_views == {k for k in listed if k.startswith(("view.", "thumbnails.", "git."))},
+      f"all {len(about_views)} settings of the views are under Views")
+source = ""
+for folder, _folders, files in os.walk(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "explorer")):
+    for name in files:
+        if name.endswith(".py"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                source += fh.read()
+asked = set(re.findall(r'open_settings\("(\w+)"\)', source))
+check(len(asked) >= 5 and asked <= {p.id for p in schema.PAGES}, f"every page that something opens is there ({', '.join(sorted(asked))})")
 from explorer.commands import Commands  # noqa: E402
 
 bad_apply = [s.apply for _p, _g, s in schema.all_settings() if s.apply and not hasattr(Commands, s.apply)]
@@ -144,7 +176,8 @@ for name in symbols.names():
 check(not blank, f"all {len(symbols.names())} line icons draw something" + (f" (blank: {blank})" if blank else ""))
 no_icon = [a.id for a in ctx.actions.all() if a.qaction.icon().isNull() and not a.id.startswith(("theme.", "sort.", "group."))]
 check(not no_icon, "every command has an icon" + (f" (missing: {no_icon})" if no_icon else ""))
-check(all(symbols.exists(p.icon) for p in schema.PAGES), "every Settings page's icon exists")
+icons = [p.icon for p in schema.PAGES] + list(schema.SECTIONS.values())
+check(all(symbols.exists(i) for i in icons) and len(set(icons)) == len(icons), "every Settings page and heading has an icon of its own")
 check(not ctx.actions.qaction("window.split").isIconVisibleInMenu() and
       ctx.actions.qaction("edit.copy").isIconVisibleInMenu(), "checkable commands show a check mark in menus, not an icon")
 check(ctx.actions.qaction("window.split").toolTip() == "Split view (F3)", "tooltips say the shortcut")
@@ -228,7 +261,7 @@ ctx.commands.active_tab().panel.activate(0)
 ctx.actions.trigger("tools.preferences")
 check(ctx.commands.active_tab() is st and sum(getattr(t, "KIND", "") == "settings" for t in ctx.commands.all_tabs()) == 1,
       "...and goes back to the same one")
-check(list(st.pages) == ["appearance"], "only the page you look at is built (fast to open, fast theme changes)")
+check(list(st.pages) == [schema.START], "only the page you look at is built (fast to open, fast theme changes)")
 st.build_all()
 check(st.page_ids() == [p.id for p in schema.pages()] and set(st.pages) == set(st.page_ids()),
       f"every page builds: {', '.join(st.page_ids())}")
@@ -238,7 +271,88 @@ on_pages = {s.key for p in schema.pages() for g in p.groups for s in g.settings 
 check(set(st.rows) == on_pages, f"every setting has a row ({len(st.rows)})")
 st.show_page("views")
 spin(0.1)
-check(st.pages["views"].isVisible() and not st.pages["appearance"].isVisible(), "a page shows on its own")
+check(st.pages["views"].isVisible() and not st.pages["themes"].isVisible(), "a page shows on its own")
+
+print("the list of pages")
+from PySide6.QtTest import QTest  # noqa: E402
+
+nav, heading = st.nav, st.nav.headings["Utilities"]
+
+
+def press(item):
+    nav.scrollToItem(item)
+    QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=nav.visualItemRect(item).center())
+    spin(0.05)
+
+
+check(not heading.isExpanded() and [heading.child(i).text(0) for i in range(heading.childCount())] ==
+      [p.title for p in schema.pages() if p.section == "Utilities"], "Utilities is a heading over a page for each, folded at first")
+press(heading)
+check(heading.isExpanded() and ctx.settings.get("settings.unfolded") == ["Utilities"], "a click unfolds it, and that is remembered")
+check(st._current == "views" and nav.currentItem() is nav.items["views"], "...without leaving the page you are on")
+press(nav.items["duplicates"])
+check(st._current == "duplicates" and st.pages["duplicates"].isVisible() and not st.pages["views"].isVisible(),
+      "a click on a page under it shows that page")
+press(heading)
+check(not heading.isExpanded() and st.pages["duplicates"].isVisible() and nav.currentItem() is heading,
+      "folded while you are on one of its pages: the page stays, and the heading is marked")
+check(ctx.settings.get("settings.unfolded") == [], "...and that is remembered too")
+QTest.keyClick(nav, Qt.Key.Key_Return)
+check(heading.isExpanded() and nav.currentItem() is nav.items["duplicates"], "Enter unfolds it, back at the page")
+QTest.keyClick(nav, Qt.Key.Key_Down)
+check(st._current == "history", "the arrow keys go from page to page")
+QTest.keyClick(nav, Qt.Key.Key_Left)
+check(nav.currentItem() is heading and st._current == "history", "← goes to the heading, the page stays")
+QTest.keyClick(nav, Qt.Key.Key_Left)
+check(not heading.isExpanded(), "...and ← again folds it")
+press(nav.headings["Views"])                          # (open since a page of it was shown above)
+nav.setCurrentItem(heading)
+for wanted_next in ("Views", "Window"):
+    QTest.keyClick(nav, Qt.Key.Key_Down)
+    assert nav.currentItem() is nav.headings[wanted_next], nav.currentItem().text(0)
+check(st._current == "history", "↓ goes past what is folded, from heading to heading")
+QTest.keyClick(nav, Qt.Key.Key_Down)
+check(st._current == "advanced", "...and past the line, to Advanced")
+at = nav.indexOfTopLevelItem(nav.line)
+check(at == nav.topLevelItemCount() - 2 and nav.topLevelItem(at + 1) is nav.items["advanced"], "the line is between Advanced and the rest")
+QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=nav.visualItemRect(nav.line).center())
+check(st._current == "advanced" and nav.currentItem() is nav.items["advanced"] and nav.items["advanced"].isSelected(), "a click on it does nothing")
+ctx.commands.open_settings("search")
+check(heading.isExpanded() and nav.currentItem() is nav.items["search"] and st._current == "search",
+      "opening a page under it from elsewhere unfolds it")
+check(ctx.settings.get("settings.unfolded") == [], "...for now: that wasn't your doing")
+views = nav.headings["Views"]
+press(heading)
+press(heading)
+st.show_page("git")
+check(views.isExpanded() and nav.currentItem() is nav.items["git"] and st.pages["git"].isVisible(), "Views unfolds in the same way")
+press(heading)
+check(ctx.settings.get("settings.unfolded") == [] and views.isExpanded(), "folding one says nothing about the other")
+press(views)
+press(views)
+check(ctx.settings.get("settings.unfolded") == ["Views"], "...each is remembered for itself")
+press(views)
+st.restore({"page": "views"})
+check(st._current == "views" and st.pages["views"].isVisible() and views.isExpanded(), "a session saved on the old Views page opens All views")
+check(st.pages["views"].title.text() == "All views", "a page has its own name over it")
+st.search.setText("views")
+spin(0.1)
+check(all(st.rows[key].isVisibleTo(st) for key in about_views), "“views” in the search box: all that is under that heading")
+check(st.pages["list"].title.text() == "Views › List view", "...and in what a search found, its heading's too")
+st.search.setText("window")
+spin(0.1)
+check(all(st.pages[p.id].isVisibleTo(st) for p in schema.pages() if p.section == "Window"), "...the same for “window”")
+st.search.clear()
+press(heading)
+st.search.setText("utilities")
+spin(0.1)
+check(all(st.rows[key].isVisibleTo(st) for key in wanted), "“utilities” in the search box: where each of them opens, together")
+check(nav.currentItem() is None and not nav.selectedItems(), "...and no page is marked")
+press(heading)
+check(not heading.isExpanded() and nav.currentItem() is None, "...nor by folding it")
+st.search.clear()
+st.show_page("views")
+spin(0.1)
 
 st.search.setText("trash")
 spin(0.1)

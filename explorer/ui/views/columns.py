@@ -142,7 +142,7 @@ class _SideColumn(_OneColumn, QListView):
             return
         if event.button() == Qt.MouseButton.MiddleButton:
             if entry.is_dir:
-                self.owner.host.panel.open_tab(entry.path, activate=False)
+                self.owner.host.panel.open_beside(entry.path)
             return
         if event.button() == Qt.MouseButton.LeftButton:
             self.owner.go_to(self.folder, entry.path)
@@ -246,7 +246,8 @@ class ColumnsView(_OneColumn, ViewBehaviour, QListView):
     # Sizes
     # ==================================================================
     def column_width(self) -> int:
-        return max(200, QFontMetrics(self.font()).averageCharWidth() * 28 + self.icon_px)
+        chosen = int(self.ctx.settings.get("view.columns_width", 0))
+        return max(100, chosen) if chosen else max(200, QFontMetrics(self.font()).averageCharWidth() * 28 + self.icon_px)
 
     def apply_zoom(self) -> None:
         super().apply_zoom()
@@ -275,7 +276,7 @@ class ColumnsView(_OneColumn, ViewBehaviour, QListView):
         self._ensure_chain()
         width = self.width()
         col = self.column_width()
-        preview = col if width >= col + self.MIN_MAIN + col // 2 else 0
+        preview = col if width >= col + self.MIN_MAIN + col // 2 and self.ctx.settings.get("view.columns_preview", True) else 0
         room = max(0, width - preview - self.MIN_MAIN)
         count = min(len(self._chain), room // col)
         while len(self._parents) < count:
@@ -410,6 +411,12 @@ class ColumnsView(_OneColumn, ViewBehaviour, QListView):
         for column in self._parents + [self._preview]:
             column.itemDelegate().reset_caches()
             column.viewport().update()
+
+    def forget_listings(self) -> None:
+        self._listings.clear()
+        for column in self._parents + [self._preview]:
+            if column.folder is not None and column.isVisible():
+                self._fill(column, column.folder, column.highlight)
 
     def on_folder_changed(self, folder: str) -> None:
         """Files changed in ``folder``: forget its listing so a side column shows it fresh."""

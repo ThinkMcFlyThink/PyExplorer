@@ -181,6 +181,7 @@ class Sidebar(EjectButtons, QTreeWidget):
         self.itemClicked.connect(self._on_clicked)
         self.itemExpanded.connect(lambda item: self._on_collapse(item, False))
         self.itemCollapsed.connect(lambda item: self._on_collapse(item, True))
+        self.apply_icon_size()
         bus = ctx.bus
         self._unsubs = [bus.subscribe(Topics.CATEGORIES_CHANGED, self.rebuild),
                         bus.subscribe(Topics.THEME_CHANGED, lambda **_: self.rebuild()),
@@ -206,6 +207,13 @@ class Sidebar(EjectButtons, QTreeWidget):
             # Row sizes are measured before the theme's spacing reaches us; measure again.
             self._shown_once = True
             self.rebuild()
+
+    def apply_icon_size(self) -> None:
+        """Settings -> Window -> Sidebar. (The rows grow with them.)"""
+        side = int(self.ctx.settings.get("appearance.sidebar_icon_size", 0))
+        side = max(12, side) if side else 0
+        self.setIconSize(QSize(side, side) if side else QSize())
+        self.scheduleDelayedItemsLayout()
 
     # -- building --------------------------------------------------------------
     def rebuild(self, **_) -> None:

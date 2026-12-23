@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QStyle, Q
 from ..core import pace
 from ..core.events import Topics
 from ..core.fileinfo import FileEntry
-from ..core.folder_model import FolderModel, How, Listing
+from ..core.folder_model import FolderModel, How, Listing, hidden_names
 from ..core.formatting import human_size, plural
 from ..core.grouping import NONE
 from ..core.history import History
@@ -84,7 +84,8 @@ class BrowserTab(ViewHost, QWidget):
         self.history = History.from_dict(state.get("history"))
         if self.history.current is None:
             self.history.current = self.path
-        self.listing = FolderModel(show_hidden=ctx.settings.get("view.show_hidden"), groups=self.groups(), **self._order())
+        self.listing = FolderModel(show_hidden=ctx.settings.get("view.show_hidden"), hide=hidden_names(ctx.settings.get("view.hide_names")),
+                                   groups=self.groups(), **self._order())
         self.qmodel = FileModel(ctx, self)
         self.qmodel.loader = self.load_children
         self.qmodel.prepare = self.prepare_children
@@ -244,6 +245,17 @@ class BrowserTab(ViewHost, QWidget):
         except OSError:
             return self.path
 
+    def long_title(self, whole: bool) -> str:
+        """The title with the folder it is in ("Photos/2024"), or the ``whole`` path."""
+        if self.path.startswith("computer://") or self.path == TRASH or is_tag_path(self.path):
+            return self.title
+        shown = self.breadcrumb.shown_path()
+        if whole:
+            return shown
+        sep = "\\" if "\\" in shown and "/" not in shown else "/"
+        parts = [part for part in shown.split(sep) if part]
+        return sep.join(parts[-2:]) if len(parts) > 1 and "://" not in sep.join(parts[-2:]) else self.title
+
     @property
     def icon(self) -> QIcon:
         icons = self.ctx.icons
@@ -347,7 +359,7 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_crumb(self, path: str, new_tab: bool) -> None:
         if new_tab:
-            self.panel.open_tab(path, activate=False)
+            self.panel.open_beside(path)
         else:
             self.navigate(path)
             self.focus_view()
@@ -580,6 +592,7 @@ class BrowserTab(ViewHost, QWidget):
     # ======================================================================
     def _on_hidden_changed(self, value: bool) -> None:
         self._rearrange(show_hidden=value)
+        self.view.forget_listings()
 
     def _on_pins_changed(self, folders=(), **_) -> None:
         """Something was pinned or unpinned: re-sort if it is here (or in an open tree folder)."""
@@ -623,10 +636,14 @@ class BrowserTab(ViewHost, QWidget):
 
     def _on_sort_changed(self, key: str = "", reverse: bool = False, folders_first: bool = True) -> None:
         self.arrange_list(**self._order())
+        self.view.forget_listings()
 
     def _on_setting_changed(self, key: str, value=None) -> None:
         if key == "appearance.system_icons":
             self._refresh_look()
+        elif key == "view.hide_names":
+            self._rearrange(hide=hidden_names(value))
+            self.view.forget_listings()
         else:
             self.show_setting(key, value)
 
@@ -687,12 +704,11 @@ class BrowserTab(ViewHost, QWidget):
         files = [e for e in entries if not e.is_dir]
         if dirs:
             if new_tab or len(dirs) > 1:
-                for d in dirs:
-                    self.panel.open_tab(d.path, activate=False)
+                for n, d in enumerate(dirs):
+                    self.panel.open_beside(d.path, first=n == 0)
             else:
                 self.navigate(dirs[0].path)
-        for f in files[:20]:                   # guard against opening 5000 files by accident
-            self.ctx.commands.open_file(f.path)
+        self.ctx.commands.open_files([f.path for f in files])
 
     def on_view_selection_changed(self) -> None:
         self._publish_selection()

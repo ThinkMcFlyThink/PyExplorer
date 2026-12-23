@@ -27,7 +27,7 @@ What can be undone (the work itself is FileOperations.undo):
 Kept between sessions in history.json, within a size budget: the newest
 records are saved until SAVE_BUDGET_ITEMS paths are used, so a 100k-file
 bulk rename stays in memory for this session but never bloats the file.
-Records older than MAX_AGE_DAYS are dropped. Turning off "Keep after
+Records older than MAX_AGE_DAYS (or what Settings says) are dropped. Turning off "Keep after
 closing" (setting history.keep) deletes the file and stops saving.
 
 Plain Python, UI thread only: background code hands records over through
@@ -42,9 +42,9 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from .changes import OVERWRITE
 
-MAX_RECORDS = 1000              # in memory (oldest dropped first)
+MAX_RECORDS = 1000              # in memory (oldest dropped first)...
 SAVE_BUDGET_ITEMS = 20_000      # paths written to history.json (a few MB at most)
-MAX_AGE_DAYS = 30
+MAX_AGE_DAYS = 30               # ...both unless Settings -> Utilities -> History says otherwise (``limits``)
 
 # kind -> (past-tense label, undo button label or "" when it can't be undone)
 KINDS: Dict[str, tuple] = {
@@ -128,9 +128,11 @@ class Record:
 
 class FileHistory:
     def __init__(self, store=None, keep: Callable[[], bool] = lambda: True,
-                 on_change: Optional[Callable[[], None]] = None) -> None:
+                 on_change: Optional[Callable[[], None]] = None,
+                 limits: Callable[[], Tuple[int, int]] = lambda: (MAX_AGE_DAYS, MAX_RECORDS)) -> None:
         self._store = store             # core.storage.JsonStore, or None (tests / never saved)
         self._keep = keep
+        self._limits = limits           # -> (days, records); 0 days: however old
         self._on_change = on_change
         self._records: List[Record] = []          # oldest first
         self.dirty = False
@@ -161,7 +163,7 @@ class FileHistory:
             return None
         rec = Record(uuid.uuid4().hex[:12], kind, time.time(), items, source, about=dict(about or {}))
         self._records.append(rec)
-        del self._records[:-MAX_RECORDS]
+        del self._records[:-max(1, self._limits()[1])]
         self._changed()
         return rec
 
@@ -245,7 +247,7 @@ class FileHistory:
     # ------------------------------------------------------------------
     def _to_save(self) -> List[Record]:
         """The newest records that fit in the budget (and are recent enough)."""
-        cutoff = time.time() - MAX_AGE_DAYS * 86400
+        cutoff = self._cutoff()
         budget = SAVE_BUDGET_ITEMS
         keep: List[Record] = []
         for rec in reversed(self._records):
@@ -255,6 +257,16 @@ class FileHistory:
                 keep.append(rec)
         keep.reverse()
         return keep
+
+    def _cutoff(self) -> float:
+        """Older than this isn't kept."""
+        days = self._limits()[0]
+        return time.time() - days * 86400 if days else 0.0
+
+    def limits_changed(self) -> None:
+        """Fewer actions are wanted now (or more: those that are gone stay gone)."""
+        del self._records[:-max(1, self._limits()[1])]
+        self._changed()
 
     def update_session_only(self) -> None:
         """Refresh each record's ``session_only`` flag (shown in the History tab)."""
@@ -285,7 +297,7 @@ class FileHistory:
         if self._store is None or not self._keep():
             return
         data = self._store.load(default=None) or {}
-        cutoff = time.time() - MAX_AGE_DAYS * 86400
+        cutoff, most = self._cutoff(), max(1, self._limits()[1])
         records = [Record.from_dict(d) for d in data.get("records") or [] if isinstance(d, dict)]
-        self._records = [r for r in records if r is not None and r.time >= cutoff][-MAX_RECORDS:]
+        self._records = [r for r in records if r is not None and r.time >= cutoff][-most:]
         self.dirty = False

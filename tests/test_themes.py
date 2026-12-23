@@ -8,6 +8,8 @@ Tests for the colour themes.
 2. Every theme applies without a single Qt style-sheet warning.
 3. Menus and the Settings tab list the themes in Dark / Light groups,
    and choosing one in Settings applies it and saves the theme's key.
+4. The Themes page draws every theme in its own colours, without switching to
+   any; it finds them by name, and a click or Enter uses one.
 """
 from __future__ import annotations
 
@@ -234,7 +236,7 @@ items = _theme_items()
 check(items[0] == "theme.system" and [i[0] for i in items if isinstance(i, tuple)] == ["Dark themes", "Light themes"],
       "View > Theme: System, then Dark themes / Light themes sub-menus")
 check(ctx.actions.qaction("theme.one_dark_pro").text() == "One Dark Pro", "menu entries use the themes' names")
-ctx.commands.open_settings("appearance")
+ctx.commands.open_settings("themes")
 spin(0.2)
 settings_tab = ctx.commands.active_tab()
 settings_tab.build_all()                          # (pages are built when first shown)
@@ -246,6 +248,110 @@ row.commit("github_light")                        # what choosing it in the drop
 spin(0.1)
 check(ctx.theme.name == "github_light", "choosing a theme in Settings applies it straight away")
 check(row.editor.get() == "github_light", "...and the drop-down follows")
+
+print("the Themes page")
+from PySide6.QtTest import QTest  # noqa: E402
+from explorer.ui import theme_preview  # noqa: E402
+
+check(items[-1] == "view.themes", "View > Theme ends with Browse themes…")
+settings_tab.show_page("fonts")
+ctx.actions.trigger("view.themes")
+spin(0.2)
+page = settings_tab.pages["themes"].custom
+gallery = page.gallery
+check(settings_tab._current == "themes" and page.isVisible(), "...which opens the page")
+keys = [gallery.item(i).data(Qt.ItemDataRole.UserRole) for i in range(gallery.count())]
+check(keys == ["system"] + groups["Dark"] + groups["Light"], f"all {len(keys)} are there: System, the dark ones, the light ones")
+
+wrong = []
+for key in keys:
+    pal = ctx.theme.palette_of(key)
+    shot = QImage(260, theme_preview.HEIGHT, QImage.Format.Format_RGB32)
+    p = QPainter(shot)
+    theme_preview.draw(p, shot.rect(), pal, app.font())
+    p.end()
+    seen = {shot.pixelColor(x, y).name() for x in range(shot.width()) for y in range(shot.height())}
+    wrong += [(key, part) for part in ("bg", "surface", "accent", "select", "folder", "border", "terminal_bg", "ansi_red",
+                                       "ansi_blue") if QColor(pal[part]).name() not in seen]
+check(not wrong and ctx.theme.name == "github_light", "each picture has its theme's own colours, and no theme was switched to"
+      + (f": {wrong[:5]}" if wrong else ""))
+
+
+def item(key):
+    return gallery.item(keys.index(key))
+
+
+def shown():
+    return [k for k in keys if not item(k).isHidden()]
+
+
+def whole():
+    """Every card is inside the list, and beside its neighbours, not on top of them."""
+    rects = [gallery.visualItemRect(item(k)) for k in shown()]
+    return (all(gallery.viewport().rect().contains(r) for r in rects) and len({(r.x(), r.y()) for r in rects}) == len(rects)
+            and len({r.x() for r in rects}) == min(len(rects), gallery._columns()))
+
+
+ctx.main.resize(2400, 800)                       # (it is split in two: Settings has half of it)
+spin(0.2)
+wide = gallery._columns()
+check(whole() and wide >= 2, f"{wide} beside each other, every one of them inside the page")
+cut = []
+for width in range(2370, 2400, 2):                # (Qt breaks the line early when they fill it exactly)
+    ctx.main.resize(width, 800)
+    spin(0.02)
+    cut += [] if whole() else [gallery.width()]
+check(not cut, "...whatever the width" + (f" (not at {cut})" if cut else ""))
+ctx.main.resize(1500, 700)
+spin(0.2)
+check(whole() and gallery._columns() < wide, f"...and {gallery._columns()} in a narrow window")
+ctx.main.resize(2400, 800)
+spin(0.2)
+scroll = settings_tab.scroll.verticalScrollBar()
+scroll.setValue(300)
+at = gallery.visualItemRect(item("nord")).center()
+QTest.mouseClick(gallery.viewport(), Qt.MouseButton.LeftButton, pos=at)
+spin(0.2)
+check(ctx.theme.name == "nord" and ctx.settings.get("appearance.theme") == "nord", "a click uses a theme, and it is saved")
+check(scroll.value() == 300, "...and the page stays where you scrolled it")
+check(gallery.currentItem() is item("nord") and row.editor.get() == "nord", "...the page and the drop-down say so")
+ctx.commands.set_theme("dracula")
+check(gallery.currentItem() is item("dracula") and row.editor.get() == "dracula", "chosen from the menu: the page follows")
+
+scroll.setValue(0)
+page.search.setFocus()
+QTest.keyClick(page.search, Qt.Key.Key_Down)
+gallery.setCurrentItem(item("system"))
+QTest.keyClick(gallery, Qt.Key.Key_Right)
+check(gallery.currentItem() is item(keys[1]) and ctx.theme.name == "dracula", "the arrow keys go from one to the next, without using it")
+QTest.keyClick(gallery, Qt.Key.Key_Return)
+check(ctx.theme.name == keys[1], "...and Enter uses it")
+QTest.keyClick(gallery, Qt.Key.Key_End)
+spin(0.05)
+last = gallery.visualItemRect(gallery.currentItem())
+top = gallery.viewport().mapTo(settings_tab.scroll.viewport(), last.topLeft()).y()
+check(gallery.currentItem() is item(keys[-1]) and top >= 0 and top + last.height() <= settings_tab.scroll.viewport().height(),
+      "the page scrolls along with the keys")
+
+page.search.setText("solarized")
+spin(0.05)
+check(shown() == ["solarized", "solarized_light"] and whole(), "the box finds themes by name")
+page.kinds.buttons["light"].click()
+check(shown() == ["solarized_light"], "...of the kind you chose")
+page.search.setText("dracula")
+check(shown() == [] and page.empty.isVisibleTo(page), "none: it says so")
+page.search.clear()
+check(set(groups["Light"]) <= set(shown()) and not set(groups["Dark"]) & set(shown()), "Light: only the light ones")
+settings_tab.search.setText("dracula")
+spin(0.1)
+check(shown() == ["dracula"] and not page.controls.isVisibleTo(page), "Settings' own search finds a theme by its name, dark or light")
+settings_tab.search.clear()
+page.kinds.buttons["all"].click()
+check(shown() == keys and page.controls.isVisibleTo(page), "...and clearing it brings them all back")
+check(not warnings, "no Qt warnings")
+ctx.commands.set_theme("github_light")
+settings_tab.show_page("fonts")
+
 print("fonts")
 from explorer.ui.font_picker import installed_families  # noqa: E402
 from PySide6.QtGui import QFont, QFontDatabase  # noqa: E402

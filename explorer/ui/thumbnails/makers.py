@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, FrozenSet, List
 from ...services.metadata import audio_covers, books, documents, media, raw_previews, tools
 from . import drawn, pdf_pages, pictures
 
-MAX_PICTURE_BYTES = 80 * 1024 * 1024       # bigger pictures aren't decoded (a 500 MB scan, a panorama)
+MAX_PICTURE_BYTES = 80 * 1024 * 1024       # bigger pictures aren't decoded (a 500 MB scan, a panorama): as Settings says
 KEEP_PICTURES_FROM = 1024 * 1024           # photos smaller than this are quicker to read than a kept thumbnail
 
 

@@ -1,5 +1,5 @@
 """
-KeyboardPage - every command and its shortcut (Settings -> Keyboard, F1).
+KeyboardPage - every command and its shortcut (Settings -> Keyboard and mouse -> Keyboard, F1).
 
 Commands are grouped like the menus. Double-click a shortcut (or press Enter)
 and type the new keys; Backspace or "Remove shortcut" leaves it without one.

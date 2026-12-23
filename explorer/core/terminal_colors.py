@@ -2,7 +2,7 @@
 The terminal's colours (the terminal at the bottom of the window, F4). No Qt.
 
 By default every colour is the colour theme's own, so the terminal changes with
-the theme. Any of them can be set to a colour of your own (Settings -> Terminal
+the theme. Any of them can be set to a colour of your own (Settings -> Window -> Terminal
 -> Colours); those are kept in ``terminal.colors`` ({name: "#rrggbb"}) and the
 others keep following the theme.
 

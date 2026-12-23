@@ -26,6 +26,12 @@ from ..qt_bridge import qt_schedule
 from .registry import view_class
 
 
+# Settings that say how big something is in a view, or what fits in it.
+SIZES = ("view.thumbnails", "thumbnails.from_icons", "thumbnails.from_rows", "view.list_cell_width", "view.list_flow",
+         "view.row_space", "view.icon_name_lines", "view.icon_space", "view.tree_indent", "view.columns_width",
+         "view.columns_preview")
+
+
 class ViewHost:
     _message = ""                              # shown in place of the items while there are none
     _view_state: dict = {}                     # what the last view remembered: opened folders...
@@ -162,6 +168,19 @@ class ViewHost:
         if self.view is not None:
             self.view.refresh_look()
 
+    def sort_anew(self) -> None:
+        """Names are compared in another way now (view.natural_sort): all that is listed is put in order again."""
+        if self._arrivals is not None:                       # (being read, half of it sorted the old way)
+            self.refresh()
+            return
+        self.listing.change()
+        if self._at_work is not None:
+            self._at_work.cancel()
+        token = self._at_work = CancelToken()
+        self.ctx.runner.submit(listed, self.listing.all_entries, self.listing.how, token.check, token=token, on_done=self.take_list)
+        self.qmodel.reload_children()
+        self.view.forget_listings()
+
     def _on_zoom_changed(self, mode: str, level: int) -> None:
         if self.view is not None and self.view_mode == mode:
             self.view.set_zoom(level)
@@ -172,8 +191,10 @@ class ViewHost:
         if key == "view.visible_columns":
             self._update_columns()
             view.place_name()                        # (Name moved, the others not: no new model columns)
-        elif key in ("view.thumbnails", "view.list_cell_width", "view.list_flow"):
+        elif key in SIZES:
             view.apply_zoom()
+        elif key == "view.natural_sort":
+            self.sort_anew()
         elif key.startswith("thumbnails."):
             view.viewport().update()                 # (a kind of thumbnail switched on or off)
         elif key == "view.alternate_rows" and view.shows_columns:

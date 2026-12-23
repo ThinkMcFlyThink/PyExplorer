@@ -37,9 +37,9 @@ What is done inside an [archive](archives.md) isn't in the History.
 Double-click a file (or right-click → *Open containing folder*) to go to where it is now. The right-click menu is the one
 of every file, for where the files are now, so what you moved last week can be [sent to](send-to.md) another utility.
 
-**Kept between sessions** in `history.json` next to `settings.json`, for 30 days. To keep the file small,
-it saves the newest actions up to a budget of 20,000 file paths, which is a few MB at most. A
-single bigger action (say, a 50,000-file bulk rename) is kept for the current session only,
+**Kept between sessions** in `history.json` next to `settings.json`, for 30 days and up to 1,000 actions
+(*Settings → Utilities → History*). To keep the file small, it saves the newest actions up to a budget
+of 20,000 file paths, which is a few MB at most. A single bigger action (say, a 50,000-file bulk rename) is kept for the current session only,
 and is marked *this session only*. Untick **Keep after closing** to have the history forgotten
 when PyExplorer closes. *Clear history* empties the list. It never touches your files.
 

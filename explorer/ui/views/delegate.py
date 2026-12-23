@@ -251,6 +251,8 @@ class FileDelegate(CellDelegate):
         if path:
             QToolTip.showText(event.globalPos(), view.ctx.commands.eject_button_action(path)[0], view)
             return True
+        if not view.ctx.settings.get("view.tooltips", True):
+            return True
         return super().helpEvent(event, view, option, index)
 
     # -- renaming in place ----------------------------------------------------------

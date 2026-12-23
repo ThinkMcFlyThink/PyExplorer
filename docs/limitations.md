@@ -9,11 +9,11 @@
   the macOS trash, permissions on Windows, the administrator's question there, tags in files on macOS,
   Windows terminal (also how its programs are stopped), cloud-folder detection and keep/free-up, opening pictures in
   Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
-  opened through Explorer, Git) are written but not tested on those systems. Much of it
+  opened through Explorer, Git, going with the system's light or dark mode, the flashing taskbar button) are written but not tested on those systems. Much of it
   is tested with simulated ones.
 - **The trash:** macOS doesn't say where a thing was, so only what PyExplorer put there can go back
   by itself. Deleting on servers and most network drives is for good.
-- **Tags** that other programs gave to files are known once their folder was opened, or with *Settings → Tags → Find
+- **Tags** that other programs gave to files are known once their folder was opened, or with *Settings → Files → Tags → Find
   tagged files…*. On Windows, tags are only in PyExplorer's own list.
 - **Permissions:** further rules on Linux and macOS (ACLs) are shown but can't be changed. FTP servers don't say.
 - **Git** isn't asked about folders on network drives and servers.

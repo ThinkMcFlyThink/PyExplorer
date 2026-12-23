@@ -27,7 +27,7 @@ from unicodedata import bidirectional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QGuiApplication, QKeySequence, QPainter, QRegion
-from PySide6.QtWidgets import QAbstractScrollArea
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu
 
 from ..core import terminal_colors
 from ..services.terminal_screen import BLANK, Look, Screen
@@ -129,7 +129,7 @@ class TerminalWidget(QAbstractScrollArea):
         fm = QFontMetrics(font)
         self.cell_h = max(1, fm.height())
         self.ascent = fm.ascent()
-        # The theme's colours, with any of your own on top (Settings -> Terminal -> Colours).
+        # The theme's colours, with any of your own on top (Settings -> Window -> Terminal -> Colours).
         scheme = terminal_colors.colours(self.ctx.theme.palette, self.ctx.settings.get("terminal.colors", {}))
         self.bg = QColor(scheme["background"])
         self.fg = QColor(scheme["text"])
@@ -358,6 +358,12 @@ class TerminalWidget(QAbstractScrollArea):
             p.setPen(self.cursor_colour)
             p.drawRect(rect.adjusted(0, 0, -1, -1))
             return
+        shape = self.ctx.settings.get("terminal.cursor", "block")
+        if shape != "block":                             # (the letter under it is there already: its row was painted)
+            thick = max(2, self.cell_w // 5)
+            p.fillRect(QRect(rect.x(), y, thick, self.cell_h) if shape == "line" else
+                       QRect(rect.x(), y + self.cell_h - thick, self.cell_w, thick), self.cursor_colour)
+            return
         p.fillRect(rect, self.cursor_colour)
         letter, look = line[column] if column < len(line) else BLANK
         if letter.strip():
@@ -474,8 +480,9 @@ class TerminalWidget(QAbstractScrollArea):
 
     def wheelEvent(self, event) -> None:
         self._wheel += event.angleDelta().y()                    # (a touchpad sends a little at a time)
-        steps = int(self._wheel / 40)
-        self._wheel -= 40 * steps
+        a_line = 120 / max(1, QApplication.wheelScrollLines())
+        steps = int(self._wheel / a_line)
+        self._wheel -= a_line * steps
         if self.screen.full_screen and not self.line_mode:       # (in less or man the wheel moves the text)
             self.on_input(self._arrow("A" if steps > 0 else "B") * abs(steps))
             return
@@ -540,6 +547,8 @@ class TerminalWidget(QAbstractScrollArea):
             clipboard = QGuiApplication.clipboard()
             if clipboard.supportsSelection():
                 clipboard.setText(text, clipboard.Mode.Selection)
+            if event.button() == Qt.MouseButton.LeftButton and self.ctx.settings.get("terminal.copy_on_select", False):
+                clipboard.setText(text)
 
     def mouseDoubleClickEvent(self, event) -> None:
         """Select the word under the mouse."""
@@ -555,6 +564,33 @@ class TerminalWidget(QAbstractScrollArea):
             end += 1
         self._sel_start, self._sel_end = (number, start), (number, end)
         self.viewport().update()
+
+    def contextMenuEvent(self, event) -> None:            # noqa: N802
+        """Right-click: a menu - or copy what is selected, else paste, as consoles on Windows do (terminal.right_click)."""
+        event.accept()
+        chosen = self.selected_text()
+        if self.ctx.settings.get("terminal.right_click", "menu") == "paste" and event.reason() == event.Reason.Mouse:
+            if chosen:
+                self.copy_selection()
+                self._sel_start = self._sel_end = None
+                self.viewport().update()
+            else:
+                self.paste()
+            return
+        self.menu().exec(event.globalPos())
+
+    def menu(self) -> QMenu:
+        menu, icons = QMenu(self), self.ctx.icons
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        copy = menu.addAction(icons.symbol("copy"), "Copy")
+        copy.triggered.connect(self.copy_selection)
+        copy.setEnabled(bool(self.selected_text()))
+        paste = menu.addAction(icons.symbol("paste"), "Paste")
+        paste.triggered.connect(lambda: self.paste())
+        paste.setEnabled(bool(QGuiApplication.clipboard().text()))
+        menu.addSeparator()
+        menu.addAction(icons.symbol("settings"), "Settings…").triggered.connect(lambda: self.ctx.commands.open_settings("terminal"))
+        return menu
 
     def copy_selection(self) -> None:
         text = self.selected_text()

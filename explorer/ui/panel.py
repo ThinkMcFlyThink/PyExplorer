@@ -11,7 +11,7 @@ on another panel - its tab bar (where the accent mark shows) or anywhere on
 its folder - to move it there. While dragging files, hovering over a tab
 switches to it so you can drop into that folder.
 
-Tabs can also run down the left or right side (Settings -> Behaviour -> Tabs):
+Tabs can also run down the left or right side (Settings -> Window -> Tabs):
 as tabs turned on their side (Qt's own vertical tabs: the same look, the text
 reading upwards or downwards), or as a list, where the bar draws each tab
 itself as a row with its icon, name and a close button.
@@ -30,7 +30,6 @@ from PySide6.QtWidgets import QFrame, QMenu, QStyle, QTabBar, QToolButton, QVBox
 
 from ..core import gestures
 from ..core.events import Topics
-from ..core.platform_info import home
 from . import symbols, utility
 from .system_clipboard import INTERNAL_MIME
 from .tab import BrowserTab
@@ -94,7 +93,7 @@ class TabBar(QTabBar):
         self._close_pressed = -1           # ...and a press on its close button
         self._drop_at = -1                 # a tab from another panel hovering here: where it would go
         self._held_over = -1               # files being dragged are over this tab
-        self._hold_timer = QTimer(self, singleShot=True, interval=self.HOLD_MS, timeout=self._open_held)
+        self._hold_timer = QTimer(self, singleShot=True, timeout=self._open_held)
 
     ACTIVE_LINE = 2           # px: the accent line along the top of the current tab
 
@@ -108,10 +107,17 @@ class TabBar(QTabBar):
             self.setShape(QTabBar.Shape.RoundedNorth)
         else:
             self.setShape(QTabBar.Shape.RoundedWest if self.vertical == "left" else QTabBar.Shape.RoundedEast)
-        self.setTabsClosable(not self.as_list)     # (a list draws its own: Qt centres them in a vertical tab)
+        self.show_close_buttons()
         self.setMouseTracking(self.as_list)
         self._hover = -1
         self.updateGeometry()
+        self.update()
+
+    def has_close_buttons(self) -> bool:
+        return bool(self.panel.ctx.settings.get("tabs.close_buttons", True))
+
+    def show_close_buttons(self) -> None:
+        self.setTabsClosable(not self.as_list and self.has_close_buttons())      # (a list draws its own: Qt centres them in a vertical tab)
         self.update()
 
     def row_height(self) -> int:
@@ -119,7 +125,7 @@ class TabBar(QTabBar):
 
     def tabSizeHint(self, index: int) -> QSize:          # noqa: N802
         if not self.as_list:                                  # (a long name: not a tab as wide as the window)
-            size, most = super().tabSizeHint(index), self.fontMetrics().averageCharWidth() * 36
+            size, most = super().tabSizeHint(index), int(self.panel.ctx.settings.get("tabs.max_width", 240))
             return size.boundedTo(QSize(size.width(), most) if self.vertical else QSize(most, size.height()))
         return QSize(max(120, self.width()), self.row_height())
 
@@ -168,11 +174,11 @@ class TabBar(QTabBar):
         if not icon.isNull():
             icon.paint(painter, QRect(x, rect.top() + (rect.height() - size) // 2, size, size))
         x += size + 8
-        show_close = (current or hovered) and not floating
+        show_close = (current or hovered) and not floating and self.has_close_buttons()
         right = (self._close_rect(rect).left() - 6) if show_close else rect.right() - 8
         text_colour = QColor(pal.get("fg" if (current or hovered or floating) else "fg_dim", "#cccccc"))
         painter.setPen(text_colour)
-        text = self.fontMetrics().elidedText(self.tabText(index), Qt.TextElideMode.ElideRight, max(10, right - x))
+        text = self.fontMetrics().elidedText(self.tabText(index), self.elideMode(), max(10, right - x))
         painter.drawText(QRect(x, rect.top(), max(10, right - x), rect.height()),
                          int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text)
         if show_close:
@@ -301,7 +307,7 @@ class TabBar(QTabBar):
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
             index = self.tabAt(pos)
-            if self.as_list and index >= 0 and \
+            if self.as_list and index >= 0 and self.has_close_buttons() and \
                     (index == self.currentIndex() or index == self._hover) and \
                     self._close_rect(self.tabRect(index)).contains(pos):
                 self._close_pressed = index           # our close button: closes on release
@@ -325,6 +331,12 @@ class TabBar(QTabBar):
                 return
         super().mouseReleaseEvent(event)
 
+    def wheelEvent(self, event) -> None:                  # noqa: N802
+        if self.panel.ctx.settings.get("tabs.wheel", True):
+            super().wheelEvent(event)                     # (Qt goes to the next tab, or the one before)
+        else:
+            event.accept()
+
     def mouseDoubleClickEvent(self, event) -> None:
         index = self.tabAt(event.position().toPoint())
         if index < 0:
@@ -332,7 +344,7 @@ class TabBar(QTabBar):
             return
         if event.button() == Qt.MouseButton.LeftButton and \
                 gestures.run(self.panel.ctx, gestures.TAB_DOUBLE_CLICK, panel=self.panel, index=index):
-            return                               # e.g. "double-click a tab to close it" (Settings -> Gestures)
+            return                               # e.g. "double-click a tab to close it" (Settings -> Keyboard and mouse -> Gestures)
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
@@ -421,13 +433,12 @@ class TabBar(QTabBar):
         index = self.tabAt(event.position().toPoint())
         if index != self._held_over:
             self._held_over = index
-            if index >= 0 and index != self.currentIndex():
-                self._hold_timer.start()
+            wait = int(self.panel.ctx.settings.get("tabs.hold_ms", 500))
+            if index >= 0 and index != self.currentIndex() and wait:             # (0: never)
+                self._hold_timer.start(wait)
             else:
                 self._hold_timer.stop()
         event.ignore()
-
-    HOLD_MS = 500
 
     def _open_held(self) -> None:
         if 0 <= self._held_over < self.count():
@@ -556,9 +567,24 @@ class FilePanel(QFrame):
         self.destroyed.connect(lambda *_: unsub())
 
     def apply_tab_position(self) -> None:
-        """Tabs along the top, or down the left / right side (Settings -> Behaviour -> Tabs)."""
+        """Tabs along the top, or down the left / right side (Settings -> Window -> Tabs)."""
         s = self.ctx.settings
         self.tab_widget.set_position(s.get("tabs.position", "top"), int(s.get("tabs.vertical_width", 220) or 220))
+        self.tab_bar.show_close_buttons()
+        self.show_titles()
+
+    def show_titles(self) -> None:
+        """What the tabs say (Settings -> Window -> Tabs -> A tab says)."""
+        whole = self.ctx.settings.get("tabs.title", "name") == "path"
+        self.tab_bar.setElideMode(Qt.TextElideMode.ElideLeft if whole else Qt.TextElideMode.ElideRight)      # (the end of a path tells more)
+        for tab in self.tabs:
+            self.refresh_tab_label(tab)
+        self._show_outline()
+
+    def label_of(self, tab) -> str:
+        """...the folder's name, or more of the way to it."""
+        way = self.ctx.settings.get("tabs.title", "name")
+        return tab.title if way == "name" or tab.is_utility else tab.long_title(way == "path")
 
     def _fill_split_menu(self, menu: QMenu) -> None:
         from .panel_area import LAYOUTS
@@ -611,7 +637,8 @@ class FilePanel(QFrame):
         """Several panels: an outline round the active one - and round one a tab is being dragged to."""
         outline = self._outline
         outline.setGeometry(self.rect())
-        outline.setVisible(bool(self.property("marked")) or outline.drop)
+        marked = bool(self.property("marked")) and self.ctx.settings.get("appearance.panel_outline", True)
+        outline.setVisible(marked or outline.drop)
         if outline.isVisible():
             outline.raise_()
         outline.update()
@@ -657,10 +684,10 @@ class FilePanel(QFrame):
     def open_tab(self, path: Optional[str] = None, state: Optional[dict] = None,
                  activate: bool = True, index: Optional[int] = None) -> BrowserTab:
         if state is None:
-            if path is None:      # "new tab": the current tab's folder (like Dolphin), or home (Settings -> Behaviour)
-                current = self.active_tab
-                same = self.ctx.settings.get("behaviour.new_tab_folder", "current") != "home"
-                path = current.current_folder if same and current and current.current_folder else home()
+            if path is None:      # "new tab": the current tab's folder (like Dolphin), or what Settings -> Window -> Tabs says
+                current, wanted = self.active_tab, self.ctx.settings.get("behaviour.new_tab_folder", "current")
+                same = wanted == "current" and current and current.current_folder
+                path = "computer://" if wanted == "computer" else current.current_folder if same else self.ctx.commands.start_folder()
             state = {"path": path}
         if utility.is_utility_state(state):
             tab = utility.create(state["utility"], self, self.ctx, state)
@@ -669,10 +696,15 @@ class FilePanel(QFrame):
         self._insert(tab, index, activate)
         return tab
 
+    def open_beside(self, path: str, index: Optional[int] = None, first: bool = True) -> BrowserTab:
+        """A folder opened in a new tab from the one on show (a middle click, "Open in new tab"): behind it, or in front at
+        once (Settings -> Window -> Tabs). ``first``: of several."""
+        return self.open_tab(path, activate=first and bool(self.ctx.settings.get("tabs.to_front", False)), index=index)
+
     def open_utility(self, kind: str, state: Optional[dict] = None, activate: bool = True,
                      as_tab: bool = False):
         """Open a utility (Search, Rename...): in a window of its own, or as a tab right after the
-        current tab - as Settings -> Behaviour -> Utilities says (``as_tab``: a tab whatever it says)."""
+        current tab - as its page in Settings says (``as_tab``: a tab whatever it says)."""
         utilities = self.ctx.utilities
         if not as_tab and utilities is not None and utilities.wants_window(kind):
             return utilities.open_window(kind, state, activate)
@@ -680,10 +712,10 @@ class FilePanel(QFrame):
 
     def _insert(self, tab: BrowserTab, index: Optional[int], activate: bool) -> None:
         tab.panel = self
-        if index is None:              # next to the current tab, or at the end (Settings -> Behaviour)
+        if index is None:              # next to the current tab, or at the end (Settings -> Window -> Tabs)
             at_end = self.ctx.settings.get("behaviour.new_tab_position", "next") == "end"
             index = self.tab_widget.count() if at_end or not self.tab_widget.count() else self.active_index + 1
-        index = self.tab_widget.insertTab(index, tab, tab.icon, tab.title)
+        index = self.tab_widget.insertTab(index, tab, tab.icon, self.label_of(tab))
         self.tab_widget.setTabToolTip(index, tab.path)
         if activate or self.tab_widget.count() == 1:
             self.activate(index, focus=activate)
@@ -714,7 +746,10 @@ class FilePanel(QFrame):
         self.tab_widget.removeTab(index)
         tab.shutdown()
         tab.deleteLater()
+        last = self.tab_widget.count() == 0 and not self.area.is_split
         self._never_empty()
+        if last and self.ctx.settings.get("tabs.last_closed", "home") == "quit":
+            QTimer.singleShot(0, self.ctx.commands.quit)            # (the click that closed it is over by then)
 
     def _never_empty(self) -> None:
         """The last tab went: a split side closes, the only one gets a new tab."""
@@ -722,7 +757,7 @@ class FilePanel(QFrame):
             if self.area.is_split:
                 self.area.remove_panel(self)
             else:
-                self.open_tab(home())
+                self.open_tab(self.ctx.commands.start_folder())
 
     def close_others(self, keep: BrowserTab) -> None:
         for tab in [t for t in self.tabs if t is not keep]:
@@ -768,8 +803,9 @@ class FilePanel(QFrame):
         window the location changed, which made the status bar re-measure and flicker."""
         index = self.tab_widget.indexOf(tab)
         if index >= 0:
-            if self.tab_widget.tabBar().tabText(index) != tab.title:
-                self.tab_widget.setTabText(index, tab.title)
+            label = self.label_of(tab)
+            if self.tab_widget.tabBar().tabText(index) != label:
+                self.tab_widget.setTabText(index, label)
             self.tab_widget.setTabIcon(index, tab.icon)
             self.tab_widget.setTabToolTip(index, tab.path)
 
@@ -795,5 +831,5 @@ class FilePanel(QFrame):
             if tab_state.get("path") or utility.is_utility_state(tab_state):
                 self.open_tab(state=tab_state, activate=False, index=self.tab_widget.count())
         if not self.tabs:
-            self.open_tab(home())
+            self.open_tab(self.ctx.commands.start_folder())
         self.activate(int(state.get("active", 0) or 0), focus=False)

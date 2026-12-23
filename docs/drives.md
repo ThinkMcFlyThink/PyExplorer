@@ -47,7 +47,7 @@ macOS isn't covered yet.
 **How full is it?** Every drive in the sidebar and in the Computer view has a thin bar under
 its name, filled in the theme's accent colour, or its error colour (usually red) above 90 % full.
 Point at the drive to see "X free of Y". The Computer view's Size column shows the free space.
-Turn the bars off under *View → Drive usage bars* (or *Settings → Sidebar*). The numbers are
+Turn the bars off under *View → Drive usage bars* (or *Settings → Window → Sidebar*). The numbers are
 measured in the background, so a slow or stuck network share never holds up the window.
 
 | Kind of drive | Where the numbers come from |

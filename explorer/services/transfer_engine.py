@@ -39,7 +39,7 @@ so small ones share that wait. Which way they go depends on the destination (_ro
     a local disk          in groups: flushed together, checked together (services/group_copy.py)
     a network drive       several side by side, each all the way by itself (SideBySide, below)
     a server (sftp...)    one after the other, as are big files everywhere, and all of them if
-                          Settings -> Transfers -> Small files is "one at a time"
+                          Settings -> Utilities -> Transfers -> Small files is "one at a time"
 
 Steps: plan (walk the sources, ask about name conflicts) -> space check ->
 copy/verify each item -> tidy up (moves: remove emptied source folders) or
@@ -419,7 +419,8 @@ class TransferEngine:
 
     # -- 1. plan --------------------------------------------------------------------
     def _plan(self, t: Transfer, dst_fs, move: bool, tops: List[dict], changed: set) -> None:
-        policy = {"choice": None}
+        chosen = self._options().get("conflicts")                # (Settings -> Utilities -> Transfers; else each is asked about)
+        policy = {"choice": chosen if chosen in (Conflict.OVERWRITE, Conflict.SKIP, Conflict.RENAME) else None}
         here: Dict[str, bool] = {}                               # source folder -> is it the destination itself?
         free = _FreeNames(dst_fs, t.dest, len(t.sources))
         for top, src in enumerate(t.sources):

@@ -21,7 +21,7 @@ it to another tool...), and "Rescan"; the totals follow what you do. It opens in
 a window of its own or as a tab (its button).
 The reading itself is services/disk_usage.py.
 
-Shared with Search (Settings -> Search -> "Share what is read with Disk usage"):
+Shared with Search (Settings -> Utilities -> Disk usage -> "Share what is read with Search"):
 folders are read through the search indexes, so a folder Search has indexed
 opens here at once, and one read here can be searched at once. An index older
 than "Re-read the disk after" is shown at once and read again behind it;

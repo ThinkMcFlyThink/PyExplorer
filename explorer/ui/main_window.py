@@ -10,9 +10,9 @@ MainWindow - lays out the pieces:
 The sidebar, terminal and info panel are QDockWidgets: they can be resized,
 moved to another edge or floated (drag them by their title: "Places", the
 terminal's bar, the Info bar), and Qt remembers their layout between sessions.
-Settings -> Appearance -> "Lock the side panes" keeps them where they are.
+Settings -> Window -> Layout -> "Lock the side panes" keeps them where they are.
 The terminal fits between the sidebar and the Info panel, or spans the whole
-width (Settings -> Terminal).
+width (Settings -> Window -> Terminal).
 
 This class owns very little logic: showing/hiding things, and saving the
 window + session on exit. The toolbar is its own piece (toolbar.py).
@@ -140,6 +140,8 @@ class MainWindow(GoesFirst, QMainWindow):
     def apply_chrome(self) -> None:
         """Show / hide the toolbar, status bar and sidebar as the settings say."""
         s = self.ctx.settings
+        self.menuBar().setVisible(bool(s.get("appearance.show_menubar", True)))        # (its shortcuts are the window's: they stay)
+        self.statusBar().show_parts()
         self.toolbar.setVisible(bool(s.get("appearance.show_toolbar", True)))
         self.statusBar().setVisible(bool(s.get("appearance.show_statusbar", True)))
         if self.isVisible():                            # (before the first show, restore() decides)
@@ -171,10 +173,15 @@ class MainWindow(GoesFirst, QMainWindow):
 
     def _on_location(self, path: str = "", tab=None, **_) -> None:
         """The window title names the current folder (handy in the taskbar and window switcher)."""
-        title = tab.title if tab is not None else ""
-        self.setWindowTitle(f"{title} — {APP_NAME}" if title else APP_NAME)
+        self.show_title(tab)
         if self.ctx.actions is not None:
             self.ctx.actions.sync_checks()               # (some are of the tab: "Changes only")
+
+    def show_title(self, tab=None) -> None:
+        tab = tab if tab is not None else self.ctx.commands.active_tab()
+        whole = self.ctx.settings.get("appearance.title", "name") == "path"
+        title = "" if tab is None else tab.long_title(True) if whole and not tab.is_utility else tab.title
+        self.setWindowTitle(f"{title} — {APP_NAME}" if title else APP_NAME)
 
     # -- terminal / sidebar ----------------------------------------------------
     @property
@@ -241,8 +248,16 @@ class MainWindow(GoesFirst, QMainWindow):
 
     confirm_close = None          # set by app.py: e.g. "transfers are running - quit anyway?"
 
+    def _tabs_may_go(self) -> bool:
+        count = sum(len(panel.tabs) for panel in self.panel_area.panels)
+        if count < 2 or not self.ctx.settings.get("tabs.confirm_quit", False):
+            return True
+        from . import dialogs
+        again = " They will be open again next time." if self.ctx.settings.get("behaviour.restore_session", True) else ""
+        return dialogs.confirm(self, "Close PyExplorer", f"{count} tabs are open.{again}", "Close them")
+
     def closeEvent(self, event) -> None:
-        if self.confirm_close is not None and not self.confirm_close():
+        if not self._tabs_may_go() or (self.confirm_close is not None and not self.confirm_close()):
             event.ignore()
             return
         try:

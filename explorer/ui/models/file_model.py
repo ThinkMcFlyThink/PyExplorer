@@ -31,9 +31,10 @@ from PySide6.QtGui import QColor
 from ...core import cloud
 from ...core.fileinfo import FileEntry, same_files
 from ...core.folder_model import Listing, Rows
-from ...core.formatting import human_size, human_time
+from ...core.formatting import human_size, human_time, size_cell
 from ...core.grouping import is_heading
 from ...core.paths import outermost
+from ...services.git import IGNORED
 from ..system_clipboard import INTERNAL_MIME, paths_to_mime
 
 ENTRY_ROLE = Qt.ItemDataRole.UserRole + 1          # data(index, ENTRY_ROLE) -> FileEntry
@@ -74,6 +75,7 @@ class FileModel(QAbstractItemModel):
         self.headings: Sequence[int] = ()            # the rows of the top level that are headings
         self.heading_rows: frozenset = frozenset()
         self._cloud_roots: Dict[str, object] = {}    # folder -> CloudRoot (or None), cached lookups
+        self._on_network: Dict[str, bool] = {}       # folder -> is it on a network drive or a server?
         self._children: Dict[str, Listing] = {}      # the sub-folders that have been read, by path
         self._loading: set = set()
         self._reset_lookups()
@@ -93,6 +95,7 @@ class FileModel(QAbstractItemModel):
         self.rows, self._top = rows, rows.entries
         self.headings, self.heading_rows = rows.headings, frozenset(rows.headings)
         self._cloud_roots.clear()
+        self._on_network.clear()
         self._reset_lookups()
         self.endResetModel()
 
@@ -330,8 +333,11 @@ class FileModel(QAbstractItemModel):
 
     def git_mark(self, entry: FileEntry) -> str:
         """What Git says about it (services/git.py), or ""."""
-        git = self.ctx.git if self.shows_git else None
-        return git.mark(entry.name, entry.parent or "") if git is not None else ""
+        git, get = self.ctx.git if self.shows_git else None, self.ctx.settings.get
+        if git is None or not get("git.marks", True):
+            return ""
+        mark = git.mark(entry.name, entry.parent or "")
+        return "" if mark == IGNORED and not get("git.ignored", True) else mark
 
     # ==================================================================
     # Cell contents
@@ -364,7 +370,7 @@ class FileModel(QAbstractItemModel):
             if entry.parent == "computer://":            # Computer view: free space of each drive
                 usage = self.ctx.drive_usage.get(entry.path) if self.ctx.drive_usage else None
                 return f"{human_size(usage.free)} free" if usage is not None else ""
-            return "" if entry.is_dir else human_size(entry.size)
+            return "" if entry.is_dir else size_cell(entry.size)
         if col == "type":
             if entry.is_dir and self.ctx.pods is not None and self.ctx.pods.is_pod(entry.path):
                 return "Pod (links)"
@@ -415,6 +421,16 @@ class FileModel(QAbstractItemModel):
         return col != "name" or entry.hidden or self.ctx.clipboard.is_cut(entry.path) or \
             bool(entry.extra and entry.extra.get("mounted") is False)
 
+    def _may_read(self, entry: FileEntry) -> bool:
+        """Is it read for a thumbnail? (Not on a network drive, if Settings says so.)"""
+        if self.ctx.settings.get("thumbnails.network", True):
+            return True
+        folder = entry.parent or ""
+        there = self._on_network.get(folder)
+        if there is None:
+            there = self._on_network[folder] = self.ctx.commands.is_network_location(entry.path)
+        return not there
+
     def _decoration(self, entry: FileEntry):
         state, root = self.cloud_info(entry)
         overlays = self.badge_overlays
@@ -422,7 +438,7 @@ class FileModel(QAbstractItemModel):
         # Thumbnails read the file, which would DOWNLOAD a cloud-only file: skip those.
         real = entry.path if "://" not in entry.path else self._real_path(entry.path)
         if self.thumbnail_size and not entry.is_dir and real and state != cloud.ONLINE and \
-                self.ctx.thumbnails.handles(entry.ext):
+                self.ctx.thumbnails.handles(entry.ext) and self._may_read(entry):
             icon = self.ctx.thumbnails.get(real, entry.mtime, self.thumbnail_size, entry.size,
                                            lambda p=entry.path: self.refresh_path(p),
                                            lambda p=entry.path: self.index_for_path(p).isValid(),   # (still shown here?)

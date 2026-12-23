@@ -37,8 +37,8 @@ the work for the previous file (external programs are stopped). Results are cach
 going back to a file is instant. Files that are only in the cloud are not read, so nothing
 is downloaded by accident, and network files show the details that can be read cheaply.
 
-Options are in *Settings → Info panel*: pictures, video frames, and how many lines of text
-to preview. To add a new kind of file, see the recipe in [Extending it](development.md#extending-it-recipes).
+Options are in *Settings → Window → Info panel*: pictures and how high they may be, video frames, and how many lines
+of text to preview. To add a new kind of file, see the recipe in [Extending it](development.md#extending-it-recipes).
 
 ## Programs it can use
 

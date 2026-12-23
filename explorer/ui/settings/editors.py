@@ -18,7 +18,7 @@ from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QAbstractButton, QComboBox, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFileDialog, QLineEdit, QPlainTextEdit,
                                QPushButton, QSizePolicy, QSpinBox, QWidget)
 
 from ...core import formatting
@@ -141,6 +141,7 @@ def _int(s: Setting, ctx, on_change) -> Editor:
     w.setGroupSeparatorShown(s.maximum >= 10_000)
     w.setMinimumWidth(150)
     w.setMaximumWidth(EDITOR_WIDTH)
+    w.lineEdit().setTextMargins(6, 0, 0, 0)               # (as far from the edge as in the drop-downs: Qt leaves none)
     w.setAccelerated(True)
     timer = _debounced(w, lambda: on_change(w.value()))
     w.valueChanged.connect(lambda _v: timer.start())
@@ -165,9 +166,17 @@ def choice_options(s: Setting, ctx) -> list:
     if s.source == "view_modes":
         from ..views.registry import VIEW_TYPES
         return [(mode, label) for mode, (label, _cls, _icon) in VIEW_TYPES.items()]
-    if s.source == "date_formats":
+    if s.source.startswith(("levels:", "sizes:")):             # the icon sizes of a view: which of them, or in pixels
+        from ..views.registry import view_class
+        what, _, mode = s.source.partition(":")
+        sizes = view_class(mode).ZOOM_SIZES
+        return [(n if what == "levels" else px, f"{px} px") for n, px in enumerate(sizes)]
+    if s.source.startswith("themes:"):                         # the light ones, or the dark ones
+        from ..themes import display_name, grouped
+        return [(key, display_name(key)) for group, keys in grouped() if group.lower() == s.source[7:] for key in keys]
+    if s.source in ("date_formats", "older_dates"):
         out = []
-        for pattern in formatting.DATE_PRESETS:
+        for pattern in formatting.DATE_PRESETS if s.source == "date_formats" else formatting.OLDER_PRESETS:
             example = formatting.example_time(pattern)
             out.append((pattern, f"{example}  (relative)" if pattern == formatting.RELATIVE else example))
         return out
@@ -231,14 +240,30 @@ def _font(s: Setting, ctx, on_change) -> Editor:
 def _text(s: Setting, ctx, on_change) -> Editor:
     w = QLineEdit(clearButtonEnabled=True)
     w.setFixedWidth(EDITOR_WIDTH)
-    w.setPlaceholderText("Automatic")
+    w.setPlaceholderText(s.placeholder)
     w.editingFinished.connect(lambda: on_change(w.text().strip()))
     return Editor(w, lambda: w.text().strip(), lambda v: _quiet([w], lambda: w.setText("" if v is None else str(v))))
 
 
-def _paths(s: Setting, ctx, on_change) -> Editor:
+def _folder(s: Setting, ctx, on_change) -> Editor:
+    """A folder: typed, or chosen with the button in the field."""
+    editor = _text(s, ctx, on_change)
+    w = editor.widget
+
+    def choose() -> None:
+        folder = QFileDialog.getExistingDirectory(w.window(), s.label, w.text().strip())
+        if folder:
+            w.setText(folder)
+            on_change(folder)
+    button = w.addAction(ctx.icons.symbol("folder", force=True), QLineEdit.ActionPosition.TrailingPosition)
+    button.setToolTip("Choose a folder…")
+    button.triggered.connect(choose)
+    return editor
+
+
+def _lines(s: Setting, ctx, on_change) -> Editor:
     w = QPlainTextEdit()
-    w.setPlaceholderText("/path/to/folder\n…")
+    w.setPlaceholderText(s.placeholder)
     w.setTabChangesFocus(True)
     w.setFixedWidth(EDITOR_WIDTH)
     w.setFixedHeight(w.fontMetrics().lineSpacing() * 4 + 14)
@@ -274,7 +299,7 @@ def _action(s: Setting, ctx, on_change) -> Editor:
 
 
 _FACTORIES = {"bool": _bool, "int": _int, "choice": _choice, "theme": _theme, "font": _font, "monofont": _font,
-              "text": _text, "paths": _paths, "columns": _columns, "action": _action}
+              "text": _text, "folder": _folder, "lines": _lines, "columns": _columns, "action": _action}
 
 
 def make_editor(s: Setting, ctx, on_change: Callable[[Any], None]) -> Optional[Editor]:

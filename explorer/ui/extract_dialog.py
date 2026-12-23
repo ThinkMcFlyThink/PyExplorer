@@ -124,7 +124,8 @@ class ExtractDialog(PlanDialog):
         if self.roots is None:
             from .archive_ops import ArchiveOps
             self.about.setText(ArchiveOps.describe(index))
-            self.into_check.setChecked(len(index.list(self.base)) != 1)          # (several items: keep them together)
+            own = self.ctx.settings.get("archives.new_folder", "auto")
+            self.into_check.setChecked(own == "always" or own == "auto" and len(index.list(self.base)) != 1)      # (several: kept together)
         else:
             self.about.setText(plural(len(self.roots), "selected item") + (f" from {self.base}" if self.base else ""))
         self.into_name.setEnabled(self.into_check.isChecked())

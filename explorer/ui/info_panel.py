@@ -37,7 +37,7 @@ from ..core.tasks import CancelToken
 DETAILS_DELAY_MS = 120          # pause before reading details (arrow-key scrolling stays light)
 CACHE_SIZE = 96
 PREVIEW_CACHE_SIZE = 24
-PREVIEW_MAX_HEIGHT = 420
+FORMATS = ("view.size_units", "view.date_format", "view.older_dates")
 CATEGORY_NAMES = {"folder": "Folders", "image": "Images", "video": "Videos", "audio": "Audio", "archive": "Archives",
                   "code": "Code", "document": "Documents", "text": "Text", "executable": "Programs", "other": "Other"}
 _LONG_TOKEN = re.compile(r"\S{26,}")
@@ -76,6 +76,7 @@ class _Preview(QLabel):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent, objectName="InfoPreview")
+        self.highest = 420                      # px (info_panel.picture_height)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._image: Optional[QImage] = None
@@ -98,7 +99,7 @@ class _Preview(QLabel):
         dpr = self.devicePixelRatioF()
         w = max(self.width(), 60)
         img = self._image
-        scale = min(w / img.width(), PREVIEW_MAX_HEIGHT / img.height(), 1.0)
+        scale = min(w / img.width(), self.highest / img.height(), 1.0)
         tw, th = max(1, int(img.width() * scale)), max(1, int(img.height() * scale))
         pm = QPixmap.fromImage(img.scaled(int(tw * dpr), int(th * dpr), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
@@ -291,12 +292,12 @@ class InfoPanel(QWidget):
 
     def _on_setting(self, key: str = "", **_) -> None:
         if not self.active:
-            if key.startswith("info_panel.") or key in ("view.size_units", "view.date_format"):
+            if key.startswith("info_panel.") or key in FORMATS:
                 self._cache.clear()
             return
         if key in ("info_panel.visible", "info_panel.collapsed"):
             return
-        if key.startswith("info_panel.") or key in ("view.size_units", "view.date_format"):
+        if key.startswith("info_panel.") or key in FORMATS:
             self._cache.clear()
             self._previews.clear()
             self.refresh(force=True)
@@ -443,7 +444,8 @@ class InfoPanel(QWidget):
             return
         token = token or self._token or CancelToken()
         self._token = token
-        max_px = int(min(1000, max(360, self.width() * self.devicePixelRatioF())))
+        self.preview.highest = int(self.ctx.settings.get("info_panel.picture_height", 420))
+        max_px = int(min(2000, max(360, self.width() * self.devicePixelRatioF())))
 
         def done(image) -> None:
             self._previews[key] = image

@@ -2,18 +2,18 @@
 SettingsTab - every setting, in a utility tab (Ctrl+,).
 
     ┌ ⚙ Settings  · changes apply straight away              [⌕ Find a setting      ] ┐
-    │ ◐ Appearance │  Appearance                                                       │
-    │ ▭ Toolbar    │  Colours, fonts and icons.                                        │
-    │ ≣ Views      │  THEME                                                            │
-    │ ↖ Behaviour  │  ┌──────────────────────────────────────────────────────────────┐ │
-    │ ▯ Sidebar    │  │ Colour theme                          [GitHub Light     ▾] ↺ │ │
-    │ ▣ Terminal   │  │ System follows your desktop's own look…                      │ │
-    │ …            │  ├──────────────────────────────────────────────────────────────┤ │
+    │ ◐ Appearance⌄│  Themes                                                           │
+    │    A Fonts   │  Each one as PyExplorer looks in it. Click one to use it.         │
+    │    ◒ Themes  │  THEME                                                            │
+    │ ▱ Files     ›│  ┌──────────────────────────────────────────────────────────────┐ │
+    │ …            │  │ Colour theme                          [GitHub Light     ▾] ↺ │ │
+    │ ──────────── │  │ System follows your desktop's own look…                      │ │
+    │ ≡ Advanced   │  ├──────────────────────────────────────────────────────────────┤ │
 
-Everything on the pages comes from core/settings_schema.py: this file only
-lays it out. Each row's editor is made by editors.py; the few pages that
-need more than rows (Keyboard, Toolbar, saved logins, terminal colours) are separate
-widgets (keyboard.py, toolbar_page.py, logins.py, terminal_colours.py), listed in CUSTOM below.
+The list on the left is page_list.py. Everything on the pages comes from core/settings_schema.py (and
+core/settings_pages/): this file only lays it out. Each row's editor is made by editors.py; the few pages that
+need more than rows (Themes, Keyboard, Toolbar, Tags, saved logins, terminal colours) are
+separate widgets (themes_page.py, keyboard.py...), listed in _custom_pages below.
 
 A change is stored at once (and applied, through the schema's ``apply``
 command); ↺ puts a setting back to its default. Typing in the search box
@@ -23,15 +23,16 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from ...core import settings_schema as schema
 from ...core.events import Topics
 from ..utility.base import UtilityTab
 from .editors import make_editor
+from .page_list import PageList
 
 CONTENT_WIDTH = 860            # the pages' maximum width: long lines are hard to read
 
@@ -42,8 +43,9 @@ def _custom_pages() -> Dict[str, Callable]:
     from .logins import LoginsPage
     from .terminal_colours import TerminalColoursPage
     from .tags_page import TagsPage
+    from .themes_page import ThemesPage
     from .toolbar_page import ToolbarPage
-    return {"keyboard": KeyboardPage, "toolbar": ToolbarPage, "logins": LoginsPage,
+    return {"themes": ThemesPage, "keyboard": KeyboardPage, "toolbar": ToolbarPage, "logins": LoginsPage,
             "terminal_colours": TerminalColoursPage, "tags": TagsPage}
 
 
@@ -189,7 +191,8 @@ class SettingsPage(QWidget):
 
     def filter(self, query: str) -> bool:
         """Show only what matches ``query`` ("" = everything). True if anything is shown."""
-        page_hit = bool(query) and schema.matches(query, self.page.title, self.page.keywords)
+        page_hit = schema.page_matches(query, self.page)
+        self.title.setText(" › ".join(filter(None, (self.page.section if query else "", self.page.title))))
         any_shown = False
         for label, card, rows in self.sections:
             shown = 0
@@ -223,7 +226,7 @@ class SettingsTab(UtilityTab):
     def __init__(self, panel, ctx, state: Optional[dict] = None) -> None:
         self.rows: Dict[str, SettingRow] = {}
         self.pages: Dict[str, SettingsPage] = {}
-        self._current = "appearance"
+        self._current = schema.START
         super().__init__(panel, ctx, state)
         self._unsubs.append(ctx.bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting))
 
@@ -242,12 +245,9 @@ class SettingsTab(UtilityTab):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        self.nav = QListWidget(self, objectName="SettingsNav")
-        self.nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.nav.setFixedWidth(210)
-        self.nav.setIconSize(QSize(16, 16))
-        self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._schema = {page.id: page for page in schema.pages()}
+        self.nav = PageList(self.ctx, list(self._schema.values()), self)
+        self.nav.chosen.connect(self.show_page)
         row.addWidget(self.nav)
 
         self.scroll = QScrollArea(self, objectName="SettingsScroll")
@@ -271,17 +271,11 @@ class SettingsTab(UtilityTab):
 
         # Pages are built when first shown (or all at once for a search): fewer widgets
         # means a faster tab, and a faster theme switch while it is open.
-        self._schema = {page.id: page for page in schema.pages()}
-        for page in self._schema.values():
-            item = QListWidgetItem(self.ctx.icons.symbol(page.icon, force=True), page.title)
-            item.setData(Qt.ItemDataRole.UserRole, page.id)
-            self.nav.addItem(item)
         self.empty = QLabel("No settings match. Try another word.", self, objectName="SettingHelp")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.hide()
         self.column.addWidget(self.empty)
         self.column.addStretch(1)
-        self.nav.currentItemChanged.connect(self._on_nav)
 
     # ==================================================================
     # Pages and search
@@ -306,7 +300,7 @@ class SettingsTab(UtilityTab):
 
     def show_page(self, page_id: str) -> None:
         if page_id not in self._schema:
-            page_id = "appearance"
+            page_id = schema.START
         if self.search.text():
             self.search.blockSignals(True)
             self.search.clear()
@@ -314,11 +308,7 @@ class SettingsTab(UtilityTab):
             for page in self.pages.values():
                 page.filter("")
         self._current = page_id
-        for i in range(self.nav.count()):
-            if self.nav.item(i).data(Qt.ItemDataRole.UserRole) == page_id:
-                self.nav.blockSignals(True)
-                self.nav.setCurrentRow(i)
-                self.nav.blockSignals(False)
+        self.nav.show_page(page_id)
         self._show_only(page_id)
 
     def _show_only(self, page_id: str) -> None:
@@ -328,10 +318,6 @@ class SettingsTab(UtilityTab):
         self.empty.hide()
         self.scroll.verticalScrollBar().setValue(0)
 
-    def _on_nav(self, current, _previous) -> None:
-        if current is not None:
-            self.show_page(current.data(Qt.ItemDataRole.UserRole))
-
     def _filter(self, text: str) -> None:
         query = text.strip()
         if not query:
@@ -340,10 +326,7 @@ class SettingsTab(UtilityTab):
             self.show_page(self._current)
             return
         self.build_all()                                  # a search looks at every page
-        self.nav.blockSignals(True)
-        self.nav.clearSelection()
-        self.nav.setCurrentRow(-1)
-        self.nav.blockSignals(False)
+        self.nav.show_page("")                             # (what is shown is on no page in particular)
         found = 0
         for page in self.pages.values():
             hit = page.filter(query)

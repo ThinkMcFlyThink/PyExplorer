@@ -30,7 +30,7 @@ def tip(ctx, entry, mark: str) -> str:
 
 def branch_note(tab) -> Optional[Note]:
     repo = tab.ctx.git.repo_of(tab.path)
-    if repo is None:
+    if repo is None or not tab.ctx.settings.get("git.branch", True):
         return None
     return Note("branch", repo.name, repo.counts, repo.summary, lambda pos: _menu(tab).exec(pos))
 
@@ -49,7 +49,7 @@ def _menu(tab) -> QMenu:
             menu.addAction(ctx.icons.symbol("copy"), "Copy the branch's name").triggered.connect(
                 lambda: ctx.commands.copy_text(repo.branch))
     menu.addSeparator()
-    menu.addAction(ctx.icons.symbol("settings"), "Settings…").triggered.connect(lambda: ctx.commands.open_settings("views"))
+    menu.addAction(ctx.icons.symbol("settings"), "Settings…").triggered.connect(lambda: ctx.commands.open_settings("git"))
     return menu
 
 

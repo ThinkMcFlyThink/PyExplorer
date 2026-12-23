@@ -8,7 +8,7 @@ What shows how a transfer is going, in the Transfers window and at the foot of a
 Copying is the theme's accent, checking its green, everywhere (phase_colours). Without verification there is
 nothing to check, and only the first is seen.
 
-The plot has straight lines between the samples, or a smooth curve (Settings -> Transfers -> Speed graph): a
+The plot has straight lines between the samples, or a smooth curve (Settings -> Utilities -> Transfers -> Speed graph): a
 monotone cubic (Fritsch-Carlson). It bends between the samples but never overshoots them, so it never dips
 below zero or above the peak, and the shading under it always reaches down to the bottom.
 """

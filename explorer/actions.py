@@ -171,6 +171,8 @@ def register_all(reg: ActionRegistry, ctx) -> None:
     reg.add("panel.switch", "Switch panel", c.focus_other_panel, "F6", i("split"))
     reg.add("window.sidebar", "Sidebar", c.toggle_sidebar, "F9", i("sidebar", "sidebar-show"),
             check=lambda: ctx.main.sidebar_visible, repeat=False)
+    reg.add("window.menubar", "Menu bar", c.toggle_menubar, "Ctrl+M", i("menu"),
+            check=lambda: s.get("appearance.show_menubar", True), repeat=False)
     reg.add("window.toolbar", "Toolbar", c.toggle_toolbar, "", i("toolbar"),
             check=lambda: s.get("appearance.show_toolbar", True))
     reg.add("window.statusbar", "Status bar", c.toggle_statusbar, "", i("statusbar"),
@@ -262,6 +264,7 @@ def register_all(reg: ActionRegistry, ctx) -> None:
         reg.add(f"group.{key}", label, lambda k=key: c.set_group(k), check=lambda k=key: s.get("view.group_by") == k)
     reg.add("groups.fold", "Fold all groups", lambda: c.fold_groups(True), "", i("chevron-right"))
     reg.add("groups.unfold", "Unfold all groups", lambda: c.fold_groups(False), "", i("chevron-down"))
+    reg.add("view.themes", "Browse themes…", lambda: c.open_settings("themes"), "", i("themes"))
     for name in THEME_NAMES:
         reg.add(f"theme.{name}", display_name(name), lambda n=name: c.set_theme(n),
                 check=lambda n=name: ctx.theme.name == n)

@@ -9,7 +9,7 @@ Keys use dots to reach into nested dictionaries, e.g.::
 ``DEFAULTS`` below is the complete list of settings. To add a new setting
 just add it here - old settings files automatically pick up the default
 because saved values are merged *on top of* the defaults. To show it in the
-Settings tab, add one line to ``core/settings_schema.py``.
+Settings tab, add one line to its page in ``core/settings_pages/``.
 
 Every ``set`` publishes ``Topics.SETTINGS_CHANGED`` so other parts of the
 app can react without this class knowing about them.
@@ -20,13 +20,16 @@ import copy
 import json
 from typing import Any, Dict, Optional
 
-from . import gestures, thumbnail_kinds
+from . import gestures, menu_parts, thumbnail_kinds
 from .events import EventBus, Topics
 from .storage import JsonStore
 
 DEFAULTS: Dict[str, Any] = {
     "appearance": {
         "theme": "dark",          # see ui/theme.py for the list ("system" = your OS look)
+        "follow_system": False,   # the theme goes with the system's light or dark mode: one of these two
+        "light_theme": "light",
+        "dark_theme": "dark",
         "font_family": "",        # "" = the system's interface font; else a font name, e.g. "Ubuntu"
         "terminal_font": "",      # "" = the system's monospace font; else a monospace font name
         "font_size": 0,           # 0 = use the system font size
@@ -35,24 +38,36 @@ DEFAULTS: Dict[str, Any] = {
         "show_sidebar": True,
         "show_statusbar": True,
         "show_toolbar": True,
+        "show_menubar": True,
+        "status_space": True,     # in the status bar: free space on the drive...
+        "status_zoom": True,      # ...and the zoom slider
+        "title": "name",          # the window's title: name (of the folder) | path (all of it)
+        "panel_outline": True,    # several panels: an outline round the active one
+        "sidebar_icon_size": 0,   # px; 0 = as the desktop has it
+        "drive_full": 90,         # %: a drive this full has its bar in red
         "drive_usage": True,      # bars showing how full each drive is (sidebar + Computer view)
         "tinted_scrollbars": False,  # scroll bar handles in the theme's soft accent (not for "system")
+        "scrollbar_width": 11,    # px (not for "system")
         "lock_panes": False,      # True: the sidebar, terminal and Info panel can't be dragged elsewhere
     },
     "toolbar": {
         # The main toolbar (ui/toolbar.py). items: [] = the default layout.
         "items": [],
         "style": "auto",          # auto | icons | text_beside | text_under
-        "icon_size": 18,          # 16 | 18 | 22
+        "icon_size": 18,          # 16 | 18 | 22 | 28 | 36
     },
     "view": {
         "mode": "details",        # icons | list | details | tree  (global for all tabs)
         # Zoom level per view mode - an index into each view's list of sizes.
-        "zoom": {"icons": 2, "list": 1, "details": 1, "tree": 1},
+        "zoom": {"icons": 2, "list": 1, "details": 1, "tree": 1, "columns": 1},
         "show_hidden": False,
+        "hide_names": [],         # names that count as hidden too: ["*.bak", "__pycache__/"] (core/patterns.py)
+        "row_space": "normal",    # air above and below a row's text: compact | normal | roomy
+        "tooltips": True,         # pointing at a file says its size, date...
         "folders_first": True,
         "sort_key": "name",       # name | size | type | modified
         "sort_reverse": False,
+        "natural_sort": True,     # numbers in names by their value: "file 2" before "file 10"
         "group_by": "none",       # none | name | type | size | modified | tags (core/grouping.py)
         "trash_sort": ["deleted", True],   # the trash has an order of its own: (column, descending)
         # Column widths (pixels) for details/tree views.
@@ -62,21 +77,41 @@ DEFAULTS: Dict[str, Any] = {
         "thumbnails": True,       # thumbnails instead of type icons (the kinds: "thumbnails" below)
         "list_cell_width": 240,
         "list_flow": "across",    # List view: across (then down, scrolls up and down) | down (then across, scrolls sideways)
+        "icon_name_lines": 2,     # Icons view: lines of a name...
+        "icon_space": 28,         # ...and px between two icons
+        "tree_indent": 18,        # Tree view: px each level is further in
+        "columns_width": 0,       # Columns view: px of a column; 0 = room for about 28 letters
+        "columns_preview": True,  # Columns view: what is in the folder selected, in a column on the right
         "alternate_rows": True,   # striped rows in Details / Tree view
         "date_format": "relative",  # relative ("Today 14:03") or a strftime pattern, e.g. "%d/%m/%Y %H:%M"
+        "older_dates": "%Y-%m-%d %H:%M",   # "relative": how those before yesterday are written
         "size_units": "binary",   # binary (1 KB = 1024 B) | decimal (1 kB = 1000 B) | iec (1 KiB = 1024 B)
+        "size_column": "short",   # the Size column: short ("1.5 MB") | thousands ("1,536 KB") | bytes ("1,572,864")
     },
     "behaviour": {
         "single_click_open": False,
         "confirm_delete": True,
+        "confirm_erase": True,    # deleting for good: ask first (emptying the trash always asks)
         "use_trash": True,
         "watch_folders": True,
         "watch_interval_ms": 1500,
         "type_to_filter": True,   # typing in a view opens the instant filter
         "new_tab_position": "next",   # next (to the current tab) | end
-        "new_tab_folder": "current",  # a new tab opens: current (folder) | home
+        "new_tab_folder": "current",  # a new tab opens: current (folder) | home | computer
+        "start_folder": "",       # "home", for new tabs, Go home and at start-up; "" = your home folder
         "restore_session": True,  # reopen last time's tabs at start-up (False: start in the home folder)
         "last_open_with": "",
+        "open_at_once": 20,       # files opened together at most (with 5,000 selected, not by accident)
+        "drop_action": "auto",    # files dropped without a key held: auto (move on one drive, else copy) | copy | move
+        "new_folder_name": "New folder",
+        "new_file_name": "New file.txt",
+        "copy_names": "brackets",     # a second copy: brackets "a (2).txt" | underscore "a_2.txt" | word "a - Copy.txt"
+        "copy_path_as": "plain",  # plain | quoted | uri (file:///...) | slashes (C:/a/b)
+    },
+    "mouse": {
+        "ctrl_wheel_zoom": True,
+        "wheel_lines": 0,         # lines a step of the wheel scrolls; 0 = as the system has it
+        "drag_distance": 0,       # px to move with the button down before it is a drag; 0 = as the system has it
     },
     "utilities": {
         # Where each utility opens: window (its own, the default) | tab. Its button moves it any time.
@@ -85,9 +120,20 @@ DEFAULTS: Dict[str, Any] = {
         "settings": "window", "usage": "window", "duplicates": "window", "sync": "window", "checksums": "window",
         "geometry": {},           # each window's size and place
     },
+    "settings": {
+        "unfolded": [],           # headings you unfolded in its list of pages ("Utilities")
+    },
     "tabs": {
         "position": "top",        # top | left | right (tabs turned on their side) | list_left | list_right
         "vertical_width": 220,    # px, the width of a tab list down a side (drag its edge)
+        "title": "name",          # name (of the folder) | parent (Photos/2024) | path
+        "max_width": 240,         # px: a longer name is shortened
+        "close_buttons": True,
+        "wheel": True,            # the mouse wheel over the tabs goes from one to the next
+        "to_front": False,        # a folder opened in a new tab (middle click...) is shown at once
+        "hold_ms": 500,           # files held over a tab this long bring it to the front; 0 = never
+        "last_closed": "home",    # closing the last tab: home (a new one there) | quit
+        "confirm_quit": False,    # several tabs open: ask before quitting
     },
     "terminal": {
         "visible": False,
@@ -96,6 +142,10 @@ DEFAULTS: Dict[str, Any] = {
         "external": "",           # external terminal command; empty = automatic
         "sync_cd": True,          # cd the terminal when you navigate
         "scrollback": 5000,
+        "font_size": 0,           # pt; 0 = as the interface
+        "cursor": "block",        # block | line | underline
+        "copy_on_select": False,
+        "right_click": "menu",    # menu | paste (or copy, with something selected)
         "colors": {},             # colours of your own ({"background": "#101010", "red": ...}); the rest follow the theme
     },
     "thumbnails": {
@@ -103,6 +153,11 @@ DEFAULTS: Dict[str, Any] = {
         # whether the slow ones are kept on disk (Linux: ~/.cache/thumbnails, shared with other apps).
         **{kind.key: True for kind in thumbnail_kinds.KINDS},
         "keep_on_disk": True,
+        "from_icons": 48,         # icons at least this big (px) show them: in the Icons view...
+        "from_rows": 32,          # ...and in the others
+        "network": True,          # on network drives and servers too
+        "max_mb": 80,             # bigger pictures aren't read
+        "memory_mb": 96,          # so much memory holds those seen last
     },
     "info_panel": {
         # The Info panel on the right (Alt+P, ui/info_panel.py). Nothing is read while it is closed.
@@ -110,11 +165,13 @@ DEFAULTS: Dict[str, Any] = {
         "previews": True,         # covers, thumbnails, video frames, PDF first pages
         "video_frames": True,     # grab a frame from 10% into each video (needs FFmpeg)
         "text_lines": 40,         # first lines of text / code files (0 = no preview)
+        "picture_height": 420,    # px at most
         "collapsed": [],          # sections you folded ("Chapters", "Tags"...)
     },
     "network": {
         "open_files": "stream",   # stream: hand apps a path/stream | download: copy to temp first
         "mount_shares": True,     # mount SMB shares like Nemo does, so every app can open them
+        "timeout": 0,             # s to wait for a server that says nothing; 0 = as suits it (vfs/patience.py)
     },
     "search": {
         # The Search tab's index (services/index_manager.py). Saved in ~/.cache/pyexplorer/index.
@@ -129,7 +186,10 @@ DEFAULTS: Dict[str, Any] = {
         "max_results": 250_000,   # a search stops listing after this many results
     },
     "git": {
-        "enabled": True,          # the branch in the address bar, and marks on changed files (services/git.py)
+        "enabled": True,          # look at Git repositories at all (services/git.py)
+        "branch": True,           # the branch, at the end of the address bar
+        "marks": True,            # marks on changed files...
+        "ignored": True,          # ...and on those Git leaves out
     },
     "lists": {},                  # each utility list's columns: {list: {order, hidden, widths}} (ui/columns.py)
     "duplicates": {
@@ -178,7 +238,10 @@ DEFAULTS: Dict[str, Any] = {
         "verify_from_disk": True, # flush, then read back past the system's memory (local drives)
         "small_files": "auto",    # auto (in groups / several at once, as the disks like it) | one (at a time)
         "show_in": "window",      # window | tab
-        "popup": "long",          # it opens by itself: long (takes over a second) | always | problems
+        "conflicts": "ask",       # a file that is there already: ask | overwrite | rename (keep both) | skip
+        "popup": "long",          # it opens by itself: long (takes over popup_seconds) | always | problems
+        "popup_seconds": 1,
+        "flash": False,           # the taskbar button flashes when all is done and another program is in front
         "close_when_done": False, # hide the window when everything finished fine
         "keep_log": True,         # keep the list of transfers between sessions (transfers.json)
         "show_files": True,       # the per-file list under the progress
@@ -189,15 +252,23 @@ DEFAULTS: Dict[str, Any] = {
         # The History tab (Ctrl+H): renames, moves, copies, deletes... Saved in history.json
         # within a size budget (see core/file_history.py); False = forget it all on close.
         "keep": True,
+        "days": 30,               # ...this long, 0 = no limit
+        "actions": 1000,          # ...and so many at most
     },
     "archives": {
         # Zip, 7z, tar... (services/archives.py, vfs/archive.py, ui/compress/).
         "double_click": "browse",  # browse (open like a folder) | app (open in its app)
         "conflicts": "ask",        # extracting over existing files: ask | replace | skip | rename
+        "new_folder": "auto",      # Extract...: into a folder of its own: auto (more than one item) | always | never
         "format": "zip",           # for "Compress to ..." and the Compress panel: zip | 7z | tar.gz | tar.xz ...
         "level": 5,                # 0 store, 1 fastest ... 9 ultra
         "compress_in": "window",   # the Compress panel: window | tab
         "window_geometry": "",
+    },
+    # What the right-click menu shows (core/menu_parts.py), one switch each - all on.
+    "context_menu": menu_parts.defaults(),
+    "advanced": {
+        "detailed_log": False,    # pyexplorer.log says more, for finding out what went wrong
     },
     # Optional mouse and typing shortcuts (core/gestures.py), one switch each - all off.
     "gestures": gestures.defaults(),

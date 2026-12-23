@@ -30,6 +30,7 @@ from typing import AbstractSet, Callable, Iterable, List, NamedTuple, Optional, 
 from .fileinfo import FileEntry, same_files
 from .grouping import Groups, arrange
 from .pace import give_way
+from .patterns import Patterns
 from .query import Query
 from .sorting import PIECE, InOrder
 from .tasks import CancelToken
@@ -49,11 +50,18 @@ class How(NamedTuple):
     pinned: AbstractSet[str] = frozenset()       # names at the top (core/pins.py), in the same order among themselves
     only: Optional[Callable[[FileEntry], bool]] = None     # just those it says yes to, hidden ones too: Git's "Changes only"
     groups: Optional[Groups] = None              # under headings (core/grouping.py)
+    hide: Optional[Patterns] = None              # names that count as hidden too (view.hide_names)
     turn: int = 0                                # each change counts: ``only`` may say something else and look the same
 
     @property
     def order(self) -> tuple:
         return self[:3]
+
+
+def hidden_names(names: Sequence[str]) -> Optional[Patterns]:
+    """What ``How.hide`` takes, from the names in Settings."""
+    names = [name for name in names or () if str(name).strip()]
+    return Patterns(names) if names else None
 
 
 class Rows:
@@ -151,7 +159,7 @@ def _folders_first(entries: List[FileEntry]) -> List[FileEntry]:
 
 
 def _filtered(entries: List[FileEntry], how: How, check: Check) -> List[FileEntry]:
-    only, match = how.only, None if how.query is None or how.query.is_empty else how.query.match
+    only, hide, match = how.only, how.hide, None if how.query is None or how.query.is_empty else how.query.match
     if only is None and match is None and how.show_hidden:
         out = entries
     else:
@@ -163,6 +171,8 @@ def _filtered(entries: List[FileEntry], how: How, check: Check) -> List[FileEntr
                 some = filter(only, some)
             elif not how.show_hidden:
                 some = filterfalse(_HIDDEN, some)
+                if hide is not None:
+                    some = [e for e in some if not hide(e.name, e.name, e.is_dir)]
             out += some if match is None else filter(match, some)
             give_way()
         if len(out) == len(entries):

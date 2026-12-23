@@ -3,7 +3,7 @@ The main toolbar: described as data, built from it, and customizable.
 
     toolbar.items       the layout, a list of item ids ([] = DEFAULT below)
     toolbar.style       auto | icons | text_beside | text_under
-    toolbar.icon_size   16 | 18 | 22
+    toolbar.icon_size   16 | 18 | 22 | 28 | 36
 
 An item id is one of
     an action id            "edit.copy", "window.split"...  a button for that action (actions.py)
@@ -11,7 +11,7 @@ An item id is one of
     "|"                     a separator line
     "~"                     flexible space: pushes what follows to the right
 
-Settings -> Toolbar edits the list (ui/settings/toolbar_page.py). Right-click the
+Settings -> Window -> Toolbar edits the list (ui/settings/toolbar_page.py). Right-click the
 toolbar for its style, icon size and "Customize toolbar…". Ids that no longer
 exist are skipped, so an older settings file can never break the toolbar.
 
@@ -41,7 +41,7 @@ DEFAULT: List[str] = [
 ]
 STYLES = [("auto", "Icons, with labels on menu buttons"), ("icons", "Icons only"),
           ("text_beside", "Icons and labels"), ("text_under", "Labels under icons")]
-ICON_SIZES = [(16, "Small"), (18, "Medium"), (22, "Large")]
+ICON_SIZES = [(16, "Small"), (18, "Medium"), (22, "Large"), (28, "Larger"), (36, "Largest")]
 _QT_STYLE = {"icons": Qt.ToolButtonStyle.ToolButtonIconOnly,
              "text_beside": Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
              "text_under": Qt.ToolButtonStyle.ToolButtonTextUnderIcon}
@@ -206,7 +206,7 @@ WIDGETS: Dict[str, Tuple[str, str, Callable[["MainToolbar"], QWidget]]] = {
 
 
 def catalogue(ctx) -> List[Tuple[str, str, QIcon]]:
-    """Everything that can go on the toolbar: (id, label, icon), for Settings -> Toolbar."""
+    """Everything that can go on the toolbar: (id, label, icon), for Settings -> Window -> Toolbar."""
     from ..actions import plain_label
     icons = ctx.icons
     out = [(wid, label, icons.symbol(shape, force=True)) for wid, (label, shape, _f) in WIDGETS.items()]
@@ -330,7 +330,7 @@ class MainToolbar(QToolBar):
             act.setChecked(int(s.get("toolbar.icon_size", 18) or 18) == value)
         menu.addAction(ctx.actions.qaction("toolbar.customize"))
         menu.addSeparator()
-        for action_id in ("window.toolbar", "window.statusbar", "window.sidebar"):
+        for action_id in ("window.menubar", "window.toolbar", "window.statusbar", "window.sidebar"):
             menu.addAction(ctx.actions.qaction(action_id))
         ctx.actions.sync_checks()
         return menu

@@ -10,18 +10,21 @@ Every paste, drag-and-drop and *copy/move to other panel* goes through it, and s
 They are all listed here, can be paused and cancelled here, and are in the [History](history-and-activity.md).
 
 Its **transfer window** opens by itself when a copy or move takes more than a second, or
-when a file fails (*Settings → Transfers → Opens by itself*: also for every one, or only for problems), and
+when a file fails (*Settings → Utilities → Transfers*: after longer, for every one, or only for problems), and
 it never takes the keyboard away from what you are doing. Ctrl+J or *Tools → Transfers…* opens it at any time.
 A sync shows its progress in its own window instead.
 When it is done, what arrived is **selected** in the folder it went to, under the names it got
 ("photo (2).jpg" after *Keep both*), unless you selected something else there meanwhile.
 PyExplorer can't replace copies made by *other* programs.
 
+**A file of that name is there already?** You are asked, for one or for all of them. *Files that already exist* on the same
+page answers for you: keep both, skip, or overwrite (then nothing warns you before a file is replaced).
+
 - **Verified by default.** Each file is checksummed while it's copied, then the copy is read
   back and checked against it. On local drives the copy is flushed to disk first and read back past the
   system's memory, so the check reads the disk itself (on Windows: for files up to 64 MB; bigger ones are read
   back from memory there). A copy that came out different is removed and marked. The default checksum is
-  BLAKE2b; xxHash3, MD5, SHA-1 and SHA-256 are in *Settings → Transfers*. Verification can be turned off there.
+  BLAKE2b; xxHash3, MD5, SHA-1 and SHA-256 are in *Settings → Utilities → Transfers*. Verification can be turned off there.
 - **Many small files are quick.** See [Many small files](#many-small-files).
 - **One bad file doesn't stop the rest.** It gets a red ✗ with the reason, and the next one starts.
   A folder with failures inside gets a ✗ too, saying how many failed. Only a **full drive**
@@ -52,7 +55,7 @@ PyExplorer can't replace copies made by *other* programs.
   The list is kept between sessions in `transfers.json`, and the files of each transfer in the folder `transfers` beside
   it. Full file lists are saved for the newest transfers, up to 50,000 rows. Failed and not-copied files are always saved.
 - **Window or tab.** The window is the default, and it **stays open when done** (both changeable
-  under *Settings → Transfers*). *Open as tab* moves it into the main window as a
+  under *Settings → Utilities → Transfers*). *Open as tab* moves it into the main window as a
   Transfers tab, **shaded like a progress bar** while copying. *Open in a window* moves it back.
   A transfer that starts shows the window or tab without taking the keyboard focus.
 - **Taskbar progress**, in window or tab mode: Windows (the taskbar button), KDE Plasma /
@@ -93,7 +96,7 @@ Measured on Linux with files of 1 to 64 KB, everything verified:
 | the same within one hard disk (simulated) | 167 s | 17 s |
 
 `python tests/bench_transfers.py <folder to copy from> <folder to copy to>` measures it on your own disks.
-*Settings → Transfers → Small files: One at a time* goes back to the old way.
+*Settings → Utilities → Transfers → Small files: One at a time* goes back to the old way.
 
 ---
 

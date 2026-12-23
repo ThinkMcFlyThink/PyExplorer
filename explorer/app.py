@@ -18,14 +18,14 @@ from typing import List
 
 from . import APP_NAME, APP_VERSION
 from .context import AppContext
-from .core import formatting, pace
+from .core import formatting, pace, sorting
 from .core.categories import Categories
 from .core.clipboard import FileClipboard
 from .core.connections import Connections
 from .core.events import EventBus, Topics
 from .core.file_history import FileHistory
 from .core.folder_colors import FolderColors
-from .core.paths import cache_dir, config_dir, config_file
+from .core.paths import cache_dir, config_dir, config_file, configure_copies
 from .core.platform_info import IS_LINUX, IS_WINDOWS, default_categories, home
 from .core.session import Session
 from .core.settings import Settings
@@ -50,6 +50,7 @@ from .services.sync.model import SavedSyncs
 from .services.transfer_engine import TransferEngine
 from .services.unfinished import tidy_up, unfinished_dir
 from .services.watcher import FolderWatcher
+from .vfs import patience
 from .vfs.registry import VfsRegistry
 from .vfs.sftp import CredentialsProvider
 
@@ -66,6 +67,11 @@ def _setup_logging() -> None:
         pass
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         handlers=handlers)
+
+
+def _detailed_log(on: bool) -> None:
+    """Settings -> Advanced. (Only what PyExplorer itself has to say: the libraries' would drown it.)"""
+    logging.getLogger(__package__).setLevel(logging.DEBUG if on else logging.INFO)
 
 
 class UICredentials(CredentialsProvider):
@@ -113,7 +119,7 @@ def build_context(app) -> AppContext:
     """Create every service and the main window. Separate from run() so tests can use it."""
     from .actions import ActionRegistry, register_all
     from .commands import Commands
-    from .ui import dialogs
+    from .ui import dialogs, usage_bar
     from .ui.icons import IconProvider
     from .ui.main_window import MainWindow
     from .ui.qt_bridge import QtDispatcher, qt_schedule
@@ -134,7 +140,11 @@ def build_context(app) -> AppContext:
         return JsonStore(config_file(name), ctx.writer)
     ctx.bus = EventBus()
     ctx.settings = Settings(stored("settings.json"), ctx.bus)
-    formatting.configure(ctx.settings.get("view.size_units", "binary"), ctx.settings.get("view.date_format", "relative"))
+    formatting.configure_from(ctx.settings.get)
+    sorting.configure(bool(ctx.settings.get("view.natural_sort", True)))
+    configure_copies(ctx.settings.get("behaviour.copy_names", "brackets"))
+    patience.configure(ctx.settings.get("network.timeout", 0))
+    _detailed_log(bool(ctx.settings.get("advanced.detailed_log", False)))
     ctx.dispatcher = QtDispatcher()
     ctx.runner = TaskRunner(ctx.dispatcher)
     ctx.jobs = JobManager(ctx.dispatcher, ctx.bus)
@@ -166,6 +176,7 @@ def build_context(app) -> AppContext:
     ctx.session = Session(stored("session.json"))
     ctx.history = FileHistory(stored("history.json"),
                               keep=lambda: bool(ctx.settings.get("history.keep", True)),
+                              limits=lambda: (int(ctx.settings.get("history.days", 30)), int(ctx.settings.get("history.actions", 1000))),
                               on_change=lambda: ctx.bus.publish(Topics.HISTORY_CHANGED))
 
     # -- file systems + services ---------------------------------------------
@@ -209,7 +220,8 @@ def build_context(app) -> AppContext:
         options=lambda: {"verify": bool(ctx.settings.get("transfers.verify", True)),
                          "algorithm": ctx.settings.get("transfers.algorithm", "blake2b"),
                          "verify_from_disk": bool(ctx.settings.get("transfers.verify_from_disk", True)),
-                         "small_files": ctx.settings.get("transfers.small_files", "auto")},
+                         "small_files": ctx.settings.get("transfers.small_files", "auto"),
+                         "conflicts": ctx.settings.get("transfers.conflicts", "ask")},
         ask_conflict=ask_conflict, publish_changed=publish_changed, record_history=record_history,
         on_event=lambda event, t: ctx.dispatcher.post(ctx.bus.publish, Topics.TRANSFERS_CHANGED,
                                                       event=event, transfer=t),
@@ -253,6 +265,8 @@ def build_context(app) -> AppContext:
     ctx.icons = IconProvider(ctx)
     ctx.thumbnails = ThumbnailProvider(ctx.runner, ctx.settings, ctx.bus)
     ctx.commands = Commands(ctx)
+    ctx.commands.apply_mouse()
+    usage_bar.FULL = int(ctx.settings.get("appearance.drive_full", 90)) / 100
     from .ui.archive_ops import ArchiveOps
     ctx.archive_ops = ArchiveOps(ctx)
     main = MainWindow(ctx)                     # sets ctx.main
@@ -283,18 +297,32 @@ def build_context(app) -> AppContext:
             ctx.watcher.enabled = bool(value)
         elif key == "behaviour.watch_interval_ms":
             ctx.watcher.interval_ms = max(250, int(value or 1500))
-        elif key in ("view.date_format", "view.size_units"):
-            formatting.configure(ctx.settings.get("view.size_units", "binary"),
-                                 ctx.settings.get("view.date_format", "relative"))
+        elif key in ("view.date_format", "view.older_dates", "view.size_units", "view.size_column"):
+            formatting.configure_from(ctx.settings.get)
             ctx.bus.publish(Topics.FORMAT_CHANGED)
+        elif key == "view.natural_sort":                 # (before the tabs hear of it: they were made later)
+            sorting.configure(bool(value))
         elif key == "appearance.system_icons":
             ctx.icons.clear()                            # file icons (and their cloud badges) are cached
+        elif key == "appearance.drive_full":
+            usage_bar.FULL = int(value) / 100
+            ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path="")
         elif key == "appearance.drive_usage":
             ctx.drive_usage.enabled = bool(value)
             ctx.bus.publish(Topics.DRIVE_USAGE_CHANGED, path="")
+        elif key in ("git.branch", "git.marks", "git.ignored"):
+            ctx.bus.publish(Topics.GIT_CHANGED, root="")
         elif key == "git.enabled":
             ctx.git.forget()
             ctx.bus.publish(Topics.GIT_CHANGED, root="")      # (on: the next keep_up asks)
+        elif key == "behaviour.copy_names":
+            configure_copies(value)
+        elif key == "network.timeout":
+            patience.configure(value)
+        elif key == "advanced.detailed_log":
+            _detailed_log(bool(value))
+        elif key in ("history.days", "history.actions"):
+            ctx.history.limits_changed()
         elif key == "history.keep":
             if value:
                 ctx.history.save()

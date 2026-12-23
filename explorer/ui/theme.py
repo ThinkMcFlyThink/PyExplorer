@@ -21,6 +21,7 @@ import hashlib
 import os
 from typing import Dict, Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QStyleFactory
 
@@ -114,12 +115,13 @@ def metrics(font: Optional[QFont]) -> Dict[str, int]:
         header_pad  side padding of column headers: cell_pad + the 3px Qt draws text inside a
                     cell, so a column's title starts (or ends) exactly where its text does
         group_title room for a group box's title inside its frame
+        tab, bar    as set in Settings: the widest tab, and how wide scroll bars are
     """
     height = QFontMetrics(font).height() if font is not None else 16
     text = max(16, height + 2)
     cell_pad = 3
     return {"text": text, "control": text + 8, "cell_pad": cell_pad, "header_pad": cell_pad + 3,
-            "group_title": height + 14}
+            "group_title": height + 14, "tab": 240, "bar": 11}
 
 
 class ThemeManager:
@@ -134,6 +136,41 @@ class ThemeManager:
         if self.name not in THEME_NAMES:
             self.name = "dark"
         self.palette: Dict[str, str] = {}
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):                      # (Qt 6.5)
+            hints.colorSchemeChanged.connect(lambda *_: self._on_system_scheme())
+        if self.follows_system:
+            self.name = self.for_system()
+
+    # -- light by day, dark by night ---------------------------------------------
+    @property
+    def follows_system(self) -> bool:
+        return bool(self.ctx.settings.get("appearance.follow_system", False))
+
+    def system_is_dark(self) -> bool:
+        """What the system says (as long as we don't tell it what we are: _hint_color_scheme)."""
+        scheme = getattr(QGuiApplication.styleHints(), "colorScheme", lambda: None)()
+        if scheme in (Qt.ColorScheme.Dark, Qt.ColorScheme.Light):
+            return scheme == Qt.ColorScheme.Dark
+        return self._native_palette.color(QPalette.ColorRole.Window).lightness() < 128          # (it doesn't say: how it looks)
+
+    def for_system(self) -> str:
+        """The theme for the system's mode now (Settings -> Appearance -> Light and dark)."""
+        try:
+            QGuiApplication.styleHints().unsetColorScheme()          # (or it would answer with what we told it)
+        except (AttributeError, RuntimeError):
+            pass
+        dark = self.system_is_dark()
+        name = self.ctx.settings.get("appearance.dark_theme" if dark else "appearance.light_theme")
+        return name if name in THEME_NAMES else "dark" if dark else "light"
+
+    def _on_system_scheme(self) -> None:
+        if self.follows_system and self.palette and self.ctx.commands is not None and self.for_system() != self.name:
+            self.ctx.commands.apply_system_theme()
+
+    def palette_of(self, name: str) -> Dict[str, str]:
+        """The colours of any theme, in use or not (Settings -> Appearance -> Themes shows them all). Not to be changed."""
+        return _palette_from_qt(self._native_palette) if name == "system" else PALETTES[name]
 
     # -- fonts -----------------------------------------------------------------
     # appearance.font_family     the font for the whole interface ("" = the system's)
@@ -159,6 +196,10 @@ class ThemeManager:
             font.setFamily(family)
         if not self.ctx.settings.get("appearance.font_size", 0):
             font.setPointSize(self._native_font.pointSize())
+        own = int(self.ctx.settings.get("terminal.font_size", 0) or 0)
+        if own > 0:
+            font.setPointSize(max(6, own))
+            return font
         return self._sized(font)
 
     # -- applying ----------------------------------------------------------------
@@ -168,7 +209,8 @@ class ThemeManager:
             self.ctx.settings.set("appearance.theme", self.name)
         app = self.app
         font = self.ui_font()
-        sizes = metrics(font)
+        get = self.ctx.settings.get
+        sizes = {**metrics(font), "tab": max(90, int(get("tabs.max_width", 240))), "bar": int(get("appearance.scrollbar_width", 11))}
 
         # The font is set AFTER the style: QApplication.setStyle() rebuilds Qt's table of
         # per-widget-class fonts from the operating system (on Windows: its own fonts for
@@ -195,11 +237,11 @@ class ThemeManager:
 
     def _hint_color_scheme(self) -> None:
         """Tell the OS whether we are light or dark, so window title bars match the theme
-        (Windows 11, macOS; GNOME/KDE through their portal). "System" leaves it to the OS."""
+        (Windows 11, macOS; GNOME/KDE through their portal). "System" leaves it to the OS, and so does a
+        theme that goes with it: it has to be heard."""
         try:
-            from PySide6.QtCore import Qt
             hints = QGuiApplication.styleHints()
-            if self.name == "system":
+            if self.name == "system" or self.follows_system:
                 hints.unsetColorScheme()
             else:
                 hints.setColorScheme(Qt.ColorScheme.Dark if self.is_dark() else Qt.ColorScheme.Light)
@@ -252,8 +294,8 @@ class ThemeManager:
         # -- shared by every theme, "system" included: our own widgets ------------------------
         sheet = f"""
         QLabel#Dim {{ color: {p['fg_dim']}; }}
-        QTabBar::tab:top, QTabBar::tab:bottom {{ min-width: 90px; max-width: 240px; }}
-        QTabBar::tab:left, QTabBar::tab:right {{ min-height: 90px; max-height: 240px; }}
+        QTabBar::tab:top, QTabBar::tab:bottom {{ min-width: 90px; max-width: {m['tab']}px; }}
+        QTabBar::tab:left, QTabBar::tab:right {{ min-height: 90px; max-height: {m['tab']}px; }}
         QTreeWidget#Sidebar {{ padding: 6px 4px; }}
         QTreeWidget#Sidebar::item {{ padding: 3px 2px; }}
         QSplitter::handle:horizontal {{ width: 1px; }}
@@ -306,11 +348,11 @@ class ThemeManager:
         QLabel#InfoFontSample {{ padding: 6px 0; }}
 
         /* Settings tab (ui/settings/) */
-        QListWidget#SettingsNav {{ background: {p['surface']}; border: none; border-right: {line};
+        QTreeWidget#SettingsNav {{ background: {p['surface']}; border: none; border-right: {line};
                                    padding: 10px 8px; outline: 0; }}
-        QListWidget#SettingsNav::item {{ padding: 6px 8px; margin: 1px 0; border-radius: 6px; color: {p['fg']}; }}
-        QListWidget#SettingsNav::item:hover {{ background: {p['chrome_hover']}; }}
-        QListWidget#SettingsNav::item:selected {{ background: {p['select']}; color: {p['select_fg']}; }}
+        QTreeWidget#SettingsNav::item {{ padding: 6px 8px; margin: 1px 0; border-radius: 6px; color: {p['fg']}; }}
+        QTreeWidget#SettingsNav::item:hover {{ background: {p['chrome_hover']}; }}
+        QTreeWidget#SettingsNav::item:selected {{ background: {p['select']}; color: {p['select_fg']}; }}
         QScrollArea#SettingsScroll {{ background: {p['bg']}; border: none; }}
         QWidget#SettingsContent {{ background: {p['bg']}; }}
         QLabel#SettingPageTitle {{ color: {p['fg']}; }}
@@ -522,9 +564,9 @@ class ThemeManager:
         QDialog {{ background: {p['surface']}; }}
 
         /* ---- scroll bars, progress, slider ------------------------------------------ */
-        QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
-        QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 0; }}
-        QScrollBar::handle {{ background: {p['scroll']}; border-radius: 4px; margin: 2px; }}
+        QScrollBar:vertical {{ background: transparent; width: {m['bar']}px; margin: 0; }}
+        QScrollBar:horizontal {{ background: transparent; height: {m['bar']}px; margin: 0; }}
+        QScrollBar::handle {{ background: {p['scroll']}; border-radius: {min(4, (m['bar'] - 4) // 2)}px; margin: 2px; }}
         QScrollBar::handle:hover {{ background: {p['scroll_hover']}; }}
         QScrollBar::handle:vertical {{ min-height: 30px; }}
         QScrollBar::handle:horizontal {{ min-width: 30px; }}

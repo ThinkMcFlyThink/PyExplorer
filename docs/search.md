@@ -10,7 +10,7 @@ searches the whole computer.
 
 - **Look in:** any number of folders, drives, network shares or cloud folders
   (*+ Folder…*, *+ Drive*), or tick **Whole computer**: every local drive, plus network
-  drives if you allow it in *Settings → Search*. The toolbar's search box (type, then Enter)
+  drives if you allow it in *Settings → Utilities → Search*. The toolbar's search box (type, then Enter)
   opens a Search tab for the current folder too.
 - **Name:** searched **as you type**, using the [syntax below](#name-search-syntax).
 - **Contains:** text inside the files. Press Enter to run it; *Aa* matches case, *.\**
@@ -39,7 +39,7 @@ is the same idea that makes Voidtools' Everything fast. Measured on a test machi
 | Memory while loaded | ~40 MB per million files |
 
 **Memory:** the saved index is loaded when PyExplorer starts, so the first search is
-instant. Turn off *Settings → Search → Load the index when PyExplorer starts* and it takes
+instant. Turn off *Settings → Utilities → Search → Load the index when PyExplorer starts* and it takes
 no memory until your first search, which then waits a moment while it loads. *Let go of the index after* gives the
 memory back when there was no search for a while.
 
@@ -48,7 +48,7 @@ memory back when there was no search for a while.
 bigger one answers for it. Changes made
 by PyExplorer, and changes in folders open in a tab, are patched in within about 2
 seconds. Anything else is caught by a background re-read when the index is older than
-*Settings → Search → Re-read the disk after* (default 30 minutes). Searches still answer
+*Settings → Utilities → Search → Re-read the disk after* (default 30 minutes). Searches still answer
 instantly from the old index in the meantime, and open Search tabs refresh by themselves
 when the new one is ready. *Tools → Update search index* (or the button in the tab)
 re-reads now. Network folders are indexed too, but only for the session.
@@ -56,8 +56,8 @@ re-reads now. Network folders are indexed too, but only for the session.
 **Shared with Disk usage:** both read folders through the same indexes, so the disk is read
 once for both. Search a folder, then open Disk usage on it (or the other way round), and the
 second one answers straight away. If both start reading the same folder at the same moment,
-one waits for the other and uses what it read. *Settings → Search → Share what is read with
-Disk usage* turns this off.
+one waits for the other and uses what it read. *Settings → Utilities → Disk usage → Share what
+is read with Search* turns this off.
 
 ## Name search syntax
 

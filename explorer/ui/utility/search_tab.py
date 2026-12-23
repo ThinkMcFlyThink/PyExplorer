@@ -169,7 +169,7 @@ class SearchTab(ViewHost, UtilityTab):
         self.add_drive_btn.setMenu(self.drive_menu)
         look.addWidget(self.chips, 1)
         self.whole_cb = QCheckBox("Whole computer", self, toolTip="Every local drive (network drives too if "
-                                  "allowed in Settings → Search)")
+                                  "allowed in Settings → Utilities → Search)")
         self.whole_cb.toggled.connect(self._on_whole_toggled)
         look.addWidget(self.whole_cb)
         grid.addLayout(look, 0, 1, 1, 4)

@@ -59,7 +59,8 @@ class ViewBehaviour(DragBox, Dragging, EjectButtons):
     HEADING_TITLE = 16
     ITEM_LEFT: Optional[int] = 4
     indents_whole_item = False      # ...their background too (List: an item is a box), not just icon and name
-    THUMBNAILS_FROM = 32            # icons this big or bigger show thumbnails (ui/thumbnails/), smaller ones types
+    THUMBNAILS_FROM = "thumbnails.from_rows"       # (a setting) icons this big or bigger show thumbnails, smaller ones types
+    ROW_SPACE = {"compact": (3, 0.15), "normal": (6, 0.4), "roomy": (12, 0.9)}       # at least so many px; so much of a line
     opens_folders = False           # Tree: a folder's items are rows under it
     shows_columns = False           # Details, Tree: an item is a row. (A Badges column, if shown, takes the badges off the icons)
     group_indent = 0                # how far they moved: HEADING_TITLE - ITEM_LEFT in groups (set_headings), else 0
@@ -390,15 +391,16 @@ class ViewBehaviour(DragBox, Dragging, EjectButtons):
         """Thumbnails instead of type icons, when the icons are big enough to show one (and they are on)."""
         model = self.model()
         if model is not None:
-            on = self.ctx.settings.get("view.thumbnails", True) and self.icon_px >= self.THUMBNAILS_FROM
+            on = self.ctx.settings.get("view.thumbnails", True) and self.icon_px >= int(self.ctx.settings.get(self.THUMBNAILS_FROM))
             model.thumbnail_size = self.icon_px if on else 0
 
     def row_height(self) -> int:
         """A row of the views with one item per line (Details, Tree, List, Columns): the icon or a line of text,
         whichever is taller, and air above and below that grows with the font - so an icon never touches the
-        row's edge (or the line under pinned items), at any font and size."""
+        row's edge (or the line under pinned items), at any font and size. (How much: view.row_space.)"""
         line = QFontMetrics(self.font()).height()
-        return max(self.icon_px, line) + max(6, round(line * 0.4)) + self.extra_row_space()
+        least, share = self.ROW_SPACE.get(self.ctx.settings.get("view.row_space"), self.ROW_SPACE["normal"])
+        return max(self.icon_px, line) + max(least, round(line * share)) + self.extra_row_space()
 
     def extra_row_space(self) -> int:
         """Rows in the Computer view are a little taller: room for each drive's usage bar."""
@@ -408,6 +410,9 @@ class ViewBehaviour(DragBox, Dragging, EjectButtons):
     # What only some of the views have to do.
     def on_folder_changed(self, folder: str) -> None:
         """Files changed in ``folder``. (Columns shows other folders than the tab's as well.)"""
+
+    def forget_listings(self) -> None:
+        """Files are in another order now, or others are hidden. (Columns remembers the folders beside this one.)"""
 
     def on_navigate(self) -> None:
         """The tab goes to another folder: what was remembered of this one goes."""
@@ -522,7 +527,7 @@ class ViewBehaviour(DragBox, Dragging, EjectButtons):
             event.accept()
             return
         if left and not at.isValid() and gestures.run(self.ctx, gestures.EMPTY_DOUBLE_CLICK, host=self.host):
-            event.accept()                       # e.g. "double-click empty space to go up" (Settings -> Gestures)
+            event.accept()                       # e.g. "double-click empty space to go up" (Settings -> Keyboard and mouse -> Gestures)
             return
         super().mouseDoubleClickEvent(event)
 
@@ -558,7 +563,7 @@ class ViewBehaviour(DragBox, Dragging, EjectButtons):
         super().mousePressEvent(event)      # (a click still selects / clears as before)
 
     def wheelEvent(self, event) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier and self.ctx.settings.get("mouse.ctrl_wheel_zoom", True):
             delta = event.angleDelta().y()
             if delta:
                 self.host.on_view_zoom(1 if delta > 0 else -1)

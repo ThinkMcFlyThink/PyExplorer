@@ -15,7 +15,8 @@ The rules, first match wins:
     * where they all are already: nothing
     * a whole drive or share is never moved: copied, and nothing with Shift
     * Shift ("move"): moved
-    * no key ("auto"): moved within one drive, copied to another - as Explorer, Finder and Nemo do
+    * no key ("auto"): moved within one drive, copied to another - as Explorer, Finder and Nemo do. Or always one of
+      them: ``usual``, from Settings -> Files -> Opening and dragging
 
 It is asked many times a second, so it must be quick and never wait for a server: answers are
 remembered per folder, network places are told apart by name only, and a huge selection is
@@ -40,8 +41,9 @@ class Plan(NamedTuple):
 
 class DropRules:
     def __init__(self, vfs, paths: Sequence[str], is_pod: Callable[[str], bool] = lambda path: False,
-                 mounts: Optional[List[Tuple[str, str, str]]] = None) -> None:
+                 mounts: Optional[List[Tuple[str, str, str]]] = None, usual: str = "auto") -> None:
         self._vfs = vfs
+        self._usual = usual
         self.paths = list(paths)
         self._is_pod = is_pod
         self._mounts = mounts
@@ -188,8 +190,10 @@ class DropRules:
             return Plan(None)
         if any(self._is_root(p) for p in self.paths[:200]):
             return Plan("copy") if op == "auto" else Plan(None, "A whole drive can't be moved")
-        if op == "move":
-            return Plan("move")
+        if op == "auto" and self._usual in ("copy", "move"):
+            op = self._usual
+        if op != "auto":
+            return Plan(op)
         return Plan("move" if self._one_volume(dest) else "copy")
 
     def _closed(self, folder: str) -> str:

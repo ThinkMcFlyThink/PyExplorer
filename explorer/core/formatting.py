@@ -1,7 +1,7 @@
 """Small helpers for turning numbers, times and errors into human-friendly text.
 
 How sizes and dates look is chosen once with ``configure()`` (Settings ->
-Views -> Formats; app.py calls it at start-up and whenever those settings
+Views -> Dates and sizes; app.py calls it at start-up and whenever those settings
 change), so the functions themselves stay as fast as before - they run for
 every visible cell of every file list.
 """
@@ -19,18 +19,30 @@ SIZE_UNITS = {
 }
 RELATIVE = "relative"                     # "Today 14:03" / "Yesterday 09:12" / "2024-05-01 09:12"
 DATE_PRESETS = [RELATIVE, "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M", "%m/%d/%Y %H:%M", "%d.%m.%Y %H:%M",
-                "%d %b %Y %H:%M", "%Y-%m-%d %H:%M:%S"]
+                "%d %b %Y %H:%M", "%m/%d/%Y %I:%M %p", "%Y-%m-%d %H:%M:%S"]
+OLDER = "%Y-%m-%d %H:%M"                  # with relative dates: those before yesterday...
+OLDER_PRESETS = [p for p in DATE_PRESETS if p != RELATIVE] + ["%Y-%m-%d", "%d %b %Y"]      # ...or like one of these
 
 _divisor, _units = SIZE_UNITS["binary"]
-_date_pattern = RELATIVE
+_date_pattern, _older = RELATIVE, OLDER
+_size_column = "short"
 
 
-def configure(size_units: str = "binary", date_format: str = RELATIVE) -> None:
-    """Choose how human_size / human_time write things (unknown values -> the defaults)."""
-    global _divisor, _units, _date_pattern
+def configure(size_units: str = "binary", date_format: str = RELATIVE, older_dates: str = OLDER,
+              size_column: str = "short") -> None:
+    """Choose how human_size, human_time and size_cell write things (unknown values -> the defaults)."""
+    global _divisor, _units, _date_pattern, _older, _size_column
     _divisor, _units = SIZE_UNITS.get(size_units, SIZE_UNITS["binary"])
     _date_pattern = date_format if (date_format == RELATIVE or "%" in str(date_format or "")) else RELATIVE
+    _older = older_dates if "%" in str(older_dates or "") else OLDER
+    _size_column = size_column
     _times.clear()
+
+
+def configure_from(get) -> None:
+    """...as the settings say (``get``: Settings.get)."""
+    configure(get("view.size_units", "binary"), get("view.date_format", RELATIVE), get("view.older_dates", OLDER),
+              get("view.size_column", "short"))
 
 
 def human_size(num_bytes: float) -> str:
@@ -43,6 +55,15 @@ def human_size(num_bytes: float) -> str:
             return f"{size:.1f} {unit}" if size < 100 else f"{size:.0f} {unit}"
         size /= _divisor
     return f"{size:.1f} {_units[-1]}"
+
+
+def size_cell(num_bytes: int) -> str:
+    """A size in the Size column: as everywhere, or in kilobytes ("1,536 KB"), or every byte of it ("1,572,864")."""
+    if _size_column == "bytes":
+        return f"{num_bytes:,}"
+    if _size_column == "thousands":
+        return f"{-(-num_bytes // _divisor):,} {_units[1]}"          # (rounded up: 1 byte is 1 KB, as Explorer has it)
+    return human_size(num_bytes)
 
 
 _times: dict = {}                    # timestamp -> text, for the current minute (views ask every frame)
@@ -78,16 +99,24 @@ def _human_time(timestamp: float) -> str:
             return dt.strftime("%Y-%m-%d %H:%M")
     today = datetime.now().date()
     if dt.date() == today:
-        return "Today " + dt.strftime("%H:%M")
+        return "Today " + dt.strftime(_clock())
     if (today - dt.date()).days == 1:
-        return "Yesterday " + dt.strftime("%H:%M")
-    return dt.strftime("%Y-%m-%d %H:%M")
+        return "Yesterday " + dt.strftime(_clock())
+    try:
+        return dt.strftime(_older)
+    except ValueError:
+        return dt.strftime(OLDER)
+
+
+def _clock() -> str:
+    """The time of day, as the older dates have it: 24 hours, or am and pm."""
+    return "%I:%M %p" if "%I" in _older or "%p" in _older else "%H:%M"
 
 
 def example_time(pattern: str) -> str:
     """What ``pattern`` makes of right now - for the Settings tab's choices."""
     if pattern == RELATIVE:
-        return "Today " + datetime.now().strftime("%H:%M")
+        return "Today " + datetime.now().strftime(_clock())
     try:
         return datetime.now().strftime(pattern)
     except ValueError:

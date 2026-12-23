@@ -17,7 +17,8 @@ explorer/
     pace.py                Python set up for a window: how long a thread may keep it, when garbage is looked for
     settings.py            all settings + defaults          storage.py   what is kept: written safely, by one thread
     settings_schema.py     the Settings tab as data: pages -> groups -> settings (kind, help, apply)
-    gestures.py            optional gestures (Settings -> Gestures): one decorated function each
+    settings_pages/        ...those pages: a module for each heading they are under (they sort themselves)
+    gestures.py            optional gestures (Settings -> Keyboard and mouse -> Gestures): one decorated function each
     fileinfo.py            FileEntry (one file/folder)      query.py     search/filter language
     search_spec.py         what a search asks for (locations, name, contents, filters)
     rename_rules.py        the Rename tab's rules + conflict checks (pure functions)
@@ -35,6 +36,7 @@ explorer/
     pods.py                Pods: folders of links (the list of Pods + the marker file)
     patterns.py            names to leave out, as people write them: *.tmp, logs/, Website/cache
     terminal_colors.py     the terminal's colours: the theme's, with yours on top
+    menu_parts.py          what can be left out of the right-click menu, each with its switch in Settings
     cloud.py               cloud file states (cloud only / on device / pinned) from OS attributes
   vfs/                     "virtual file systems"
     base.py                the FileSystem interface every location implements
@@ -43,6 +45,7 @@ explorer/
     merged.py              merged://… - a merge of folder copies (Duplicates), browsable before it is done
     local.py  computer.py  sftp.py  ftp.py   registry.py (path -> FileSystem)
     smb.py                 SMB/Samba shares (smb://)     smb_shares.py  lists a server's shares
+    patience.py            how long to wait for a server that says nothing
     automount.py           mounts /etc/fstab network shares when you open them (Linux)
   services/                background work (no Qt)
     metadata/              the Info panel's details: one provider per kind of file (registry.py, base.py,
@@ -103,6 +106,7 @@ explorer/
     credential_store.py    remembered logins: system keyring, or a private file as fallback
   ui/                      Qt
     qt_bridge.py           hands background results to the UI thread
+    mouse.py               the wheel's lines and how far a drag starts, as set
     goes_first.py          a window that draws itself before the threads that compute get on
     models/file_model.py   ONE Qt model used by every view
     views/                 details.py (Details and Tree), grids.py (Icons and List), columns.py (Finder-style); registry.py.
@@ -140,9 +144,10 @@ explorer/
     toolbar.py             the main toolbar: its layout as data, New/Sort/view-switch/search widgets
     symbols.py             PyExplorer's line icons: one small drawing function per icon
     eject_button.py        the ⏏ button on mounted drives' rows (sidebar, Computer view)
-    settings/              the Settings tab: tab.py (pages + search), editors.py (one per kind),
-                           keyboard.py, toolbar_page.py, logins.py, terminal_colours.py, tags_page.py (the parts
-                           that are more than rows)
+    settings/              the Settings tab: tab.py (pages + search), page_list.py (the pages, and the
+                           headings that fold), editors.py (one per kind), themes_page.py, keyboard.py,
+                           toolbar_page.py, logins.py, terminal_colours.py, tags_page.py (the parts that are
+                           more than rows)
     qt_messages.py         Qt's own warnings -> our log; known-harmless ones (desktop portal) hushed
     utility/               utility tabs: base.py (UtilityTab + header), search_tab.py, rename_tab.py, history_tab.py,
                            activity_tab.py, usage_tab.py (Disk usage), checksums_tab.py, window.py (any of them in a window of its own),
@@ -162,6 +167,7 @@ explorer/
     theme.py               applies a theme + the chosen fonts: Qt palette + style sheet for the window chrome
     font_picker.py         drop-down of installed fonts (all, or monospace only), each shown in its own face
     themes.py              the 50 colour themes as data, + contrast rules (no Qt)
+    theme_preview.py       a small picture of PyExplorer in any theme, for Settings → Appearance → Themes
     thumbnails/            a picture of what is in each file: provider.py (made once, in the background), makers.py
                            (one per kind), pictures.py (Qt, then Pillow), pdf_pages.py, disk_cache.py (shared with
                            other apps)
@@ -258,9 +264,10 @@ are in `ui/utility/base.py`.
 | A new location type (WebDAV, S3, zip…) | Implement `vfs/base.FileSystem` and call `ctx.vfs.register_scheme("webdav", YourClass)`. Copy/paste, search and the views work with it automatically. |
 | A place with buttons of its own (like the trash) | Return a `Place` with its `PlaceButton`s from `place_for` in `ui/place_bar.py`. The bar above the files shows it. |
 | A new way to group | One function in `core/grouping.py` that gives an item a (place, title), and a line in `GROUPS`. It appears in the menus, the toolbar and Settings. |
+| A right-click entry some don't need | A `Part` in `core/menu_parts.py`, and `if shown(ctx, "its id"):` before it in `ui/context_menu.py`. Its switch is on *Settings → Files → Right-click menu*. |
 | A new badge | A `Badge` in `badges_for` in `ui/badges.py` for the column, and a `with_..._badge` in `ui/icons.py` for the icons. |
 | A new command + shortcut | Add a method to `commands.py`, then one `reg.add(...)` line in `actions.register_all` (with a line icon). Add the id to `ui/menubar.py` to show it in a menu. It can be put on the toolbar and given other keys in Settings automatically. |
-| A new setting | Add it to `DEFAULTS` in `core/settings.py`, plus one `Setting(...)` line in `core/settings_schema.py` to show it in the Settings tab (pick its `kind`; name an `apply` command if it must take effect at once). `tests/test_settings.py` checks that every setting is listed. |
+| A new setting | Add it to `DEFAULTS` in `core/settings.py`, plus one `S(...)` line on its page in `core/settings_pages/` to show it in the Settings tab (pick its `kind`; name an `apply` command if it must take effect at once). `tests/test_settings.py` checks that every setting is listed, `tests/test_options.py` that it is used: add there what it changes. |
 | A new gesture | One function decorated with `@gesture(id, trigger, group, label, help)` in `core/gestures.py`. It gets the trigger's details and returns True when it handled the event. Its switch on the Settings page and its default (off) come from that list. The triggers are a double-click on empty space in a view, Enter in the address bar, and a double-click on a tab. A new trigger is one `gestures.run(ctx, TRIGGER, ...)` call where the interface sees the event. `tests/test_gestures.py` tests each gesture switched off and on. |
 | A new archive format | Add a reader to `services/archives.py` (`_index_*` and a branch in `open_member` / extraction) and its extensions to `kind_of`. Browsing, copying out, Extract and the preview work from that. `tests/test_archives.py` round-trips every format. |
 | A new panel layout | One line in `LAYOUTS` in `ui/panel_area.py` (a tree of "h"/"v" splits and "P" panels) and a `layout-<name>` icon in `ui/symbols.py`. It appears in *View → Panels* and the split button's menu. |
@@ -268,12 +275,13 @@ are in `ui/utility/base.py`.
 | A tool that files can be sent to | A function in `commands.py` that takes a list of paths, and one line in `TOOLS` in `ui/send_to.py`. It is then in every right-click menu and in *File → Send to*. |
 | A list with columns (in a utility, a dialog...) | Once it has its columns (`setHeaderLabels` / `setModel`), and its delegate if it has one of its own, call `manage_columns(view, ctx, "<name>", fixed=1, widths={...}, stretch=...)` from `ui/columns.py`. Its headers can then be dragged and right-clicked like the file views', with bold titles, and it remembers its columns. `tests/test_chrome.py` checks that every list with a header has this. |
 | A new icon | One small function decorated with `@shape("name")` in `ui/symbols.py`, drawn on a 16 × 16 grid; then `ctx.icons.symbol("name")` anywhere. |
-| A new toolbar widget | A factory in `WIDGETS` in `ui/toolbar.py` (like the search box); it appears in *Settings → Toolbar*. |
-| A new Settings page | A `Page(...)` in `core/settings_schema.py`; for more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). |
+| A new toolbar widget | A factory in `WIDGETS` in `ui/toolbar.py` (like the search box); it appears in *Settings → Window → Toolbar*. |
+| A new Settings page | A `Page(...)` in the module of its heading in `core/settings_pages/`: the list puts it in its alphabetical place. For more than rows of settings, a widget in `ui/settings/` named by the page's `custom` (see `tab.py`). A utility's page goes in `utilities.py`, with `_opens_in("<kind>")` as its first setting. |
+| A new heading in Settings | A module with `TITLE`, `ICON` and `PAGES` in `core/settings_pages/`, and its name in `MODULES` there. |
 | Info for a new kind of file | Subclass `InfoProvider` in `services/metadata/base.py`: set `exts`, write `extract(src)` returning an `Info` of `Section`s (and optionally a preview: image bytes, a path, or a function run later). Add it to the list in `services/metadata/registry.py`. It runs in a worker thread and the panel draws whatever it returns. |
 | A new kind of thumbnail | A `Kind` in `core/thumbnail_kinds.py` (its switch in Settings) and a `Maker` in `ui/thumbnails/makers.py`: its extensions and `make(path, pixels, token)`, which returns the picture (bytes, a path or a QImage) or None. It is then made in the background, kept on disk and shown in every view. A new format of an existing kind is one more extension in its maker. |
-| A new theme | Add a spec (about a dozen colours) to `SPECS` in `ui/themes.py`. `tests/test_themes.py` checks its contrast. |
-| A new utility tab | Subclass `ui/utility/base.UtilityTab` (build the widgets, `get_state`/`restore`) and add it to `_REGISTRY` in `ui/utility/__init__.py`. The tab bar, styling, session and Ctrl+Shift+T then work for it. One that reads folders before it has something to show: `ui/utility/reading.ReadingTab`. |
+| A new theme | Add a spec (about a dozen colours) to `SPECS` in `ui/themes.py`. It is then in the menus and on the Themes page, with its picture. `tests/test_themes.py` checks its contrast. |
+| A new utility tab | Subclass `ui/utility/base.UtilityTab` (build the widgets, `get_state`/`restore`) and add it to `_REGISTRY` in `ui/utility/__init__.py`. The tab bar, styling, session and Ctrl+Shift+T then work for it. Give it a page under *Utilities* in Settings (see above). One that reads folders before it has something to show: `ui/utility/reading.ReadingTab`. |
 | Something that copies, renames and deletes many files | Work out a `Plan` with a `PlanMaker` (`services/plan.py`), show it in a `PlanDialog` (`ui/plan/dialog.py`) and give it to `ctx.transfers.start_plan(...)`. It is then checked, listed, paused and cancelled like any other transfer, deletes last and only if all went well, replaces nothing that changed since you looked, and can be undone from History. |
 | A new rename rule | Add fields to `RenameRules` and a step to `new_name` in `core/rename_rules.py`, then a card in `ui/utility/rename_tab.py`. |
 | Multi-layer tabs | Only `ui/panel.py` changes. Tabs are self-contained widgets that serialise themselves with `get_state()`, so the session format keeps working. |
@@ -338,6 +346,7 @@ python tests/test_dragging.py      # real drags with the mouse in every view, th
 python tests/test_gestures.py      # each gesture off (nothing happens) and on, in every view mode
 python tests/test_themes.py        # contrast rules for every theme, no Qt warnings, readable desktop icons, tab dragging; fonts
 python tests/test_settings.py      # Settings tab (every setting listed, search, apply, ↺), toolbar, icons, formats
+python tests/test_options.py       # the options: each one set as Settings does it, and what it is about changes
 python tests/test_info_panel.py    # Info panel: every provider, previews, and that it idles while closed
 python tests/test_thumbnails.py    # thumbnails: every kind made here, the disk cache shared with other apps, newest first
 

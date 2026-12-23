@@ -32,7 +32,7 @@ from .vfs.archive import is_archive_path
 from .vfs.tagged import is_tag_path, name_in as tag_name, uri_of as tag_uri
 from .vfs.trash import ROOT as TRASH, id_of, is_trash_path
 from .services.sync.model import MOST
-from .ui import dialogs, system_clipboard
+from .ui import dialogs, mouse, system_clipboard
 from .ui.context_menu import build_background_menu, build_item_menu
 from .ui.utility.hosted import PanelWindow
 from .ui.utility.window import SINGLE, UtilityWindow
@@ -217,6 +217,15 @@ class Commands:
         self.ctx.settings.set("appearance.show_toolbar", not self.ctx.settings.get("appearance.show_toolbar", True))
         self.apply_chrome()
 
+    def toggle_menubar(self) -> None:
+        on = not self.ctx.settings.get("appearance.show_menubar", True)
+        self.ctx.settings.set("appearance.show_menubar", on)
+        self.apply_chrome()
+        if not on:
+            keys = self.ctx.actions.qaction("window.menubar").shortcut().toString()
+            self.status(f"The menu bar is hidden: {keys} brings it back" if keys else
+                        "The menu bar is hidden: Settings → Window → Layout brings it back")
+
     def toggle_statusbar(self) -> None:
         self.ctx.settings.set("appearance.show_statusbar",
                               not self.ctx.settings.get("appearance.show_statusbar", True))
@@ -246,8 +255,19 @@ class Commands:
     def go_up(self) -> None:
         self._tab_call("go_up")
 
+    def start_folder(self) -> str:
+        """Where Home goes, and what is shown when there is nothing else to show (Settings -> Window -> Tabs)."""
+        chosen = str(self.ctx.settings.get("behaviour.start_folder", "") or "").strip()
+        if not chosen:
+            return home()
+        try:
+            path = self.ctx.vfs.from_user_input(chosen)
+            return self.ctx.vfs.resolve(path).normalize(path)
+        except OSError:                                  # (an address that is none)
+            return home()
+
     def go_home(self) -> None:
-        self._tab_call("navigate", home())
+        self._tab_call("navigate", self.start_folder())
 
     def go_computer(self) -> None:
         self._tab_call("navigate", "computer://")
@@ -914,7 +934,32 @@ class Commands:
 
     def apply_theme(self) -> None:
         """Theme, fonts or icon style changed: redraw everything."""
+        self._use_theme(self.ctx.settings.get("appearance.theme", "dark"))
+
+    def pick_theme(self) -> None:
         self.set_theme(self.ctx.settings.get("appearance.theme", "dark"))
+
+    def apply_system_theme(self) -> None:
+        """Light by day, dark by night: the theme for what the system says now. (Switched off: the one in use stays.)"""
+        theme = self.ctx.theme
+        self._use_theme(theme.for_system() if theme.follows_system else self.ctx.settings.get("appearance.theme", "dark"))
+
+    def apply_zoom(self) -> None:
+        """An icon size was chosen in Settings: the views, and the zoom sliders."""
+        for mode, level in (self.ctx.settings.get("view.zoom") or {}).items():
+            self.ctx.bus.publish(Topics.ZOOM_CHANGED, mode=mode, level=int(level))
+
+    def apply_mouse(self) -> None:
+        mouse.apply(self.ctx.app, self.ctx.settings)
+
+    def apply_titles(self) -> None:
+        """What the tabs and the window say, and the outline round the active panel."""
+        for panel in self.area.panels:
+            panel.show_titles()
+        self.ctx.main.show_title()
+
+    def apply_sidebar(self) -> None:
+        self.ctx.main.sidebar.apply_icon_size()
 
     def apply_docks(self) -> None:
         self.ctx.main.apply_docks()
@@ -930,11 +975,17 @@ class Commands:
     def apply_all(self) -> None:
         """After importing or resetting settings: every hook once."""
         self.ctx.actions.apply_overrides()
-        self.apply_theme()
+        self.apply_system_theme()
         self.apply_view_mode()
+        self.apply_zoom()
         self.apply_show_hidden()
         self.apply_sort()
         self.apply_group()
+        self.apply_docks()
+        self.apply_tabs()
+        self.apply_titles()
+        self.apply_sidebar()
+        self.apply_mouse()
         self.apply_chrome()
 
     def set_zoom(self, level: int) -> None:
@@ -1024,6 +1075,11 @@ class Commands:
             self.ctx.settings.set("view.visible_columns", new)
 
     def set_theme(self, name: str) -> None:
+        """Picked by hand: it stays, whatever mode the system goes to."""
+        self.ctx.settings.set("appearance.follow_system", False)
+        self._use_theme(name)
+
+    def _use_theme(self, name: str) -> None:
         self.ctx.icons.clear()
         self.ctx.theme.apply(name)
         self.ctx.main.on_theme_changed()
@@ -1044,6 +1100,14 @@ class Commands:
         if self.ctx.desktop_apps is None:
             return []
         return self.ctx.desktop_apps.apps_for(self.mime_types(name))
+
+    def open_files(self, paths: List[str]) -> None:
+        """Several at once - but 5,000 selected files aren't opened by accident."""
+        most = max(1, int(self.ctx.settings.get("behaviour.open_at_once", 20)))
+        for path in paths[:most]:
+            self.open_file(path)
+        if len(paths) > most:
+            self.status(f"The first {most:,} of {len(paths):,} files are opened (Settings → Files → Opening and dragging)")
 
     def open_file(self, path: str, app=None) -> None:
         """Open a file with its default app (or ``app``, a DesktopApp).
@@ -1181,8 +1245,20 @@ class Commands:
             tab = self.tab_in_use()
             paths = [tab.path] if tab else []
         if paths:
-            system_clipboard.put_text("\n".join(paths))
+            system_clipboard.put_text("\n".join(map(self._as_copied, paths)))
             self.status("Path copied to clipboard")
+
+    def _as_copied(self, path: str) -> str:
+        """A path as it is wanted on the clipboard (Settings -> Files -> New names)."""
+        way = self.ctx.settings.get("behaviour.copy_path_as", "plain")
+        if way == "quoted":
+            return f'"{path}"'
+        if "://" in path or way == "plain":
+            return path                                      # (an address is one already)
+        if way == "uri":
+            from PySide6.QtCore import QUrl
+            return bytes(QUrl.fromLocalFile(path).toEncoded()).decode("ascii")
+        return path.replace("\\", "/") if IS_WINDOWS else path
 
     def _clipboard_files(self):
         paths, cut = system_clipboard.get_files()
@@ -1345,8 +1421,10 @@ class Commands:
             if not paths:
                 return
         no_trash = any(not self.ctx.vfs.resolve(p).is_local or not has_trash(p) for p in paths)
-        permanent = permanent or no_trash or not self.ctx.settings.get("behaviour.use_trash", True)
-        if permanent or self.ctx.settings.get("behaviour.confirm_delete", True):
+        meant = permanent or not self.ctx.settings.get("behaviour.use_trash", True)
+        permanent = meant or no_trash
+        # (Where there is no trash, Delete is for good without anyone having asked for that: that is always asked.)
+        if not meant and no_trash or self.ctx.settings.get("behaviour.confirm_erase" if permanent else "behaviour.confirm_delete", True):
             what = self.ctx.vfs.resolve(paths[0]).basename(paths[0]) if len(paths) == 1 else f"{len(paths)} items"
             if permanent:
                 ok = dialogs.confirm(self._window(), "Delete permanently",
@@ -1439,10 +1517,10 @@ class Commands:
         self._erase_from_trash(None)
 
     def new_folder(self, tab=None) -> None:
-        self._make_new("folder", "New folder", self.ctx.fileops.make_folder, tab)
+        self._make_new("folder", self.ctx.settings.get("behaviour.new_folder_name") or "New folder", self.ctx.fileops.make_folder, tab)
 
     def new_file(self, tab=None) -> None:
-        self._make_new("file", "New file.txt", self.ctx.fileops.make_file, tab)
+        self._make_new("file", self.ctx.settings.get("behaviour.new_file_name") or "New file.txt", self.ctx.fileops.make_file, tab)
 
     def _make_new(self, what: str, name: str, make: Callable, tab) -> None:
         tab = tab or self.active_tab()
@@ -1481,7 +1559,8 @@ class Commands:
             return
         if not self._changeable(dest):
             return
-        rules = DropRules(self.ctx.vfs, paths, self.ctx.pods.is_pod if self.ctx.pods is not None else lambda _p: False)
+        rules = DropRules(self.ctx.vfs, paths, self.ctx.pods.is_pod if self.ctx.pods is not None else lambda _p: False,
+                          usual=self.ctx.settings.get("behaviour.drop_action", "auto"))
         plan = rules.plan(dest, op)
         if plan.op is None:
             if plan.why:
@@ -1703,7 +1782,7 @@ class Commands:
             self.status("History cleared")
 
     def update_all_search_indexes(self) -> None:
-        """Settings -> Search: re-read every place that has an index, in the background."""
+        """Settings -> Utilities -> Search: re-read every place that has an index, in the background."""
         def started(count: int) -> None:
             self.status(f"Updating the search index of {plural(count, 'place')} in the background…"
                         if count else "Nothing is indexed yet - the first search of a place builds its index")
@@ -1715,6 +1794,13 @@ class Commands:
             platform_ops.open_path(str(config_dir()))
         except OSError as exc:
             self.status(f"Cannot open the settings folder: {exc}", "error")
+
+    def open_log(self) -> None:
+        from .core.paths import config_file
+        try:
+            platform_ops.open_path(str(config_file("pyexplorer.log")))
+        except OSError as exc:
+            self.status(f"Cannot open the log: {exc}", "error")
 
     def open_settings_file(self) -> None:
         """settings.json in the default text editor (saved first, so it is current)."""

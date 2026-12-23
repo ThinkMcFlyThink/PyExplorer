@@ -6,7 +6,7 @@ mode is **global**: switching changes every tab.
 | View | Good for |
 |---|---|
 | **Icons** | Photos, videos, books and music: [thumbnails](#thumbnails), up to a large size |
-| **List** | Many names at once: across and then down, or down and then across (*Settings → Views*) |
+| **List** | Many names at once: across and then down, or down and then across (*Settings → Views → List view*) |
 | **Details** | Size, type, date and other columns |
 | **Tree** | Folders opened in place, like Konqueror and Dolphin |
 | **Columns** | The folders above the current one side by side, like the macOS Finder |
@@ -32,19 +32,21 @@ mode is **global**: switching changes every tab.
 
 Ctrl + mouse wheel, Ctrl +/−/0, or the slider in the status bar. Each view mode remembers its own size.
 Rows are as tall as the icon or the text needs, with a little air that grows with the font, the same in Details,
-Tree, List and Columns.
+Tree, List and Columns. *Settings → Views → All views* makes them more compact, or roomier; the page of each view has its
+icon size, and what else there is to set for it.
 
 The files you are looking at stay in view when the icons, the window or the view mode change, and so does the one you
 have selected.
 
 **List view** fills **across, then down** (it scrolls up and down), or **down, then across** (it scrolls sideways,
-as Windows Explorer's List does): *Settings → Views → Items in List view*. In a folder shown in
+as Windows Explorer's List does): *Settings → Views → List view*. In a folder shown in
 [groups](#groups), the items always go across.
 
 ## Thumbnails
 
 Files show a picture of what is in them instead of their type's icon: in the Icons view, and in List, Details, Tree
-and Columns once their icons are 32 px or bigger.
+and Columns once their icons are 32 px or bigger. *Settings → Views → Thumbnails* sets both sizes, and can leave out
+network drives and very big pictures.
 
 | Kind | Shows |
 |---|---|
@@ -110,7 +112,7 @@ selected folder's contents in a column on its right, as in macOS Finder.
 ## Pinning items to the top
 
 Right-click files or folders → **Pin to top** (or *Edit → Pin to top / unpin*, which you can
-give a shortcut in *Settings → Keyboard*). Pinned items come first in their folder whatever the
+give a shortcut in *Settings → Keyboard and mouse → Keyboard*). Pinned items come first in their folder whatever the
 sort order, like a small group of their own:
 
 - among themselves they follow the sorting (by name, size, type or date, ascending or

@@ -48,7 +48,8 @@ class DropSession:
     def __init__(self, ctx, mime) -> None:
         self.ctx = ctx
         pods = ctx.pods
-        self.rules = DropRules(ctx.vfs, paths_from_mime(mime), pods.is_pod if pods is not None else lambda _p: False)
+        self.rules = DropRules(ctx.vfs, paths_from_mime(mime), pods.is_pod if pods is not None else lambda _p: False,
+                               usual=ctx.settings.get("behaviour.drop_action", "auto"))
         self.asked = "auto"                      # (kept, to aim again while a view scrolls under the mouse)
 
     @property

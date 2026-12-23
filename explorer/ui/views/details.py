@@ -372,7 +372,6 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
         self.setAnimated(False)
         self.setSortingEnabled(False)            # the tab sorts (folders-first, natural order)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.setIndentation(18)
         self.setTreePosition(0)                  # the arrows go with Name (column 0), wherever it is shown
         self.setup_columns()
         self._expanded = set()
@@ -390,6 +389,9 @@ class TreeView(_ColumnsMixin, ViewBehaviour, _ArrowsQtKeeps):
 
     def apply_zoom(self) -> None:
         super().apply_zoom()
+        indent = int(self.ctx.settings.get("view.tree_indent", 18))
+        if indent != self.indentation():
+            self.setIndentation(indent)
         self.scheduleDelayedItemsLayout()        # (when it is needed: laying out visits every row)
 
     def prepare_headings(self) -> None:

@@ -11,13 +11,13 @@ Names with a colour that you can put on any file or folder, wherever it is, and 
 - **Find them:** click a tag in the sidebar to see everything that has it, from everywhere. Type `tag:work` in the
   [filter](views.md#getting-around) or in [Search](search.md), where *Filters* has a list of them as well.
   *View → Group by → Tags* puts a folder under its tags.
-- **Change them:** *Settings → Tags* has the names, colours and their order.
+- **Change them:** *Settings → Files → Tags* has the names, colours and their order.
 
 Tags stay with a file when PyExplorer renames, moves or copies it, and come back with it from the trash.
 
 **The same tags in other programs.** On Linux and macOS a tag is also written into the file itself, the way Dolphin and
 Finder do it. They show the tags you gave here, and PyExplorer shows those you gave there: as soon as you open the
-folder, or at once for everything below a folder with *Settings → Tags → Find tagged files…*. It can be switched off,
+folder, or at once for everything below a folder with *Settings → Files → Tags → Find tagged files…*. It can be switched off,
 and then tags are only in PyExplorer's own list.
 
 Windows has nothing like this, and neither have some drives (FAT, many network shares). There, tags are only in

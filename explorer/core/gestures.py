@@ -1,7 +1,7 @@
 """
 gestures - optional mouse and typing shortcuts, one small function each.
 
-Every gesture is OFF until you switch it on (Settings -> Gestures). The
+Every gesture is OFF until you switch it on (Settings -> Keyboard and mouse -> Gestures). The
 interface only reports *where* something happened - a "trigger" - and this
 module decides whether a switched-on gesture wants it:
 

@@ -27,7 +27,7 @@ from somebody else could run something. PyExplorer reads those settings first an
 Git LFS's own are let through). It never changes anything in a repository.
 
 It needs `git` installed, and leaves network drives alone, as they would be too slow. *Settings → Views → Git* turns
-it off.
+it off, or only the branch, the marks, or the marks on what Git ignores.
 
 ---
 

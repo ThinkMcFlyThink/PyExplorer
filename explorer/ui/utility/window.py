@@ -2,7 +2,7 @@
 Utility windows - any utility tab (Search, Rename, History, Activity, Settings, Disk usage,
 Duplicates, Sync, Checksums) in a window of its own, like Transfers and Compress.
 
-    ctx.utilities.wants_window("search")       Settings -> Behaviour -> Utilities: window or tab?
+    ctx.utilities.wants_window("search")       its page in Settings, "Opens in": window or tab?
     ctx.utilities.open_window(kind, state)     a new window (or the open one, for those there is one of)
     ctx.utilities.toggle(tab)                  its "Open as tab" / "Open in a window" button
 

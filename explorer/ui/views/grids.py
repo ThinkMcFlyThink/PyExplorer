@@ -2,7 +2,7 @@
 Grid views built on QListView:
 
 * IconView - big icons (and thumbnails: ui/thumbnails/) with the name underneath.
-* ListView - small icon + name, across and then down, or down and then across (Settings -> Views).
+* ListView - small icon + name, across and then down, or down and then across (Settings -> Views -> List view).
 
 Ctrl + mouse wheel changes the icon size (see base.ViewBehaviour). Where the items are, and drawing them: list_items.py.
 """
@@ -59,7 +59,7 @@ class IconView(_GridBase):
     ZOOM_SIZES = [32, 48, 64, 80, 96, 128, 160, 192, 256]
     mode = "icons"
     INSET = 2
-    THUMBNAILS_FROM = 48             # (smaller, an icon's own picture says more)
+    THUMBNAILS_FROM = "thumbnails.from_icons"       # (bigger than in the others: a small icon's own picture says more)
     ITEM_LEFT = None                 # (centred in their cells, the icons are right of a heading's arrow already)
 
     def __init__(self, ctx, host, zoom: int = 2, parent=None) -> None:
@@ -71,9 +71,9 @@ class IconView(_GridBase):
         self.apply_zoom()
 
     def cell_size(self) -> QSize:
-        line = QFontMetrics(self.font()).lineSpacing()
-        icon = self.icon_px
-        return QSize(max(icon + 28, 100), icon + 14 + 2 * line + 6)   # room for two lines of name
+        line, icon, get = QFontMetrics(self.font()).lineSpacing(), self.icon_px, self.ctx.settings.get
+        space, lines = int(get("view.icon_space", 28)), int(get("view.icon_name_lines", 2))
+        return QSize(max(icon, 72) + space, icon + 14 + lines * line + 6)       # (72: room for some of the name under a small one)
 
 
 class ListView(_GridBase):
