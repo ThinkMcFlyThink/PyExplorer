@@ -26,6 +26,7 @@ page answers for you: keep both, skip, or overwrite (then nothing warns you befo
   back from memory there). A copy that came out different is removed and marked. The default checksum is
   BLAKE2b; xxHash3, MD5, SHA-1 and SHA-256 are in *Settings → Utilities → Transfers*. Verification can be turned off there.
 - **Many small files are quick.** See [Many small files](#many-small-files).
+- **You choose which files go first.** See [In which order](#in-which-order).
 - **One bad file doesn't stop the rest.** It gets a red ✗ with the reason, and the next one starts.
   A folder with failures inside gets a ✗ too, saying how many failed. Only a **full drive**
   stops a transfer, and then the files not reached are marked *not copied*.
@@ -64,6 +65,38 @@ page answers for you: keep both, skip, or overwrite (then nothing warns you befo
 - Quitting while something is copying asks first.
 - There is one way to copy, and everything uses it: pasting, dropping, *Duplicate*, Sync, undoing a move, and
   fetching a file from a server to open it.
+
+## In which order
+
+*Settings → Utilities → Transfers → Order* says which files go first. The *Order* drop-down in the transfer window changes
+it while files are being copied, also while it is paused: what was begun stays, and the rest is put in the new
+order. A [sync](sync.md) can have an order of its own.
+
+| | |
+|---|---|
+| **Automatic** | Folder by folder, as the disk lists them. The quickest way with a hard disk, and the default |
+| **By name** | Folder by folder, in the order of the names. If it stops, you know how far it came |
+| **Smallest first** | Most files are there soon |
+| **Largest first** | Most of the data is there soon |
+| **Newest first**, **Oldest first** | By the date the files were changed |
+
+- **All together, or folder by folder.** By size and date, all the files of a transfer are put in one order, whatever
+  folder they are in. *One folder at a time* takes the folders by name, and the order holds in each.
+- **Small files stay together.** By size, files below 1 MB count as equally big and go folder by folder. Sorted strictly,
+  nearly every file is in another folder than the last one, and a disk spends more time looking for them than reading them.
+  You choose the size; at 0 the order is strict.
+- **Folders come with their files.** A folder is made when its first file is copied, so a copy that was stopped has no empty
+  folders that look as if they were done. *Make all folders first* makes the whole structure at the start instead.
+
+Good to know:
+
+- A hard disk is slower in any order by size or date: it has to look for every file in another place. An SSD doesn't mind.
+- Stopped halfway, a copy by size or date leaves most folders incomplete. *By name* and *Automatic* finish one after the
+  other.
+- What is renamed comes before what is copied, and what is deleted comes last, in every order. Two transfers that run at
+  the same time each have their own.
+- The time remaining takes into account that a small file takes longer than its size says. It is still a guess, and less
+  sure at the start of an order by size.
 
 ## Many small files
 

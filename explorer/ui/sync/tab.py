@@ -46,6 +46,7 @@ from .. import dialogs
 from ..elided_label import ElidedLabel, reserve
 from ..file_rows import file_row
 from ..menus import add, named
+from ..order_combo import OrderCombo
 from ..segments import Segments
 from ..utility.hosted import FIGURE_SPACE
 from ..utility.reading import ReadingTab
@@ -86,7 +87,8 @@ class SyncTab(ReadingTab):
         self._built = (0, 0)                                 # files done and failed when the rows were made
         super().build(body)
         self._unsubs += [self.ctx.bus.subscribe(Topics.TRANSFERS_CHANGED, self._transfer),
-                         self.ctx.bus.subscribe(Topics.HISTORY_CHANGED, self._history_changed)]
+                         self.ctx.bus.subscribe(Topics.HISTORY_CHANGED, self._history_changed),
+                         self.ctx.bus.subscribe(Topics.SETTINGS_CHANGED, self._on_setting)]
 
     # ==================================================================
     # The parts
@@ -203,6 +205,12 @@ class SyncTab(ReadingTab):
         row.setSpacing(10)
         self.figures = ElidedLabel("", bar, mode=Qt.TextElideMode.ElideRight)
         row.addWidget(self.figures, 1)
+        self.order_label = QLabel("Order", bar, objectName="Dim")
+        row.addWidget(self.order_label)
+        self.order = OrderCombo(bar, as_in_settings=True)
+        self.order.setToolTip("Which files go first, for this sync. (A saved sync keeps it)")
+        self.order.activated.connect(self._set_order)
+        row.addWidget(self.order)
         self.decide_btn = QPushButton("", bar)
         self.decide_btn.setToolTip("Show only these")
         self.decide_btn.clicked.connect(lambda: self._show(DECIDE))
@@ -438,6 +446,16 @@ class SyncTab(ReadingTab):
         self.ctx.settings.set("sync.rule", self.rule.currentData())
         self._change(rule=self.rule.currentData())
 
+    def _on_setting(self, key: str = "", **_more) -> None:
+        if key == "transfers.order":
+            self.order.show_order(self.setup.order, self.ctx.settings.get(key))
+
+    def _set_order(self) -> None:
+        """(Nothing has to be looked at again for it.)"""
+        self.setup.order = self.order.currentData()
+        if self.found is not None:
+            self.found.setup.order = self.setup.order
+
     def _set_compare(self) -> None:
         self.ctx.settings.set("sync.compare", self.compare_by.currentData())
         changed = self.setup.compare != self.compare_by.currentData()
@@ -587,7 +605,7 @@ class SyncTab(ReadingTab):
             work = Work(found, OldVersions(self.ctx.vfs, setup.old, setup.old_folder, self.ctx.transfers.copy_to),
                         self.ctx.sync_memories)
         run = Run(work)
-        run.transfer = self.ctx.transfers.start_plan("sync", setup.title, setup.folders, run.make)
+        run.transfer = self.ctx.transfers.start_plan("sync", setup.title, setup.folders, run.make, order=setup.order)
         self.ctx.transfer_ui.shown_elsewhere(run.transfer, lambda: run.shown)
         self.ctx.sync_runs.append(run)
         _when_done(self.ctx, run)
@@ -814,6 +832,7 @@ class SyncTab(ReadingTab):
             w.setVisible(not one_way)
         self.rule.setCurrentIndex(max(0, self.rule.findData(setup.rule)))
         self.compare_by.setCurrentIndex(max(0, self.compare_by.findData(setup.compare)))
+        self.order.show_order(setup.order, self.ctx.settings.get("transfers.order"))
         self.explain.setText(look.what_it_does(setup))
         self.leaves_out.setText("Leaves out: " + (", ".join(setup.leave_out) or "nothing"))
         for key, label in look.SHOW:

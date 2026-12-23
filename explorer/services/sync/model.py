@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Dict, List, Optional, Sequence
 
 from ...core.paths import folder_key, is_inside, name_of
+from ...core.transfer_order import ORDERS
 from ..old_versions import FOLDER, NOWHERE, TRASH
 
 TWO_WAY, MIRROR, UPDATE = "two", "mirror", "update"
@@ -37,6 +38,7 @@ class SyncSetup:
     leave_out: List[str] = field(default_factory=lambda: list(LEAVE_OUT))
     old: str = TRASH                     # where replaced and deleted files go (services/old_versions.py)
     old_folder: str = ""
+    order: str = ""                      # which files go first: one of ORDERS ("": as in Settings)
     name: str = ""                       # (a saved one)
     id: str = ""
     last: Dict = field(default_factory=dict)             # how it went last time: {"when", "text", "ok"}
@@ -66,6 +68,7 @@ class SyncSetup:
         setup.rule = setup.rule if setup.rule in (ASK, NEWEST) else ASK
         setup.compare = setup.compare if setup.compare in (BY_DATE, BY_CONTENT) else BY_DATE
         setup.old = setup.old if setup.old in (TRASH, FOLDER, NOWHERE) else TRASH
+        setup.order = setup.order if setup.order in ORDERS else ""
         setup.source = setup.source if isinstance(setup.source, int) and 0 <= setup.source < len(setup.folders) else 0
         return setup
 

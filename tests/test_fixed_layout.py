@@ -161,6 +161,7 @@ def step(value) -> None:
     current, done, speed = value
     fake.current, fake.done_bytes = current, done
     fake.samples = [(1.0, speed, 0.0), (2.0, speed, speed / 2)]
+    fake.forecast.add(1.0, speed * 1.5, 1)
     fake._tally = None
     panel.refresh()
 
@@ -372,7 +373,9 @@ def two_folders(value) -> None:
 steady(window, "Sync with long folders", two_folders, ["/a/b", LONG, ONE_WORD])
 run = Run(Work(t.found, OldVersions(ctx.vfs, "none"), ctx.sync_memories))
 fake = run.transfer = tm.Transfer("sync", [a, b], b, title="A ⇄ B")
-fake.files = run.make(fake).files()
+plan = run.make(fake)
+fake.files = plan.files()
+plan.listed(fake.files)
 fake.total_bytes = sum(f.size for f in fake.files)
 check(run.count == 3 and all(line.acts[1] == NEW for line in run.order), "three files to copy")
 t._follow(run)

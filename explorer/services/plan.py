@@ -17,9 +17,10 @@ nothing at all). What changed since the plan was made is left as it is.
 from __future__ import annotations
 
 import os
+import threading
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from ..core.changes import DELETE, NEW, OVERWRITE, kind_of
 from ..core.paths import folder_of
@@ -31,11 +32,36 @@ from .old_versions import IN_TRASH, OldVersions
 @dataclass
 class Leg:
     """Files of one transfer that go to one place: ``files`` one after the other, each folder before
-    what it holds."""
+    what it holds. The order of those that are still to come may change on the way (core/transfer_order.py)."""
     dest: str
     sources: List[str]                               # where they come from (which disks: how many at once)
     files: List[FileItem]
     first: int = 0                                   # the place of the first one in the transfer's whole list
+    found: Optional[List[FileItem]] = None           # ``files`` as they were found, before they were put in order
+    taken: int = 0                                   # so many of them were begun
+    made: List[FileItem] = field(default_factory=list)       # the folders that weren't there before
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def one_by_one(self) -> Iterator[Tuple[int, FileItem]]:
+        """(its place in the transfer's whole list, the file): each time the next one by then."""
+        while True:
+            with self.lock:
+                n = self.taken
+                if n >= len(self.files):
+                    return
+                f, self.taken = self.files[n], n + 1
+            yield self.first + n, f
+
+    def put_in_order(self, arrange: Callable[[List[FileItem]], List[FileItem]]) -> None:
+        """Those that are still to come. ``arrange``: given them as they were found."""
+        with self.lock:
+            begun, found = self.files[:self.taken], self.found or self.files
+            if begun:
+                gone = set(map(id, begun))
+                self.files = begun + arrange([f for f in found if id(f) not in gone])
+            else:
+                self.files = arrange(found)
+            self.found = found
 
 
 class Seen(NamedTuple):
@@ -54,6 +80,8 @@ class Plan:
     whole: Optional[Callable[[FileItem], None]] = None     # before a folder goes with all that is in it: OSError if
                                                            # there is something in it that wasn't compared
     changed: List[str] = field(default_factory=list)       # folders to show anew
+    listed: Optional[Callable[[List[FileItem]], None]] = None      # (worker thread) before anything is done, with
+                                                           # all its files in the order they will be done in
     finished: Optional[Callable[[Transfer, Dict[str, Seen]], None]] = None     # (worker thread) once it has ended,
                                                            # however it did, with what arrived
     note: Optional[Callable[[FileItem], dict]] = None      # what History should keep about one of them besides

@@ -237,6 +237,10 @@ DEFAULTS: Dict[str, Any] = {
         "algorithm": "blake2b",   # blake2b | xxh3 | md5 | sha1 | sha256
         "verify_from_disk": True, # flush, then read back past the system's memory (local drives)
         "small_files": "auto",    # auto (in groups / several at once, as the disks like it) | one (at a time)
+        "order": "auto",          # which files go first: one of core/transfer_order.ORDERS
+        "order_scope": "all",     # (by size or date) all: every file of the transfer | folder: one folder at a time
+        "order_group_mb": 1,      # (by size) files below this many MB count as equally big. 0: strictly by size
+        "folders_first": False,   # all folders are made before the first file (else each one when its first file comes)
         "show_in": "window",      # window | tab
         "conflicts": "ask",       # a file that is there already: ask | overwrite | rename (keep both) | skip
         "popup": "long",          # it opens by itself: long (takes over popup_seconds) | always | problems

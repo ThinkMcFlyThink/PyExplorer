@@ -45,6 +45,7 @@ class TransferFilesModel(LongList):
         self.transfer: Optional[tm.Transfer] = None
         self.which = "all"
         self._again_at = 0.0                          # (see refresh)
+        self._listed: object = None                   # the transfer's files when they were arranged last
         self._bold = QFont(ctx.app.font() if ctx.app else QFont())
         self._bold.setBold(True)
 
@@ -65,6 +66,10 @@ class TransferFilesModel(LongList):
 
     def set_transfer(self, transfer: Optional[tm.Transfer]) -> None:
         self.transfer = transfer
+        self._arrange_anew()
+
+    def _arrange_anew(self) -> None:
+        self._listed = self.transfer.files if self.transfer is not None else None
         self.arrange(another=True)
 
     def set_filter(self, which: str) -> None:
@@ -76,7 +81,9 @@ class TransferFilesModel(LongList):
         panel's: table_rows.FreshRows.) Filtering or sorting a very long list takes a while, in which less is copied:
         then it is done less often."""
         now, active = time.monotonic(), self.transfer is not None and self.transfer.active
-        if self.which == "all" and self._sort is None or not active or self._arranging is None and now >= self._again_at:
+        if self.transfer is not None and self.transfer.files is not self._listed:
+            self._arrange_anew()                      # (they go in another order now)
+        elif self.which == "all" and self._sort is None or not active or self._arranging is None and now >= self._again_at:
             self.arrange()
             self._again_at = now + self.took * tm.COUNT_SHARE
 

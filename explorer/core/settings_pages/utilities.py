@@ -1,6 +1,7 @@
 """Settings -> Utilities: a page for each of them, which says first where it opens."""
 from __future__ import annotations
 
+from ..transfer_order import ORDERS
 from .model import Group as G, Page, Setting, Setting as S
 
 TITLE, ICON = "Utilities", "utilities"
@@ -128,6 +129,21 @@ PAGES = (
               "instead of a thousand times. Each is checked all the same, and gets its name only then.",
               kind="choice", options=(("auto", "Together, as it suits the disks (much faster)"),
                                       ("one", "One at a time")), keywords="speed fast slow many parallel group"),
+        )),
+        G("Order", (
+            S("transfers.order", "Which files go first", "Also in the transfer window, while files are copied, and in "
+              "Sync, for that sync only. Automatic is the quickest with a hard disk.", kind="choice",
+              options=tuple((key, order.label) for key, order in ORDERS.items()),
+              keywords="order sort alphabetical size small large big newest oldest date priority sequence"),
+            S("transfers.order_scope", "By size or date", "", kind="choice",
+              options=(("all", "All the files of a transfer together"), ("folder", "One folder at a time")),
+              keywords="order sort global within folder scope"),
+            S("transfers.order_group_mb", "By size: keep files together below", "Files smaller than this count as "
+              "equally big, and go folder by folder: a disk is much quicker with them that way.", kind="int", minimum=0,
+              maximum=10_000, suffix=" MB", special="Off: strictly by size", keywords="order group small tiny strict"),
+            S("transfers.folders_first", "Make all folders first", "The whole folder structure, before the first "
+              "file. Off: each folder is made when its first file comes, so that a copy that was stopped doesn't look "
+              "complete.", keywords="order directory tree structure empty"),
         )),
         G("Transfer window", (
             _opens_in("transfers.show_in"),

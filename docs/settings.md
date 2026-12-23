@@ -50,7 +50,7 @@ Everything starts out as most people want it. These are the ones to know about i
 | Window → Layout | No menu bar (Ctrl+M), the whole path in the title, what the status bar has |
 | Window → Tabs | What a tab says, how wide it gets, its close button; a start folder; what closing the last one does |
 | Window → Terminal | A size of its own, the cursor, copying by selecting, pasting by right-clicking |
-| Utilities → Transfers | What happens to files that are there already, without asking |
+| Utilities → Transfers | What happens to files that are there already, without asking; which files go first |
 | Utilities → History | How long, and how much |
 | Advanced | A detailed log, when something goes wrong |
 

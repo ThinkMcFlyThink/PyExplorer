@@ -29,6 +29,8 @@ explorer/
     changes.py             what can happen to a file (new, overwrite, rename, delete, decide, skip): the words, marks
                            and colours of everything that shows a plan first
     transfer_model.py      transfers + per-file states + the saved transfer log
+    transfer_order.py      which files go first, and when their folders are made: an order is a line in ORDERS
+    forecast.py            the time a transfer still takes, by its bytes and its files
     file_history.py        the History tab's record of renames/moves/copies/deletes, saved within a budget
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
     formatting.py          sizes, dates, counts and errors in words          platform_info.py  which system, which folders
@@ -160,6 +162,7 @@ explorer/
                            live.py (while it runs: each file, each folder, no Qt), foot.py (how far it is),
                            saved.py, leave_out.py, look.py (colours and words)
     segments.py            a row of buttons of which one is on        flow.py  ...in two rows, if need be
+    order_combo.py         the drop-down for the order files are copied in: Sync has it, and the transfer window
     treemap.py             the treemap: layout, drawing, hover and clicks, for Disk usage and Duplicates
     transfers/             the transfer window: panel.py, files_model.py, gauges.py, controller.py (when it shows
                            itself; progress in the taskbar; the tab)
@@ -307,6 +310,7 @@ python tests/test_git.py           # Git: changes of every kind, repositories th
 
 # Changing files
 python tests/test_transfers.py     # transfer engine: verify, failures, full drive, space check, moves, pause, log
+python tests/test_transfer_order.py  # which files go first: every order, changed on the way, cancelled; the time left; UI
 python tests/test_many_files.py    # many small files, every way they can go
 python tests/test_many_files_faults.py     # ...a bad drive, a full one, an original that changes meanwhile
 python tests/test_many_files_cancelled.py  # ...cancelled or killed at any moment

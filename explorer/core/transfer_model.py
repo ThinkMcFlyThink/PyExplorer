@@ -34,10 +34,11 @@ import time
 import uuid
 from collections import Counter
 from functools import partial
-from itertools import islice, takewhile
+from itertools import islice
 from operator import attrgetter
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
+from .forecast import Forecast
 from .formatting import human_size, plural
 from .storage import RowStore
 
@@ -63,6 +64,8 @@ KINDS: Dict[str, Tuple[str, str]] = {
     "extract": ("Extracting", "Extracted"), "rename": ("Renaming", "Renamed"),
 }
 
+COPIES = {"copy", "move", "sync", "merge"}        # those that go file by file: in an order you can choose
+
 # Transfer states
 PREPARING, RUNNING, PAUSED = "preparing", "running", "paused"
 DONE, CANCELLED, NO_SPACE, ERROR = "done", "cancelled", "no_space", "error"
@@ -71,7 +74,6 @@ ACTIVE = {PREPARING, RUNNING, PAUSED}
 COUNT_AT_ONCE = 2000              # so few files are counted whenever somebody asks (see Transfer.tally)
 COUNT_SHARE = 20                  # more of them: at most 1/20 of the time goes into counting, while it runs
 
-RECENT = 15                       # seconds: what the time left is worked out from
 MAX_SAMPLES = 600                 # speed plot points kept per transfer (every 0.5 s: 5 minutes, then thinned)
 SAMPLES_SAVED = 120
 SOURCES_SAVED = 20                # of what was selected, so many names are kept, and how many there were
@@ -157,6 +159,7 @@ class Transfer:
         self.dest = dest
         self.verify = verify
         self.algorithm = algorithm
+        self.order = "auto"                       # which files go first: one of transfer_order.ORDERS
         self.state = PREPARING
         self.message = ""                         # e.g. "Not enough space on Backup: needs 12 GB, 3 GB free"
         self.started = time.time()
@@ -169,6 +172,7 @@ class Transfer:
         self.checked_bytes = 0                    # ...and read back, to verify them
         self.current = ""                         # the file being worked on
         self.at = -1                              # ...and about where it is in ``files``
+        self.forecast = Forecast()                # how long the rest will take
         self.samples: List[Tuple[float, float, float]] = []   # (seconds since start, bytes per second written, and checked)
         self.files_trimmed = 0                    # files nobody has counted: a list an older version shortened
         self.active_seconds = 0.0                 # time spent copying (pauses excluded): for the average speed
@@ -291,21 +295,20 @@ class Transfer:
         return self.samples[-1][1:] if self.samples and self.active else (0.0, 0.0)
 
     @property
-    def recent_speed(self) -> float:
-        """Written and checked, over the last RECENT seconds: steadier, for the time that is left."""
-        if not self.samples or not self.active:
-            return 0.0
-        since = self.samples[-1][0] - RECENT
-        recent = list(takewhile(lambda sample: sample[0] >= since, reversed(self.samples)))
-        return sum(written + checked for _at, written, checked in recent) / len(recent)
+    def eta(self) -> Optional[float]:
+        """Seconds that are left. (By the bytes, and by the files: see forecast.py.)"""
+        done, total = self.work
+        if not self.active or not total:
+            return None
+        left = self.forecast.seconds(total - done, len(self.files) - self.at if self.at >= 0 else 0)
+        if left is None and done > 0 and self.active_seconds:
+            left = max(0, total - done) * self.active_seconds / done
+        return left
 
     @property
-    def eta(self) -> Optional[float]:
-        done, total = self.work
-        speed = self.recent_speed or (done / self.active_seconds if self.active_seconds else 0.0)
-        if not self.active or speed <= 0 or not total:
-            return None
-        return max(0.0, (total - done) / speed)
+    def can_reorder(self) -> bool:
+        """May what is left of it go in another order?"""
+        return self.active and self.kind in COPIES
 
     @property
     def failed(self) -> int:
@@ -367,7 +370,7 @@ class Transfer:
         """All but its files."""
         files, folders = self.tally()
         return {"id": self.id, "kind": self.kind, "title": self.title, "sources": self.sources[:SOURCES_SAVED],
-                "items": self.items, "dest": self.dest, "verify": self.verify, "algorithm": self.algorithm,
+                "items": self.items, "dest": self.dest, "verify": self.verify, "algorithm": self.algorithm, "order": self.order,
                 "state": CANCELLED if self.active else self.state, "message": self.message,
                 "started": self.started, "finished": self.finished or time.time(),
                 "total_bytes": self.total_bytes, "done_bytes": self.done_bytes, "checked_bytes": self.checked_bytes,
@@ -385,6 +388,7 @@ class Transfer:
             t.items = int(d.get("items") or len(t.sources))
             t.state = d.get("state", DONE)
             t.message = d.get("message", "")
+            t.order = str(d.get("order") or "auto")
             t.started = float(d["started"])
             t.finished = float(d.get("finished") or t.started)
             t.total_bytes = int(d.get("total_bytes") or 0)

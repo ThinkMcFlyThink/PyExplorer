@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ...core.formatting import human_time
+from ...core.transfer_order import ORDERS
 from ...services.old_versions import FOLDER, NOWHERE
 from ...services.sync.model import MIRROR, NEWEST, TWO_WAY, SyncSetup
 from .. import dialogs
@@ -26,11 +27,12 @@ def how(setup: SyncSetup) -> str:
     where = {NOWHERE: "Deleted files are gone for good", FOLDER: f"Deleted files go to {setup.old_folder}"}.get(
         setup.old, "Deleted files go to the trash")
     source = setup.folders[setup.source] if setup.folders else ""
+    order = f", {ORDERS[setup.order].label.lower()}" if setup.order else ""
     if setup.mode == TWO_WAY:
-        return "Two-way\n" + ("The newest, where both changed" if setup.rule == NEWEST else "Asks where both changed")
+        return f"Two-way{order}\n" + ("The newest, where both changed" if setup.rule == NEWEST else "Asks where both changed")
     if setup.mode == MIRROR:
-        return f"Mirror from {source}\n{where}"
-    return f"Update from {source}\nNothing is ever deleted"
+        return f"Mirror from {source}{order}\n{where}"
+    return f"Update from {source}{order}\nNothing is ever deleted"
 
 
 class SavedPage(QWidget):

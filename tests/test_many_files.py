@@ -226,7 +226,7 @@ for way in ("as this computer does it", "with threads, as on Windows", "one at a
         assert done.count("flush") >= 40, way
 normal()
 check(True, "a move without verification: still no original goes before its copy is on the disk")
-engine._clock["x"] = transfer_engine.deque([(0.0, 0, 0)], 5)               # (paused and resumed while others look at the clock)
+engine._clock["x"] = transfer_engine.deque([(0.0, 0, 0, 0)], 5)               # (paused and resumed while others look at the clock)
 x = tm.Transfer("copy", ["/a"], "/b")
 x.id, stop, trouble = "x", threading.Event(), []
 engine._running["x"] = threading.Event()

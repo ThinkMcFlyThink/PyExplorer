@@ -336,7 +336,7 @@ def merged(top):
     mp.check_contents()
     t = dup.carry_out(ctx.transfers, "merge", "a test", [a], mp.plan(0, "newest", old=OldVersions(ctx.vfs, copy=ctx.transfers.copy_to)), force=True)
     spin(lambda: not t.active, 15)
-    spin(lambda: bool(ctx.history.records()) and ctx.history.records()[0].kind == "merge", 5)
+    spin(lambda: bool(ctx.history.records()) and ctx.history.records()[0].about.get("transfer") == t.id, 5)      # (not the one before)
     return a, b, before, t, ctx.history.records()[0]
 
 

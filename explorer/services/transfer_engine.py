@@ -7,6 +7,7 @@ server to open them.
     t = engine.start(["/a/photos"], "/mnt/backup", move=False)    # -> core.transfer_model.Transfer
     t = engine.start_plan("sync", "Work ⇄ NAS", folders, make)    # what goes where is worked out already
     engine.pause(t) / engine.resume(t) / engine.cancel(t)
+    engine.set_order(t, "smallest")                               # what is left of it: core/transfer_order.py
     engine.copy_to(src, dst, job)                                 # one item, to exactly there, as part of other work
 
 What it promises
@@ -41,7 +42,7 @@ so small ones share that wait. Which way they go depends on the destination (_ro
     a server (sftp...)    one after the other, as are big files everywhere, and all of them if
                           Settings -> Utilities -> Transfers -> Small files is "one at a time"
 
-Steps: plan (walk the sources, ask about name conflicts) -> space check ->
+Steps: plan (walk the sources, ask about name conflicts) -> put them in order -> space check ->
 copy/verify each item -> tidy up (moves: remove emptied source folders) or
 remove (plans) -> record in the History tab.
 
@@ -65,9 +66,10 @@ from ..core.formatting import human_size, plural, reason
 from ..core.paths import is_inside, name_problem, safe_name
 from ..core.platform_info import IS_LINUX, IS_WINDOWS
 from ..core.tasks import Cancelled
-from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPYING, DONE, ERROR, FAILED, GOOD, INSIDE_FAILED, MOVED,
-                                   NO_SPACE, PAUSED, PENDING, REMOVED, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED,
+from ..core.transfer_model import (BAD, CANCELLED, COPIED, COPIES, COPYING, DONE, ERROR, FAILED, GOOD, INSIDE_FAILED, MOVED,
+                                   NO_SPACE, PAUSED, PENDING, PREPARING, REMOVED, RUNNING, SKIPPED, VERIFIED, VERIFY_FAILED,
                                    VERIFYING, FileItem, Transfer, TransferLog)
+from ..core.transfer_order import AUTO, ORDERS, How, how_from, in_order
 from .disk_io import Flusher, KeepUp, can_flush_together, is_disk_full, open_from_disk, read_whole
 from .disk_kind import NETWORK, SERVER, SPINNING, STICK, Disk, at_once, disk_of
 from .group_copy import FULL_TEXT, SMALL, DiskFull, GroupCopier
@@ -232,7 +234,7 @@ class TransferEngine:
                  record_history: Callable[..., None],
                  on_event: Callable[[str, Transfer], None], notes: str = "") -> None:
         """``options()`` -> {"verify": bool, "algorithm": str, "verify_from_disk": bool,
-        "small_files": "auto" | "one" (at a time)}. ``record_history(kind, items)``, for what a plan did also
+        "small_files": "auto" | "one" (at a time), "order"... (core/transfer_order.how_from)}. ``record_history(kind, items)``, for what a plan did also
         ``(…, its title, about)``: for the History tab (core/file_history.py).
         ``on_event(event, transfer)`` with event = started | planned | no_space | finished.
         ``notes``: the folder for services/unfinished.py ("" = leave no notes)."""
@@ -247,26 +249,32 @@ class TransferEngine:
         self._on_event = on_event
         self._notes = notes
         self._running: Dict[str, threading.Event] = {}     # transfer id -> set while NOT paused
-        self._clock: Dict[str, Deque[Tuple[float, int, int]]] = {}   # transfer id -> the last (time, bytes done, checked)
+        self._clock: Dict[str, Deque[Tuple[float, int, int, int]]] = {}  # transfer id -> the last (time, bytes done, checked, at)
         self._counting = threading.Lock()                  # (several threads copy for one transfer)
+        self._plans: Dict[str, Tuple[Plan, How]] = {}      # transfer id -> what it does, while it does
+        self._ordering = threading.Lock()                  # (one is put in order at a time)
         self._numbers = itertools.count(1)                 # in temporary names
 
     # ==================================================================
     # Control (UI thread)
     # ==================================================================
-    def start(self, sources: List[str], dest: str, move: bool) -> Transfer:
+    def start(self, sources: List[str], dest: str, move: bool, order: str = "") -> Transfer:
+        """``order``: one of transfer_order.ORDERS instead of what the settings say. (start_plan too.)"""
         opts = self._options()
         t = Transfer("move" if move else "copy", sources, dest, bool(opts.get("verify", True)),
                      opts.get("algorithm") or "blake2b")
+        t.order = order if order in ORDERS else how_from(opts).by
         return self._begin(t, opts, f"{t.verb} {plural(len(sources), 'item')}", None)
 
     def start_plan(self, kind: str, title: str, folders: List[str], make: Callable[[Transfer], Plan],
-                   verify: Optional[bool] = None) -> Transfer:
+                   verify: Optional[bool] = None, order: str = "") -> Transfer:
         """A sync of ``folders``, a merge, an extraction... (``kind``: one of transfer_model.KINDS). ``make(transfer)``,
         called in the worker thread, says what is to be done. ``verify``: instead of what the settings say."""
         opts = self._options()
         t = Transfer(kind, folders, folders[0], bool(opts.get("verify", True)) if verify is None else verify,
                      opts.get("algorithm") or "blake2b", title)
+        if kind in COPIES:                               # (the others have an order of their own)
+            t.order = order if order in ORDERS else how_from(opts).by
         return self._begin(t, opts, f"{t.verb} {title}", make)
 
     def _begin(self, t: Transfer, opts: dict, title: str, make: Optional[Callable[[Transfer], Plan]]) -> Transfer:
@@ -291,6 +299,12 @@ class TransferEngine:
         if run is not None and t.state == PAUSED:
             t.state = RUNNING
             run.set()
+
+    def set_order(self, t: Transfer, order: str) -> None:
+        """What is left of it goes in another order from now on. (What was begun, or read ahead, stays where it is.)"""
+        if t.active and order in ORDERS and order != t.order:
+            t.order = order
+            self._runner.submit(self._put_in_order, t, pool="misc", on_error=lambda exc: None)
 
     def cancel(self, t: Transfer) -> None:
         if t.job is not None:
@@ -345,10 +359,18 @@ class TransferEngine:
             if make is None:
                 self._plan(t, self._vfs.resolve(t.dest), move, tops, changed)
                 plan = Plan([Leg(t.dest, t.sources, t.files)])
+                how = how_from(opts)
+                self._plans[t.id] = plan, how
+                if t.order != AUTO or how.folders_first:     # (else they are found in the order they are copied in)
+                    self._put_in_order(t)
             else:
                 t.current = "Working out what to do…"
                 plan = make(t)
                 self._take_in(t, plan)
+                self._plans[t.id] = plan, how_from(opts)
+                self._put_in_order(t)
+                if plan.listed is not None:
+                    plan.listed(t.files)
                 changed.update(plan.changed)
             self._on_event("planned", t)
             problem = self._no_room(plan)
@@ -364,6 +386,7 @@ class TransferEngine:
                 for leg in plan.legs:
                     self._execute(t, leg, move, opts, plan.old)
             except DiskFull as full:
+                self._remove_unneeded_folders(t)
                 t.finish(NO_SPACE, str(full))
                 self._on_event("no_space", t)
                 return
@@ -373,12 +396,14 @@ class TransferEngine:
             self._mark_folders(t)
             t.finish(DONE)
         except Cancelled:
+            self._remove_unneeded_folders(t)
             t.finish(CANCELLED, "Cancelled")
         except Exception as exc:  # noqa: BLE001  (never leave a transfer "running" forever)
             log.exception("Transfer failed")
             t.finish(ERROR, str(exc))
         finally:
             self._running.pop(t.id, None)
+            self._plans.pop(t.id, None)
             self._clock.pop(t.id, None)
             if t.job is not None:
                 bad = t.failed
@@ -401,8 +426,20 @@ class TransferEngine:
         t.files.extend(plan.files())
         t.total_bytes = sum(f.size for f in t.files if f.action == "file" and f.state == PENDING)
 
+    def _put_in_order(self, t: Transfer) -> None:
+        """What is left of it. (Its own thread before the first file, another one when somebody chooses an order later.)"""
+        with self._ordering:
+            plan, how = self._plans.get(t.id) or (None, None)
+            if plan is None or not plan.legs or t.state not in (PREPARING, RUNNING, PAUSED):
+                return                                       # (not there yet: it is put in this order when it is)
+            how = how._replace(by=t.order)
+            for leg in plan.legs:
+                parent = self._vfs.resolve(leg.dest).parent
+                leg.put_in_order(lambda files: in_order(files, how, parent, t.job.token.check))
+            t.files = plan.files()                           # (a new list: that is how those who show it can tell)
+
     def _start_clock(self, t: Transfer) -> None:
-        self._clock[t.id] = deque([(time.monotonic(), 0, 0)], SPEED_OVER + 1)
+        self._clock[t.id] = deque([(time.monotonic(), 0, 0, 0)], SPEED_OVER + 1)
 
     def _no_room(self, plan: Plan) -> str:
         """Why the copies don't fit, or "". (Legs that go to one disk need their room together.)"""
@@ -580,7 +617,7 @@ class TransferEngine:
         failed_dirs: set = set()
         try:
             try:
-                for n, f in enumerate(leg.files, leg.first):
+                for n, f in leg.one_by_one():
                     if f.state != PENDING:
                         if f.is_dir and f.state in BAD:
                             failed_dirs.add(f.dst)
@@ -647,6 +684,7 @@ class TransferEngine:
                 if there is None:
                     dst_fs.mkdir(f.dst)
                     way.made.add(f.dst)
+                    way.leg.made.append(f)
                 f.state = VERIFIED if t.verify else COPIED
             elif f.action == "rename":
                 f.state = COPYING
@@ -774,7 +812,7 @@ class TransferEngine:
             clock = self._clock.get(t.id)
             if clock is not None:                            # the pause doesn't count as slow copying
                 with self._counting:
-                    clock.append((time.monotonic(), t.done_bytes, t.checked_bytes))
+                    clock.append((time.monotonic(), t.done_bytes, t.checked_bytes, t.at))
                     while len(clock) > 1:                    # (never empty: other threads look at it)
                         clock.popleft()
             if t.job is not None:
@@ -800,8 +838,10 @@ class TransferEngine:
             if dt < SAMPLE_EVERY:                            # (another thread was here first)
                 return
             t.active_seconds += dt
-            clock.append((now, t.done_bytes, t.checked_bytes))
-            since, done, checked = clock[0]
+            _then, done, checked, at = clock[-1]
+            t.forecast.add(dt, t.done_bytes - done + t.checked_bytes - checked, t.at - at)
+            clock.append((now, t.done_bytes, t.checked_bytes, t.at))
+            since, done, checked, _at = clock[0]
             t.add_sample((t.done_bytes - done) / (now - since), (t.checked_bytes - checked) / (now - since))
         if t.job is not None:
             self._jobs.update(t.job, t.progress, t.current)
@@ -852,6 +892,31 @@ class TransferEngine:
                     self._vfs.resolve(f.src).remove_dir(f.src)
                 except OSError:
                     pass                                     # something in it failed: it stays, with that file
+
+    def _remove_unneeded_folders(self, t: Transfer) -> None:
+        """It was stopped. Small files are read a few hundred ahead, and their folders are made by then: those that nothing
+        arrived in go again, so that what is missing can be seen. (Not if all folders were to be there first.)"""
+        plan, how = self._plans.get(t.id) or (None, None)
+        if plan is None or how.folders_first:
+            return
+        for leg in plan.legs:
+            if not leg.made:
+                continue
+            fs, awaited, inside = self._vfs.resolve(leg.dest), set(), defaultdict(int)
+            for f in leg.files:
+                if f.dst and f.state in GOOD:
+                    inside[fs.parent(f.dst)] += 1
+                elif f.dst:
+                    awaited.add(fs.parent(f.dst))
+            for f in reversed(leg.made):
+                if f.dst in awaited and not inside[f.dst]:   # (one that was empty from the start isn't waiting for anything)
+                    try:
+                        fs.remove_dir(f.dst)                 # (nor does one go that something else is in by now)
+                    except Exception:  # noqa: BLE001  (a server that is gone: then it stays)
+                        continue
+                    f.state = PENDING
+                    inside[fs.parent(f.dst)] -= 1
+                    awaited.add(fs.parent(f.dst))
 
     def _mark_folders(self, t: Transfer) -> None:
         """A folder whose contents failed is not a green tick: say how many failed inside."""

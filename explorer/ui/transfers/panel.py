@@ -8,7 +8,7 @@ widget, moved between the two by ui/transfers/controller.py.
     │ ✓ Moved report.pdf → Documents          1    2.1 MB   -         14:30    Done    │
     │ ✗ Copied 3 items → USB                 40    1.2 GB   35 MB/s   13:58    2 failed│
     ├──────────────────────────────────────────────────────────────────────────────────┤
-    │ Copying 1,204 files (5.6 GB) from Pictures to Backup                             │
+    │ Copying 1,204 files (5.6 GB) from Pictures to Backup         Order [Automatic ▾] │
     │ [▓▓▓▓▓▓▓▓▓▓██████████████░░░░░░░░░░░]          3.5 GB of 5.6 GB copied · 48 %   │
     │ Now      2024/Summer/IMG_0042.JPG                                                │
     │ Speed    112 MB/s (average 98 MB/s)   Elapsed  36 s       Remaining  about 20 s  │
@@ -19,7 +19,7 @@ widget, moved between the two by ui/transfers/controller.py.
     │ ✗ │ 2024/IMG_0041.JPG │ 3.9 MB │ Failed: Permission denied                         │
 
 It only READS the transfers (core/transfer_model.py) and calls the engine's
-pause/resume/cancel; ``refresh()`` is called on a timer by the controller.
+pause/resume/cancel/set_order; ``refresh()`` is called on a timer by the controller.
 
 Every text that changes while files go by has a place of a fixed size (ui/elided_label.py): the window
 is laid out once, and a long path loses its start instead of pushing the rest aside.
@@ -37,10 +37,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLay
 from ...core import transfer_model as tm
 from ...core.formatting import human_size, human_time, plural, time_left, time_taken
 from ...core.paths import folder_of, name_of
+from ...core.transfer_order import AUTO
 from ..columns import SORT_ROLE, manage_columns
 from ..elided_label import ElidedLabel, PathLabel, reserve
 from ..file_rows import file_row
 from ..menus import add
+from ..order_combo import OrderCombo
 from ..table_rows import FreshRows, RowTable, chosen_rows
 from ..utility.hosted import HostedPanel
 from ..views.cells import path_columns, right_columns
@@ -126,7 +128,14 @@ class TransferPanel(HostedPanel):
         font.setBold(True)
         font.setPointSizeF(font.pointSizeF() * 1.1)
         self.title_label.setFont(font)
-        d.addWidget(self.title_label)
+        trow = QHBoxLayout()                          # (the title gives way: in the row of buttons the window would get wider)
+        trow.addWidget(self.title_label, 1)
+        trow.addWidget(QLabel("Order", self, objectName="UtilitySection"))
+        self.order_combo = OrderCombo(self)
+        self.order_combo.setToolTip("Which files go first. While it runs you can change it for those that are still to come")
+        self.order_combo.activated.connect(self._set_order)
+        trow.addWidget(self.order_combo)
+        d.addLayout(trow)
         prow = QHBoxLayout()
         self.progress = WorkBar(ctx, self)
         self.progress_label = QLabel("", self)
@@ -255,6 +264,8 @@ class TransferPanel(HostedPanel):
 
     def _refresh_details(self) -> None:
         t = self.selected
+        self.order_combo.setEnabled(t is not None and t.can_reorder)
+        self.order_combo.show_order(t.order if t is not None else AUTO)
         for w in (self.pause_btn, self.cancel_btn, self.open_btn, self.progress):
             w.setEnabled(t is not None)
         if t is None:
@@ -350,6 +361,11 @@ class TransferPanel(HostedPanel):
             self.ctx.transfers.resume(t)
         else:
             self.ctx.transfers.pause(t)
+        self._refresh_details()
+
+    def _set_order(self) -> None:
+        if self.selected is not None:
+            self.ctx.transfers.set_order(self.selected, self.order_combo.currentData())
         self._refresh_details()
 
     def _clear(self) -> None:

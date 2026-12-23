@@ -77,6 +77,9 @@ content* reads them and compares checksums instead, which is slower, and sure.
 
 If much of a folder would be deleted (half of it, or everything), you have to confirm that separately.
 
+*Order*, beside *Synchronise…*, says [which files go first](transfers.md#in-which-order) in this sync: the smallest, the
+newest… A saved sync keeps it. While the sync runs, *Details* opens the window where it can still be changed.
+
 ## While it runs
 
 <p align="center"><img src="images/sync-running.png" alt="A sync at work: ticks on what is done, a bar in the row of a large file, and the speed plot below"></p>
@@ -114,7 +117,7 @@ Single files can be undone too.
 
 ## Saved syncs
 
-*Saved syncs…* keeps a name, the folders, how they are synchronised and how it went last time. Opening one compares its
+*Saved syncs…* keeps a name, the folders, how they are synchronised, in which order, and how it went last time. Opening one compares its
 folders straight away. One whose stick isn't plugged in is marked. To change one, open it, change it, and save it under
 the same name.
 

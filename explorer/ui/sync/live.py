@@ -12,7 +12,8 @@ comparison is brought up to date (work.py) and says that all is the same; these 
 
 It has to be cheap: the same processor copies the files. A sync goes through its list in order, so ``look`` only
 looks at the few it can be busy with, and every file is counted once for each step it takes: for its row, and
-for the folders above it. Nothing is ever counted anew, however long the list is.
+for the folders above it. Nothing is ever counted anew, however long the list is. (Which order that is, is up to
+core/transfer_order.py, and may change on the way. The rows stay where they are.)
 """
 from __future__ import annotations
 
@@ -107,6 +108,7 @@ class Run:
         self._sorted: look.Sort = None
         self._files: List[FileItem] = []                     # as the transfer has them
         self._at: List[Tuple[Line, int]] = []                # the line and the folder each is about
+        self._line_of: Dict[int, Tuple[Line, int]] = {}      # (the same by id, until their order is known)
         self._levels = bytearray()
         self._covers: Dict[int, List[Line]] = {}             # a folder that goes in one piece -> the lines in it
         self._first = 0                                      # those before it are done with
@@ -120,20 +122,18 @@ class Run:
     # Laying it out (the transfer's thread, before anything is done)
     # ==================================================================
     def make(self, _transfer: Optional[Transfer] = None) -> Plan:
-        """The plan, for the copy engine."""
+        """The plan, for the copy engine - which says what order it goes in, and then all is ready."""
         plan = self.work.plan()
         if not self.ready:
             self._lay_out(plan)
-            self.ready = True
+            plan.listed = self._listed
         return plan
 
     def _lay_out(self, plan: Plan) -> None:
-        found, of, count = self.found, self.work.of, self.found.count
-        self._files = plan.files()
-        self._levels = bytearray(len(self._files))
+        found, of, count, all_files = self.found, self.work.of, self.found.count, plan.files()
         self._goes = [self._where(i) for i in range(count)]
         mine: Dict[int, List[Optional[FileItem]]] = {}
-        for f in self._files:
+        for f in all_files:
             what = of[id(f)]
             mine.setdefault(id(what.item), [None] * count)[what.folder] = f
         self.top = Line(found.top, None, count)
@@ -156,14 +156,29 @@ class Run:
                     whole[id(item)] = pieces
             if line.counted:
                 self._count_in(line)
-        self._at = [(lines[id(of[id(f)].item)], of[id(f)].folder) for f in self._files]
-        number = {id(f): n for n, (f, (line, _i)) in enumerate(zip(self._files, self._at)) if f.action == "remove" and line.is_dir}
+        self._line_of = {id(f): (lines[id(of[id(f)].item)], of[id(f)].folder) for f in all_files}
         self._lay_in_order(None)
+
+    def _listed(self, files: List[FileItem]) -> None:
+        """The order they will be done in."""
+        self._files, self._levels = files, bytearray(len(files))
+        self._at = [self._line_of[id(f)] for f in files]
+        self._line_of = {}
+        number = {id(f): n for n, (f, (line, _i)) in enumerate(zip(files, self._at)) if f.action == "remove" and line.is_dir}
         if number:
             for line in self.order:
                 for f in line.files:
                     if line.counted and id(f) in number:
                         self._covers.setdefault(number[id(f)], []).append(line)
+        self.ready = True
+
+    def _in_another_order(self, files: List[FileItem]) -> None:
+        """What was still to come goes in another order now. (What is deleted stays where it is in the list: at its end.)"""
+        before = {id(f): n for n, f in enumerate(self._files)}
+        places = [before[id(f)] for f in files]
+        self._files, self._at = files, [self._at[n] for n in places]
+        self._levels = bytearray([self._levels[n] for n in places])
+        self._first, self._busy = 0, []
 
     def _place(self, folder: Item, lines: Dict[int, Line], count: int) -> Line:
         """The line of a folder. (Nothing may happen to the folder itself.)"""
@@ -239,6 +254,8 @@ class Run:
     def look(self) -> bool:
         if not self.ready:
             return False
+        if self.transfer is not None and self.transfer.files is not self._files:
+            self._in_another_order(self.transfer.files)
         files, levels, going, now = self._files, self._levels, self.going, time.monotonic()
         changed, busy, waiting, counted = False, [], 0, [0, 0, 0]
         n, end = self._first, len(files)

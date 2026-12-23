@@ -100,7 +100,9 @@ def started(work, verify=True):
     run = Run(work)
     t = run.transfer = tm.Transfer("sync", ["A", "B"], "", verify=verify, title="A ⇄ B")
     t.state = tm.RUNNING
-    t.files = run.make(t).files()
+    plan = run.make(t)
+    t.files = plan.files()
+    plan.listed(t.files)
     t.total_bytes = sum(f.size for f in t.files if f.action == "file")
     return run
 
