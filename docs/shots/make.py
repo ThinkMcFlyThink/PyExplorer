@@ -110,7 +110,7 @@ def main(names: list) -> int:
 
         wanted = names or list(SHOTS)
         # The ones that change files go last, one after the other (and the trash after all that need the files).
-        writers = [n for n in ("transfers", "history", "pods", "sync", "sync-running", "checksums", "tags", "groups", "archive-edit",
+        writers = [n for n in ("transfers", "history", "pods", "pods-window", "sync", "sync-running", "checksums", "tags", "groups", "archive-edit",
                                "git", "trash") if n in wanted]
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(take, [n for n in wanted if n not in writers]))
@@ -782,6 +782,55 @@ def pods(ctx, spin):
     tab = go(ctx, spin, pod, "details")
     select(tab, "Budget 2025.xlsx")
     return ctx.main
+
+
+@shot
+def pods_window(ctx, spin):
+    from explorer.core.pods import MARKER
+    from explorer.services import pod_links
+
+    def pod(where: str, name: str, items: list, colour: str = "", days: float = 0) -> str:
+        path = pod_links.create_pod(f"{HOME}/{where}", name)
+        result = pod_links.add_to_pod(path, [f"{HOME}/{item}" for item in items])
+        assert not result.errors, result.errors
+        if colour:
+            ctx.folder_colors.set(path, colour)
+        ago[path] = days
+        return path
+
+    ago = {}
+    with open(f"{HOME}/Documents/Old price list.pdf", "wb") as fh:
+        fh.write(b"%PDF-")
+    photos = "Pictures/2024 Coast"
+    site = pod("Projects", "Website launch", [
+        "Projects/website/index.html", "Projects/website/css", "Projects/website/img", "Documents/Presentation.pptx",
+        "Documents/Budget 2025.xlsx", "Documents/Old price list.pdf", "Pictures/Wallpapers/Harbour.jpg",
+        "Downloads/manual.pdf"], "#3fae9c", 0.02)
+    os.remove(f"{HOME}/Documents/Old price list.pdf")
+    trip = pod("Desktop", "Road trip mix", ["Videos/Coast walk.mkv", "Music/Sample Quartet"], "#d9822b", 1)
+    os.symlink("/media/alex/Travel stick/Songs.zip", f"{trip}/Songs.zip")
+    pods = [
+        pod("Pictures", "Coast photo book", [f"{photos}/{name}" for name in sorted(os.listdir(f"{HOME}/{photos}"))],
+            days=0.03),
+        site, trip,
+        pod("Documents", "Cooking on Sunday", [f"Documents/Recipes/{n}.md" for n in ("Bread", "Pancakes", "Tomato sauce")], "#c2557a", 12),
+        pod("Pictures", "Wallpaper ideas", [f"Pictures/Wallpapers/{n}.jpg" for n in ("Dawn", "Valley", "Winter lake")]
+            + ["Pictures/2025 Islands"], "#7a6ff0", 4),
+    ]
+    pods.append(f"{HOME}/Desktop/Annual report")              # from the picture before this one, or made now
+    if not os.path.isdir(pods[-1]):
+        pod("Desktop", "Annual report", ["Documents/Annual report 2025.docx", "Documents/Budget 2025.xlsx", "Documents/Invoices",
+                                         "Pictures/2025 Islands", "Projects/weather-station/README.md"])
+    ago[pods[-1]] = 6
+    for path, days in ago.items():
+        when = time.time() - days * 86400
+        os.utime(path, (when, when))
+        os.utime(os.path.join(path, MARKER), (when - 86400 * 9, when - 86400 * 9))
+    ctx.pods.add_all(pods)
+    ctx.commands.open_pods(show=site)
+    w, tab = window(ctx, spin, (1240, 780))
+    spin(timeout=5.0)
+    return w
 
 
 @shot

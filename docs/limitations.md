@@ -8,7 +8,7 @@
 - Tested on Linux. Windows- and macOS-specific code paths (drive list, the Recycle Bin and
   the macOS trash, permissions on Windows, the administrator's question there, tags in files on macOS,
   Windows terminal (also how its programs are stopped), cloud-folder detection and keep/free-up, opening pictures in
-  Photos with next/previous, the taskbar icon, Pods' junctions and hard links, files
+  Photos with next/previous, the taskbar icon, Pods' junctions and hard links (and what the Pods window says of them), files
   opened through Explorer, Git, going with the system's light or dark mode, the flashing taskbar button) are written but not tested on those systems. Much of it
   is tested with simulated ones.
 - **The trash:** macOS doesn't say where a thing was, so only what PyExplorer put there can go back

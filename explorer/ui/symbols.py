@@ -660,6 +660,21 @@ def _pod(c: Canvas) -> None:
         c.dot(x, 8, 1.25)
 
 
+@shape("warning")
+def _warning(c: Canvas) -> None:
+    c.poly((8, 2.25), (14.25, 13.25), (1.75, 13.25))
+    c.line((8, 6.25), (8, 9.25))
+    c.dot(8, 11.25, 0.85)
+
+
+@shape("plug")
+def _plug(c: Canvas) -> None:
+    c.line((5.75, 1.75), (5.75, 5))                         # pulled out of its socket: a drive that isn't connected
+    c.line((10.25, 1.75), (10.25, 5))
+    c.poly((3.5, 5), (12.5, 5), (12.5, 7), (10, 10), (6, 10), (3.5, 7))
+    c.line((8, 10), (8, 14.25))
+
+
 @shape("treemap", "usage")
 def _treemap(c: Canvas) -> None:
     c.rect(1.75, 2.5, 12.5, 11, 1.5)

@@ -77,6 +77,17 @@ PAGES = (
               button="Clear history…", apply="clear_history"),
         )),
     )),
+    Page("pods", "Pods", "pod", "Every Pod you have, as cards. A Pod is a folder of links: what you put in it stays where it is.", groups=(
+        G("Pods", (
+            _opens_in("pods"),
+            S("pods.previews", "Pictures on the cards", "Thumbnails of what is in each Pod. Off: the cards are lower, and more of them "
+              "fit.", keywords="preview thumbnail"),
+            S("pods.sizes", "How big the originals are", "Worked out in the background, for one Pod after the other: linked folders are "
+              "read through for it. The result is kept for a day.", kind="choice",
+              options=(("local", "On this computer's drives"), ("all", "On network drives, too"), ("never", "Never")),
+              keywords="size folder"),
+        )),
+    ), keywords="links collection"),
     Page("search", "Search", "search", "Finding files by name and by what is in them (Ctrl+F), and the index that "
          "makes it quick.", groups=(
         G("Searching", (

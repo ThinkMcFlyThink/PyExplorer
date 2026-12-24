@@ -308,6 +308,11 @@ class ThemeManager:
         QLabel#UtilitySubtitle {{ color: {p['fg_dim']}; background: transparent; }}
         QFrame#UtilityPanel, QFrame#PlaceBar {{ background: {p['surface']}; border: none; border-bottom: {line}; }}
         QFrame#UtilityFooter {{ background: {p['surface']}; border: none; border-top: {line}; }}
+        QFrame#PodTop {{ background: {p['bg']}; border: none; border-bottom: {line}; }}
+        QFrame#PodTrouble {{ background: {mix(p['bg'], p['error'], 0.16)}; border: 1px solid {mix(p['bg'], p['error'], 0.45)};
+                             border-radius: 6px; }}
+        QFrame#PodTrouble[kind="away"] {{ background: {mix(p['bg'], p['ansi_yellow'], 0.14)};
+                                          border-color: {mix(p['bg'], p['ansi_yellow'], 0.4)}; }}
         QLabel#UtilitySection {{ color: {p['fg_dim']}; font-weight: bold; background: transparent; }}
         QFrame#LocationChip {{ background: {p['surface2']}; border: {line}; border-radius: {m['control'] // 2 - 2}px; }}
         QFrame#LocationChip:hover {{ border-color: {p['accent']}; }}

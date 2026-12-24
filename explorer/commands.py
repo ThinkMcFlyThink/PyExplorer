@@ -638,19 +638,24 @@ class Commands:
         if path:
             self.status(f"Pod “{name.strip()}” made: copy or drop files and folders into it to link them")
 
-    def pod_of(self, paths: List[str]) -> None:
-        """Send to → New Pod…: one with links to these files, and opened."""
+    def open_pods(self, show: str = "") -> None:
+        """Tools → Pods…: every Pod there is, as cards. ``show``: with what is in this one at the side."""
+        self._open_the_one("pods", {"show": show} if show else None)
+
+    def pod_of(self, paths: List[str], show: bool = True) -> str:
+        """Send to → New Pod…: one with links to these files (or an empty one), and opened. Its path, "" if there is none."""
         tab = self.active_tab()
         folder = tab.current_folder if tab else None
         if not folder or not self.ctx.vfs.resolve(folder).is_local or self._read_only(folder) or self.ctx.pods.is_pod(folder):
             folder = home()
         what = f"“{self.ctx.vfs.resolve(paths[0]).basename(paths[0])}”, which stays" if len(paths) == 1 else \
-            f"these {len(paths):,} items, which stay"
+            f"these {len(paths):,} items, which stay" if paths else "files and folders that stay"
         answer = dialogs.ask_name_and_folder(self._window(), "New Pod", f"A Pod with links to {what} where "
                                              f"{'it is' if len(paths) == 1 else 'they are'}.", "New pod", folder)
         path = self._make_pod(answer[1], answer[0]) if answer else ""
-        if path:
-            self.add_to_pod(path, paths, show=True)
+        if path and paths:
+            self.add_to_pod(path, paths, show=show)
+        return path
 
     def _make_pod(self, folder: str, name: str, tab=None) -> str:
         """Its path, or "" if there is none (then why not is in the status bar). It is selected in ``tab``."""

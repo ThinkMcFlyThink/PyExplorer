@@ -107,7 +107,7 @@ Only `PySide6` (the interface) is required. The rest is optional: without it, ev
 | [**Sync**](docs/sync.md) | Keep two or more folders the same, with every difference side by side before anything happens |
 | [**Archives**](docs/archives.md) | Open zip, 7z, RAR and tar like folders, and drop files into them. Extract with a preview, compress with all the options |
 | [**Checksums**](docs/checksums.md) | A list for a whole folder, to verify later that every file is still the same |
-| [**Pods**](docs/pods.md) | Folders of links: collect files from anywhere without moving them |
+| [**Pods**](docs/pods.md) | Folders of links: collect files from anywhere without moving them. One window shows them all, and finds originals that went missing |
 
 ### Network and cloud
 

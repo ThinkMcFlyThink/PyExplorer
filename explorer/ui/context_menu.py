@@ -171,6 +171,8 @@ def _opening(menu: QMenu, ctx, tab, p: Picked) -> None:
         _add(menu, "Extract…", lambda: ops.extract_selection(entries), a("file.extract").icon())
     if single and single.is_link and p.local:
         _add(menu, "Show the original", lambda: cmds.show_original(single.path), ctx.icons.symbol("link-arrow"))
+    if single and single.is_dir and ctx.pods is not None and ctx.pods.is_pod(single.path) and getattr(tab, "KIND", "") != "pods":
+        _add(menu, "Show in Pods", lambda: cmds.open_pods(single.path), a("tools.pods").icon())
     if single and single.parent and tab.is_utility:
         _add(menu, "Open containing folder", lambda: tab.navigate(single.parent, select=[single.path]), ctx.icons.folder())
     if single and single.is_dir and p.local and shown(ctx, "terminal"):

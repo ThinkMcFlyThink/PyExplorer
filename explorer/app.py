@@ -157,7 +157,7 @@ def build_context(app) -> AppContext:
     ctx.tags = Tags(stored("tags.json"), ctx.bus)
     query.set_tag_source(ctx.tags.of)                             # tag:work, in the filter and in Search
     from .core.pods import Pods
-    ctx.pods = Pods(stored("pods.json"), ctx.bus)
+    ctx.pods = Pods(stored("pods.json"), ctx.bus, stored("pods_seen.json"))
     # Drives, network mounts and cloud folders: one snapshot now, then kept
     # up to date in the background (started in run()).
     def on_devices_changed(old, new):           # runs on the UI thread

@@ -118,7 +118,14 @@ DEFAULTS: Dict[str, Any] = {
         # (Transfers and Compress have theirs: transfers.show_in, archives.compress_in.)
         "search": "window", "rename": "window", "history": "window", "activity": "window",
         "settings": "window", "usage": "window", "duplicates": "window", "sync": "window", "checksums": "window",
+        "pods": "window",
         "geometry": {},           # each window's size and place
+    },
+    "pods": {
+        "previews": True,         # small pictures of what is in each, on its card
+        "sizes": "local",         # how big the originals are is worked out: local (not on network drives) | all | never
+        "sort": "changed",        # changed | name | links | size | folder
+        "panel_width": 0,         # px, of what is in the one that is picked; 0 = nearly half
     },
     "settings": {
         "unfolded": [],           # headings you unfolded in its list of pages ("Utilities")

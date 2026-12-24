@@ -187,6 +187,7 @@ class TaskRunner:
     POOL_SIZES = {"io": 8, "search": 4, "ops": 3, "thumb": 3, "misc": 4, "transfer": 4,
                   "thumb_slow": 2,   # thumbnails made by other programs (video frames...): never ahead of pictures
                   "usage": 3,     # drive fill bars: kept apart, a stuck network mount may block one
+                  "pods": 3,      # what is in the Pods: the same (their originals may be anywhere)
                   "info": 2,      # the Info panel's details + previews (old work is cancelled, so 2 is plenty)
                   "rubbish": 1}   # long lists that nobody needs any more are freed slowly (pace.let_go)
 

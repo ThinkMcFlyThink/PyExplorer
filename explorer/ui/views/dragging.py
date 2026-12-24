@@ -54,7 +54,7 @@ class Dragging:
         if not has_files(event.mimeData()):
             event.ignore()                            # (a tab being dragged: the panel under the view takes it)
             return
-        self._drop = DropSession(self.ctx, event.mimeData())
+        self._drop = self._drop_session(event.mimeData())
         event.accept()                                # (what happens here depends on where: dragMoveEvent)
 
     def dragMoveEvent(self, event) -> None:                  # noqa: N802
@@ -62,7 +62,7 @@ class Dragging:
             event.ignore()
             return
         if self._drop is None:
-            self._drop = DropSession(self.ctx, event.mimeData())
+            self._drop = self._drop_session(event.mimeData())
         pos = event.position().toPoint()
         dest, index = self.drop_target(pos)
         self._show_drop(dest, index, self._drop.aim(event, dest))
@@ -78,7 +78,7 @@ class Dragging:
         event.accept()
 
     def dropEvent(self, event) -> None:                      # noqa: N802
-        session = self._drop = self._drop or DropSession(self.ctx, event.mimeData())
+        session = self._drop = self._drop or self._drop_session(event.mimeData())
         dest, _index = self.drop_target(event.position().toPoint())
         self._end_drop()
         if not session.drop(event, dest):
@@ -88,6 +88,9 @@ class Dragging:
             self.window().activateWindow()            # (dragged in from another program)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         self.host.on_view_focus()
+
+    def _drop_session(self, mime) -> DropSession:
+        return DropSession(self.ctx, mime)
 
     # -- where it would land, and showing it ----------------------------------------------
     def drop_target(self, pos: QPoint) -> Tuple[Optional[str], Optional[QModelIndex]]:

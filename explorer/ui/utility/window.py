@@ -1,6 +1,6 @@
 """
 Utility windows - any utility tab (Search, Rename, History, Activity, Settings, Disk usage,
-Duplicates, Sync, Checksums) in a window of its own, like Transfers and Compress.
+Duplicates, Sync, Checksums, Pods) in a window of its own, like Transfers and Compress.
 
     ctx.utilities.wants_window("search")       its page in Settings, "Opens in": window or tab?
     ctx.utilities.open_window(kind, state)     a new window (or the open one, for those there is one of)
@@ -24,8 +24,8 @@ from ...core.pace import window_first
 from ..goes_first import GoesFirst
 
 # Utilities that can live in a window this way (Transfers and Compress have their own).
-WINDOWABLE = ("search", "rename", "history", "activity", "settings", "usage", "duplicates", "sync", "checksums")
-SINGLE = ("history", "activity", "settings", "sync")  # only one of these at a time
+WINDOWABLE = ("search", "rename", "history", "activity", "settings", "usage", "duplicates", "sync", "checksums", "pods")
+SINGLE = ("history", "activity", "settings", "sync", "pods")  # only one of these at a time
 
 
 class _TabList:

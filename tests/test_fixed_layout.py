@@ -250,6 +250,47 @@ steady(window, "...while it reads", lambda text: t._progress(token, text), ["Rea
 t.cancel()
 window.close()
 
+from explorer.core.fileinfo import FileEntry  # noqa: E402
+from explorer.core.tasks import CancelToken  # noqa: E402
+from explorer.services import pod_info  # noqa: E402
+from explorer.ui.pods.lost import LostDialog  # noqa: E402
+window, t = utility(lambda: ctx.commands.open_pods(), "pods")
+
+
+def pod_at(p, state="missing") -> None:
+    """The Pod on show is at ``p``, and so are its originals."""
+    from explorer.ui.pods.cards import Card
+    card = Card(p, {"links": 3, "size": 5000, "at": 1})
+    card.info = pod_info.PodInfo(p, items=[pod_info.PodItem(FileEntry("a.txt", f"{p}/a.txt", p, False, 9, 9.0), s, f"{p}/x/a.txt", ONE_WORD)
+                                           for s in ("found", state)], made=5.0, changed=6.0)
+    t._cards = {p: card}
+    t._arrange()
+    t.show_contents(card)
+
+
+pod_at(SHORT)
+spin(timeout=0.2)
+steady(window, "Pods, with what is in one at the side", pod_at, [SHORT, LONG, f"/x/{ONE_WORD}"])
+steady(window, "...on a drive that isn't connected", lambda p: pod_at(p, "away"), [SHORT, LONG])
+token = t._looking = CancelToken()
+t.progress_row.show()
+steady(window, "...while it looks for more of them", lambda p: t._say_looking(token, p, 12), [SHORT, LONG, ONE_WORD])
+dialog = LostDialog(t, ctx, [f"{SHORT}/a.txt", f"{LONG}/a.txt"])
+dialog.show()
+dialog.model.looking = True
+
+
+def lost_at(p) -> None:
+    dialog._progress(dialog.token, p, 12)
+    dialog._chose(f"{p}/a.txt")
+
+
+lost_at(SHORT)
+steady(dialog, "looking for lost originals", lost_at, [SHORT, LONG, f"/x/{ONE_WORD}"])
+dialog.close()
+t._cards = {}
+window.close()
+
 window, t = utility(lambda: ctx.commands.open_history(), "history")
 
 

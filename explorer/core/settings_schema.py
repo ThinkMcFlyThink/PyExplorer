@@ -27,6 +27,7 @@ INTERNAL = {
     "view.columns", "view.trash_sort", "checksums.algorithm", "window.geometry", "window.state", "window.split_sizes", "terminal.visible",
     "info_panel.visible", "info_panel.collapsed",
     "behaviour.last_open_with", "transfers.window_geometry", "shortcuts", "toolbar.items", "archives.window_geometry", "tabs.vertical_width", "utilities.geometry",
+    "pods.sort", "pods.panel_width",
     "settings.unfolded",          # (headings unfolded in the Settings tab's list of pages)
     "terminal.colors",            # (Window -> Terminal -> Colours: ui/settings/terminal_colours.py)
 } | {f"duplicates.{key}" for key in (     # (set in the Duplicates utility itself, and remembered)

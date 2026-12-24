@@ -35,7 +35,7 @@ explorer/
     history.py  categories.py  folder_colors.py  connections.py  session.py  clipboard.py
     formatting.py          sizes, dates, counts and errors in words          platform_info.py  which system, which folders
     pins.py                items pinned to the top of their folder (by folder; follows renames)
-    pods.py                Pods: folders of links (the list of Pods + the marker file)
+    pods.py                Pods: folders of links (the list of Pods + the marker file + what was in each when last read)
     patterns.py            names to leave out, as people write them: *.tmp, logs/, Website/cache
     terminal_colors.py     the terminal's colours: the theme's, with yours on top
     menu_parts.py          what can be left out of the right-click menu, each with its switch in Settings
@@ -82,6 +82,9 @@ explorer/
                            the last sync), compare.py (what differs, and what to do about it), work.py (the plan for
                            the copy engine, and noting down what was done)
     pod_links.py           the links in a Pod (symlinks; junctions / hard links on Windows)
+    pod_info.py            what is in a Pod: where each original is, and whether it is still there; how big they are
+    pod_finder.py          finds Pods that aren't listed, and originals that were moved
+    away.py                something isn't there: is it gone, or is its drive not connected?
     transfer_engine.py     EVERY copy and move is made here: plan, space check, copy+checksum, verify, continue
                            on errors. start (these into that folder), start_plan (a sync, a merge, an extraction,
                            new names), copy_to (one item)
@@ -158,6 +161,8 @@ explorer/
     duplicates/            the Duplicates utility: tab.py, folders_page.py, files_page.py (file_groups.py: its list),
                            merge_page.py (cards, table, treemap, the panel for one file), changes.py (the plan of a merge),
                            common.py (the theme's colours for it)
+    pods/                  the Pods utility: tab.py, cards.py (the cards, and files dropped on them), contents.py (the panel
+                           at the side), lost.py (looking for originals and Pods that are gone)
     sync/                  the Sync utility: tab.py, sides.py (the panes, lined up), review.py (the plan, before it starts),
                            live.py (while it runs: each file, each folder, no Qt), foot.py (how far it is),
                            saved.py, leave_out.py, look.py (colours and words)
@@ -332,6 +337,7 @@ python tests/test_sync.py          # Sync: what is done about every kind of chan
 python tests/test_sync_live.py     # Sync while it runs: every row, bar and number, and how it ends
 python tests/test_checksums.py     # checksum lists: against sha256sum and md5sum, every result, hostile lists, UI
 python tests/test_pods.py          # Pods: links not copies, deleting never touches the originals, the UI
+python tests/test_pods_window.py   # the Pods window: cards, the panel, missing or not connected, finding them, drops
 python tests/test_terminal.py      # terminal: programs' output == the right screen, however it is cut; endless output
 
 # The window

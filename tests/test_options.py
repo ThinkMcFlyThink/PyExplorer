@@ -658,6 +658,29 @@ def copy_onto(way):
 check(copy_onto("skip") == {"a.txt": "old"} and copy_onto("overwrite") == {"a.txt": "newer"} and
       copy_onto("rename") == {"a (2).txt": "newer", "a.txt": "old"}, "a file that is there already: skipped, overwritten, or both kept")
 
+from explorer.services import pod_links  # noqa: E402
+pod = pod_links.create_pod(root, "A Pod")
+pod_links.add_to_pod(pod, [os.path.join(root, "new")])
+ctx.pods.add(pod)
+cmds.open_pods()
+pods = cmds._open_now("pods")
+check(ctx.utilities.window_of(pods) is not None and spin(lambda: next(iter(pods._cards.values())).size == 5), "Pods: in a window, with how big the originals are")
+high = pods.cards.card_height()
+with chosen("pods.previews", False):
+    check(pods.cards.card_height() < high, "...or without pictures")
+check(pods.cards.card_height() == high, "...and with them again")
+ctx.pods.forget(pod)
+ctx.pods._seen.clear()
+with chosen("pods.sizes", "never"):
+    ctx.pods.add(pod)
+    spin(timeout=0.3)
+    check(next(iter(pods._cards.values())).info is not None and not next(iter(pods._cards.values())).size, "...or without their size")
+ctx.utilities.window_of(pods).close()
+with chosen("utilities.pods", "tab"):
+    cmds.open_pods()
+    check(cmds.active_tab().KIND == "pods", "...or in a tab")
+    cmds.active_tab().panel.close_tab(cmds.active_tab())
+
 flashed = []
 real_alert, QApplication.alert = QApplication.alert, staticmethod(lambda *a: flashed.append(a[0]))
 real_active, QApplication.activeWindow = QApplication.activeWindow, staticmethod(lambda: None)

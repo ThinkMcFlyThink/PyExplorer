@@ -4,6 +4,7 @@ pod_links - the links that fill a Pod (see core/pods.py). No Qt.
     make_link(target, link)        a link at ``link`` to ``target``: how depends on the system
     add_to_pod(pod, sources)       a link in the Pod for each source (free names: "x (2)")
     remove_pod(pod)                the links and the marker go; the originals stay
+    relink(link, target)           the link leads somewhere else from now on
 
 Linux / macOS: symbolic links, for files and folders alike.
 Windows: symbolic links need Developer Mode (or administrator rights), so:
@@ -89,6 +90,34 @@ def add_to_pod(pod: str, sources: List[str]) -> PodResult:
         except OSError as exc:
             result.errors.append(f"{os.path.basename(src)}: {reason(exc)}")
     return result
+
+
+def relink(link: str, target: str) -> None:
+    """``link`` leads to ``target`` from now on (its original was moved); its name stays. Raises OSError - then it is
+    what it was."""
+    from ..vfs.local import is_link_path
+    if not is_link_path(link):
+        raise OSError(f"{name_of(link)} is not a link")
+    if not os.path.exists(target):
+        raise OSError(f"{target} is not there")
+    folder, name = os.path.split(link)
+    spares = (os.path.join(folder, f".{n}") for n in itertools.chain([name], numbered(name)))
+    new, old = itertools.islice((p for p in spares if not os.path.lexists(p)), 2)
+    make_link(os.path.realpath(target), new)
+    try:
+        if IS_WINDOWS:                                        # (nothing can take the place of a link to a folder there)
+            os.rename(link, old)
+        try:
+            os.replace(new, link)
+        except OSError:
+            if IS_WINDOWS:
+                os.rename(old, link)
+            raise
+    except OSError:
+        os.remove(new)
+        raise
+    if IS_WINDOWS:
+        os.remove(old)                                        # (the link itself, also one to a folder)
 
 
 def remove_pod(pod: str) -> PodResult:

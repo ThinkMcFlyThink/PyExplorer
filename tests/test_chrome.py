@@ -463,6 +463,9 @@ ctx.commands.open_disk_usage(root)
 ctx.commands.open_duplicates([root])
 ctx.commands.open_checksums([root])
 ctx.commands.open_sync([root, os.path.join(root, "nowhere")])
+from explorer.services.pod_links import create_pod  # noqa: E402
+ctx.pods.add(create_pod(root, "A Pod"))
+ctx.commands.open_pods(show=os.path.join(root, "A Pod"))
 compress = PanelWindow(ctx, "Compress", "archives.window_geometry")
 compress.set_panel(CompressPanel(ctx, compress))
 compress.show()
@@ -483,7 +486,8 @@ odd = [(kind, where) for kind, where, header in lists
                not header.stretchLastSection() and header.sectionsClickable() and header.isSortIndicatorShown() and
                all(header.sectionResizeMode(i) == QHeaderView.ResizeMode.Interactive for i in range(header.count())))]
 check(any(where == "Compress" for _k, where, _h in lists), "(the Compress window's list is among them)")
-check(len(lists) >= 11 and not odd, f"{len(lists)} lists with columns in the utilities: each can move every column (the first too), resize every column, sort by "
+check(any(where.startswith("Pods") for _k, where, _h in lists), "(...and the one of the Pods window)")
+check(len(lists) >= 12 and not odd, f"{len(lists)} lists with columns in the utilities: each can move every column (the first too), resize every column, sort by "
       f"any column with a click, "
       f"choose them with a right-click, and has bold titles {odd}")
 compress.close()
